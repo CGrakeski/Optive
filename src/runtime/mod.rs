@@ -9,11 +9,11 @@ pub mod debug;
 pub mod enum_variant;
 pub mod exceptions;
 pub mod ffi;
-pub mod format_spec;
 #[cfg(not(target_os = "android"))]
 pub(crate) mod ffi_bridge;
 pub mod ffi_extra;
 pub mod ffi_pool;
+pub mod format_spec;
 pub mod gc;
 pub(crate) mod io_pool;
 pub mod metrics;

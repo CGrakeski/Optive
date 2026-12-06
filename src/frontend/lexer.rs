@@ -179,6 +179,13 @@ pub fn input_status(source: &str) -> InputStatus {
     }
 }
 
+/// f-string 插值在源文件中的绝对位置（行、列）。
+type InterpLoc = (usize, usize);
+/// `read_fstring_body` 成功结果：解码后的内容与各插值的绝对位置。
+type FStringBody = (String, Vec<InterpLoc>);
+/// `read_fstring_body` 失败结果：错误消息与出错位置；未闭合本体用 `None`。
+type FStringBodyError = (String, Option<InterpLoc>);
+
 pub struct Lexer {
     source: String,
     pos: usize,
@@ -817,10 +824,7 @@ impl Lexer {
     /// 记录的绝对位置映射回源文件。
     /// 错误为 `(消息, 出错位置)`；插值扫描失败时指向该插值的 `{`，
     /// 其余（未闭合的 f-string 本体）用 `None` 由调用方退回 token 起点。
-    fn read_fstring_body(
-        &mut self,
-        triple: bool,
-    ) -> Result<(String, Vec<(usize, usize)>), (String, Option<(usize, usize)>)> {
+    fn read_fstring_body(&mut self, triple: bool) -> Result<FStringBody, FStringBodyError> {
         let mut out = String::new();
         let mut interp_locs = Vec::new();
         while let Some(ch) = self.peek_char() {

@@ -151,11 +151,7 @@ pub fn note_hit() {
 /// Label 也写过一条位置信息，使数组比代码长、诊断行号整体滞后一格；
 /// 遇到这类旧缓存直接判为失效并重新编译，而不是继续用错的行号。
 /// 程序级（decode）与函数级（read_func）都必须校验。
-fn validate_maps(
-    code_len: usize,
-    line_map: &[usize],
-    column_map: &[usize],
-) -> Result<()> {
+fn validate_maps(code_len: usize, line_map: &[usize], column_map: &[usize]) -> Result<()> {
     if (!line_map.is_empty() && line_map.len() != code_len)
         || (!column_map.is_empty() && column_map.len() != code_len)
     {

@@ -47,7 +47,10 @@ fn go_task_failure_keeps_task_frames() {
     let src = "func task() {\nlet x = 1\nreturn int(num.(\"nope\"))\n}\n\
                let h = go task()\nprint(await h)\n";
     let msg = err_of(src);
-    assert!(msg.contains("line 3, in task"), "missing task frame:\n{msg}");
+    assert!(
+        msg.contains("line 3, in task"),
+        "missing task frame:\n{msg}"
+    );
     assert!(
         msg.contains("return int(num."),
         "missing failing statement:\n{msg}"
@@ -83,10 +86,7 @@ fn runtime_error_renders_caret_under_failing_char() {
     let lines: Vec<&str> = msg.lines().collect();
     let caret_line = lines.iter().rev().find(|l| l.contains('^'));
     assert!(caret_line.is_some(), "missing caret rendering:\n{msg}");
-    let src_line = lines
-        .iter()
-        .rev()
-        .find(|l| l.contains("d[\"b\"]"));
+    let src_line = lines.iter().rev().find(|l| l.contains("d[\"b\"]"));
     assert!(src_line.is_some(), "missing source line echo:\n{msg}");
     // caret 与源码行等长对齐（caret 列不超过源码行长度）。
     let src = src_line.unwrap();
@@ -200,7 +200,11 @@ fn bin_unpack_short_buffer_error_shows_counts() {
 fn parse_err_pos(src: &str) -> (usize, usize, String) {
     match optive::Parser::parse(src) {
         Ok(_) => panic!("expected parse error for: {src}"),
-        Err(optive::ParseError::Message { line, column, message }) => (line, column, message),
+        Err(optive::ParseError::Message {
+            line,
+            column,
+            message,
+        }) => (line, column, message),
     }
 }
 

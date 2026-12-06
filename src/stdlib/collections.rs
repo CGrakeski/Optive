@@ -155,12 +155,7 @@ fn coll_reversed(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(IteratorState::from_list(items).into_value())
 }
 
-fn coll_extreme(
-    vm: &mut Vm,
-    args: &[Value],
-    name: &str,
-    want_max: bool,
-) -> Result<Value> {
+fn coll_extreme(vm: &mut Vm, args: &[Value], name: &str, want_max: bool) -> Result<Value> {
     use std::cmp::Ordering;
 
     let key = optional_key(name, args)?;

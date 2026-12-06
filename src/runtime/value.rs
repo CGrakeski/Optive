@@ -2242,10 +2242,9 @@ pub fn value_key_to_value(k: &ValueKey) -> Value {
             Some(i) => Value::Num(Num::Small(i)),
             None => Value::Num(Num::from_bigint(n.clone())),
         },
-        ValueKey::NumRat(n, d) => Value::Num(Num::from_rational(BigRational::new(
-            n.clone(),
-            d.clone(),
-        ))),
+        ValueKey::NumRat(n, d) => {
+            Value::Num(Num::from_rational(BigRational::new(n.clone(), d.clone())))
+        }
         ValueKey::Text(s) => Value::Text(s.clone()),
     }
 }

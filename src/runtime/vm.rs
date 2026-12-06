@@ -9011,8 +9011,7 @@ impl Vm {
                     }
                     self.op_truncate(stack_base);
                     // 生成器出错后视为终止，后续 resume 直接返回 None。
-                    if let IteratorKind::Generator { exhausted, .. } =
-                        &mut state.borrow_mut().kind
+                    if let IteratorKind::Generator { exhausted, .. } = &mut state.borrow_mut().kind
                     {
                         *exhausted = true;
                     }

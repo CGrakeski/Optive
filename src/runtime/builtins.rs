@@ -45,7 +45,10 @@ pub fn install_globals(vm: &mut Vm) {
         ("__ensure_dispatch__", builtin_ensure_dispatch),
         ("convert", builtin_convert),
         ("__make_closure__", builtin_make_closure),
-        ("__format_spec__", crate::runtime::format_spec::builtin_format_spec),
+        (
+            "__format_spec__",
+            crate::runtime::format_spec::builtin_format_spec,
+        ),
         ("__cancel_flag__", builtin_cancel_flag),
         ("__with_exit__", builtin_with_exit),
         ("is_a", builtin_is_a),

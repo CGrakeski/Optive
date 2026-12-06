@@ -16,15 +16,24 @@ const IMPORTS: &str = "use std.bin.{ pack, unpack, calcsize }\n";
 
 #[test]
 fn calcsize_basic_layouts() {
-    assert_num(r#"use std.bin.{ calcsize }
+    assert_num(
+        r#"use std.bin.{ calcsize }
 calcsize("<4sIHH4sI")
-"#, "20");
-    assert_num(r#"use std.bin.{ calcsize }
+"#,
+        "20",
+    );
+    assert_num(
+        r#"use std.bin.{ calcsize }
 calcsize("<3H")
-"#, "6");
-    assert_num(r#"use std.bin.{ calcsize }
+"#,
+        "6",
+    );
+    assert_num(
+        r#"use std.bin.{ calcsize }
 calcsize("<2xB")
-"#, "3");
+"#,
+        "3",
+    );
 }
 
 #[test]

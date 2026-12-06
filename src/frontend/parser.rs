@@ -2273,8 +2273,7 @@ impl Parser {
                         }
                     })?;
                 let inner = &raw[start..end];
-                if let Some((expr_src, spec_src)) =
-                    super::string_literals::split_format_spec(inner)
+                if let Some((expr_src, spec_src)) = super::string_literals::split_format_spec(inner)
                 {
                     if expr_src.trim().is_empty() {
                         return Err(ParseError::Message {

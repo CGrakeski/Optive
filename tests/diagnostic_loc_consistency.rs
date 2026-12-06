@@ -90,7 +90,10 @@ fn all_ast_nodes_have_absolute_source_positions() {
     );
     for loc in all_expr_locs(src) {
         assert!(loc.line >= 1, "AST node has relative/zero line: {loc:?}");
-        assert!(loc.column >= 1, "AST node has relative/zero column: {loc:?}");
+        assert!(
+            loc.column >= 1,
+            "AST node has relative/zero column: {loc:?}"
+        );
     }
 }
 
@@ -100,7 +103,10 @@ fn interpolated_nodes_carry_the_enclosing_source_position() {
     let src = "let x = 1\nlet y = 2\nprint(f\"outer {x} inner {y + 3:.2f}\")\n";
     let loc = interp_var_loc(src, "x");
     assert_eq!(loc.line, 3, "interpolated AST node lost its absolute line");
-    assert_eq!(loc.column, 16, "interpolated AST node lost its absolute column");
+    assert_eq!(
+        loc.column, 16,
+        "interpolated AST node lost its absolute column"
+    );
 }
 
 // --------------------------------------------------------- 语义诊断 / LSP 一致
@@ -121,7 +127,11 @@ fn semantic_and_lsp_diagnostics_agree_on_interp_position() {
         .find(|(_, _, m)| m.contains("no_such_name"))
         .expect("lsp diagnostic");
 
-    assert_eq!((semantic_hit.0, semantic_hit.1), (2, 18), "semantic position");
+    assert_eq!(
+        (semantic_hit.0, semantic_hit.1),
+        (2, 18),
+        "semantic position"
+    );
     assert_eq!((lsp_hit.0, lsp_hit.1), (2, 18), "lsp position");
     assert_eq!(
         (semantic_hit.0, semantic_hit.1),
@@ -167,12 +177,20 @@ fn multiline_interpolation_stays_absolute_at_each_layer() {
         .iter()
         .find(|(_, _, m)| m.contains("no_such_name"))
         .expect("semantic diagnostic");
-    assert_eq!((hit.0, hit.1), (3, 9), "semantic position on second source line");
+    assert_eq!(
+        (hit.0, hit.1),
+        (3, 9),
+        "semantic position on second source line"
+    );
 
     let lsp = lsp::diagnostics(src, "t.tive");
     let lsp_hit = lsp
         .iter()
         .find(|(_, _, m)| m.contains("no_such_name"))
         .expect("lsp diagnostic");
-    assert_eq!((lsp_hit.0, lsp_hit.1), (hit.0, hit.1), "LSP agrees with semantic");
+    assert_eq!(
+        (lsp_hit.0, lsp_hit.1),
+        (hit.0, hit.1),
+        "LSP agrees with semantic"
+    );
 }

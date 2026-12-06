@@ -229,7 +229,10 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
             let body = match spec.ty {
                 Some('d') => {
                     let i = as_integer(n).ok_or_else(|| {
-                        spec_err(spec_text, &format!("type 'd' requires an integer, got {}", v.print_string()))
+                        spec_err(
+                            spec_text,
+                            &format!("type 'd' requires an integer, got {}", v.print_string()),
+                        )
                     })?;
                     let s = int_core(&i, &spec);
                     if spec.group {
@@ -240,7 +243,10 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
                 }
                 Some(t @ ('x' | 'X' | 'o' | 'b')) => {
                     let i = as_integer(n).ok_or_else(|| {
-                        spec_err(spec_text, &format!("type '{t}' requires an integer, got {}", v.print_string()))
+                        spec_err(
+                            spec_text,
+                            &format!("type '{t}' requires an integer, got {}", v.print_string()),
+                        )
                     })?;
                     int_core(&i, &spec)
                 }

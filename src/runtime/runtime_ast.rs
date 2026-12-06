@@ -1422,8 +1422,16 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
         return Ok(expr.clone());
     }
     match node.kind {
-        AstNodeKind::Number => Ok(Expr::at(node.line.max(1), 1, ExprKind::Number(node.text.clone()))),
-        AstNodeKind::String => Ok(Expr::at(node.line.max(1), 1, ExprKind::String(node.text.clone()))),
+        AstNodeKind::Number => Ok(Expr::at(
+            node.line.max(1),
+            1,
+            ExprKind::Number(node.text.clone()),
+        )),
+        AstNodeKind::String => Ok(Expr::at(
+            node.line.max(1),
+            1,
+            ExprKind::String(node.text.clone()),
+        )),
         AstNodeKind::FString => {
             let mut parts = Vec::new();
             for child in &node.children {
@@ -1437,7 +1445,11 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
         }
         AstNodeKind::Bool => Ok(Expr::at(node.line.max(1), 1, ExprKind::Bool(node.bool_val))),
         AstNodeKind::NoneLit => Ok(Expr::at(node.line.max(1), 1, ExprKind::None)),
-        AstNodeKind::VarRef => Ok(Expr::at(node.line.max(1), 1, ExprKind::Var(node.text.clone()))),
+        AstNodeKind::VarRef => Ok(Expr::at(
+            node.line.max(1),
+            1,
+            ExprKind::Var(node.text.clone()),
+        )),
         AstNodeKind::Placeholder => Ok(Expr::at(node.line.max(1), 1, ExprKind::Placeholder)),
         AstNodeKind::Unary => Ok(Expr::at(
             node.line.max(1),

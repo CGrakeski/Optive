@@ -513,11 +513,7 @@ fn text_center(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         let pad = width - n;
         let left = pad / 2;
         let right = pad - left;
-        format!(
-            "{}{s}{}",
-            pad_columns(fill, left),
-            pad_columns(fill, right)
-        )
+        format!("{}{s}{}", pad_columns(fill, left), pad_columns(fill, right))
     })
 }
 

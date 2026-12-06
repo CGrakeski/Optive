@@ -1308,8 +1308,7 @@ fn coerce_to_num(arg: &Value, on_mismatch: fn(&str, &Value) -> RuntimeError) -> 
         Value::Text(s) => {
             // 统一走 `from_literal`：它同时支持整数、分数（`1/3`）、小数与科学计数，
             // 非法输入统一报同一种 ValueError，避免按字面形状分叉。
-            let invalid =
-                || RuntimeError::value_err(format!("invalid number literal: {s}"));
+            let invalid = || RuntimeError::value_err(format!("invalid number literal: {s}"));
             Ok(Value::Num(Num::from_literal(s).map_err(|_| invalid())?))
         }
         Value::Bool(b) => Ok(Value::Num(Num::Small(i64::from(*b)))),

@@ -2530,8 +2530,10 @@ impl Generator {
                 }
                 FStringPart::Formatted { expr, spec } => {
                     self.gen_expr(expr)?;
-                    self.codegen.emit(Instruction::Push(Value::Text(spec.clone())));
-                    self.codegen.emit(Instruction::Load("__format_spec__".into()));
+                    self.codegen
+                        .emit(Instruction::Push(Value::Text(spec.clone())));
+                    self.codegen
+                        .emit(Instruction::Load("__format_spec__".into()));
                     self.codegen.emit(Instruction::Call { argc: 2 });
                 }
             }

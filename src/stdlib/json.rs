@@ -368,9 +368,7 @@ fn write_json_value(v: &Value, depth: usize, output: &mut String) -> Result<()> 
                         write_json_string(if *value { "true" } else { "false" }, output);
                     }
                     ValueKey::NumInt(value) => write_json_string(&value.to_string(), output),
-                    ValueKey::NumRat(n, d) => {
-                        write_json_string(&format!("{n}/{d}"), output)
-                    }
+                    ValueKey::NumRat(n, d) => write_json_string(&format!("{n}/{d}"), output),
                 };
                 output.push(':');
                 write_json_value(val, depth + 1, output)?;

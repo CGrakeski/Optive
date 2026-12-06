@@ -137,7 +137,12 @@ fn parse_spec(op: &str, fmt: &str) -> Result<Spec> {
                     _ => Field::F64,
                 };
                 total = total
-                    .checked_add(field.size().checked_mul(repeat).ok_or_else(|| overflow(op))?)
+                    .checked_add(
+                        field
+                            .size()
+                            .checked_mul(repeat)
+                            .ok_or_else(|| overflow(op))?,
+                    )
                     .ok_or_else(|| overflow(op))?;
                 if total > MAX_FIELD_BYTES {
                     return Err(overflow(op));
@@ -213,10 +218,11 @@ fn int_in_range(op: &str, field: Field, v: &Value, min: i64, max: i64) -> Result
     Ok(i)
 }
 
-fn float_of(op: &str, field: Field, v: &Value) -> Result<f64> {    match v {
-        Value::Num(n) => n
-            .to_f64_checked()
-            .map_err(|_| RuntimeError::type_err(format!("bin.{op}: '{}' requires a finite num", field.tag()))),
+fn float_of(op: &str, field: Field, v: &Value) -> Result<f64> {
+    match v {
+        Value::Num(n) => n.to_f64_checked().map_err(|_| {
+            RuntimeError::type_err(format!("bin.{op}: '{}' requires a finite num", field.tag()))
+        }),
         other => Err(RuntimeError::type_err(format!(
             "bin.{op}: '{}' requires a num, got {}",
             field.tag(),
@@ -239,7 +245,9 @@ fn bytes_of(op: &str, v: &Value) -> Result<Vec<u8>> {
 fn bin_pack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let _ = vm;
     if args.is_empty() {
-        return Err(RuntimeError::type_err("bin.pack requires at least 1 argument"));
+        return Err(RuntimeError::type_err(
+            "bin.pack requires at least 1 argument",
+        ));
     }
     let fmt = expect_text("bin.pack", args, 0)?;
     let op = "pack";
@@ -265,13 +273,29 @@ fn bin_pack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 let le = spec.little_endian;
                 let bytes: Vec<u8> = match field {
                     Field::U8 => vec![int_in_range(op, *field, v, 0, u8::MAX as i64)? as u8],
-                    Field::I8 => vec![int_in_range(op, *field, v, i8::MIN as i64, i8::MAX as i64)? as i8 as u8],
-                    Field::U16 => (int_in_range(op, *field, v, 0, u16::MAX as i64)? as u16).to_le_bytes().to_vec(),
-                    Field::I16 => (int_in_range(op, *field, v, i16::MIN as i64, i16::MAX as i64)? as i16).to_le_bytes().to_vec(),
-                    Field::U32 => (int_in_range(op, *field, v, 0, u32::MAX as i64)? as u32).to_le_bytes().to_vec(),
-                    Field::I32 => (int_in_range(op, *field, v, i32::MIN as i64, i32::MAX as i64)? as i32).to_le_bytes().to_vec(),
-                    Field::U64 => (int_in_range(op, *field, v, 0, i64::MAX)? as u64).to_le_bytes().to_vec(),
-                    Field::I64 => int_in_range(op, *field, v, i64::MIN, i64::MAX)?.to_le_bytes().to_vec(),
+                    Field::I8 => vec![
+                        int_in_range(op, *field, v, i8::MIN as i64, i8::MAX as i64)? as i8 as u8
+                    ],
+                    Field::U16 => (int_in_range(op, *field, v, 0, u16::MAX as i64)? as u16)
+                        .to_le_bytes()
+                        .to_vec(),
+                    Field::I16 => (int_in_range(op, *field, v, i16::MIN as i64, i16::MAX as i64)?
+                        as i16)
+                        .to_le_bytes()
+                        .to_vec(),
+                    Field::U32 => (int_in_range(op, *field, v, 0, u32::MAX as i64)? as u32)
+                        .to_le_bytes()
+                        .to_vec(),
+                    Field::I32 => (int_in_range(op, *field, v, i32::MIN as i64, i32::MAX as i64)?
+                        as i32)
+                        .to_le_bytes()
+                        .to_vec(),
+                    Field::U64 => (int_in_range(op, *field, v, 0, i64::MAX)? as u64)
+                        .to_le_bytes()
+                        .to_vec(),
+                    Field::I64 => int_in_range(op, *field, v, i64::MIN, i64::MAX)?
+                        .to_le_bytes()
+                        .to_vec(),
                     Field::F32 => (float_of(op, *field, v)? as f32).to_le_bytes().to_vec(),
                     Field::F64 => float_of(op, *field, v)?.to_le_bytes().to_vec(),
                     _ => unreachable!("handled above"),
@@ -294,7 +318,9 @@ fn bin_pack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn missing(op: &str, idx: usize) -> RuntimeError {
-    RuntimeError::type_err(format!("bin.{op}: missing value for format field at index {idx}"))
+    RuntimeError::type_err(format!(
+        "bin.{op}: missing value for format field at index {idx}"
+    ))
 }
 
 fn bin_unpack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -344,23 +370,27 @@ fn bin_unpack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             }
             Field::U16 => {
                 let b = word(2)?;
-                items.push(Value::Num(Num::small(i64::from(u16::from_le_bytes([b[0], b[1]])))));
+                items.push(Value::Num(Num::small(i64::from(u16::from_le_bytes([
+                    b[0], b[1],
+                ])))));
             }
             Field::I16 => {
                 let b = word(2)?;
-                items.push(Value::Num(Num::small(i64::from(i16::from_le_bytes([b[0], b[1]])))));
+                items.push(Value::Num(Num::small(i64::from(i16::from_le_bytes([
+                    b[0], b[1],
+                ])))));
             }
             Field::U32 => {
                 let b = word(4)?;
-                items.push(Value::Num(Num::from_i64(i64::from(u32::from_le_bytes(
-                    [b[0], b[1], b[2], b[3]],
-                )))));
+                items.push(Value::Num(Num::from_i64(i64::from(u32::from_le_bytes([
+                    b[0], b[1], b[2], b[3],
+                ])))));
             }
             Field::I32 => {
                 let b = word(4)?;
-                items.push(Value::Num(Num::from_i64(i64::from(i32::from_le_bytes(
-                    [b[0], b[1], b[2], b[3]],
-                )))));
+                items.push(Value::Num(Num::from_i64(i64::from(i32::from_le_bytes([
+                    b[0], b[1], b[2], b[3],
+                ])))));
             }
             Field::U64 | Field::I64 => {
                 let b = word(8)?;

@@ -707,7 +707,11 @@ pub const STD_SIGS: &[(&str, &str, &str)] = &[
     ("xml", "parse", "std.xml.parse(text)"),
     ("xml", "stringify", "std.xml.stringify(doc)"),
     // 默认按显示串排序；传入 key 回调后按回调返回值比较（数字按数值）。
-    ("collections", "sorted", "std.collections.sorted(items, key?)"),
+    (
+        "collections",
+        "sorted",
+        "std.collections.sorted(items, key?)",
+    ),
     ("collections", "min", "std.collections.min(items, key?)"),
     ("collections", "max", "std.collections.max(items, key?)"),
     ("bin", "pack", "std.bin.pack(fmt, *values)"),

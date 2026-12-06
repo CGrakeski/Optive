@@ -217,7 +217,10 @@ pub enum FStringPart {
     Text(String),
     Expr(Box<Expr>),
     /// `{expr:spec}`：插值并按格式说明符排版（如 `{x:.2f}`、`{x:>8}`）。
-    Formatted { expr: Box<Expr>, spec: String },
+    Formatted {
+        expr: Box<Expr>,
+        spec: String,
+    },
 }
 
 #[derive(Debug, Clone)]

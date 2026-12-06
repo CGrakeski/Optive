@@ -34,7 +34,10 @@ fn error_stack_caller_frame_points_at_call_site() {
         msg.contains("line 3, in <module>"),
         "caller frame line is wrong: {msg}"
     );
-    assert!(msg.contains("print(b())"), "missing call-site source: {msg}");
+    assert!(
+        msg.contains("print(b())"),
+        "missing call-site source: {msg}"
+    );
     assert!(msg.contains("in b"), "missing callee frame: {msg}");
 }
 
@@ -50,10 +53,7 @@ fn awaiting_failed_task_keeps_task_frames() {
         msg.contains("return int(num."),
         "missing failing statement: {msg}"
     );
-    assert!(
-        msg.contains("in <module>"),
-        "missing awaiting frame: {msg}"
-    );
+    assert!(msg.contains("in <module>"), "missing awaiting frame: {msg}");
 }
 
 #[test]
