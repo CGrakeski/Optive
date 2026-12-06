@@ -70,6 +70,13 @@ pub(super) fn math_divmod(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let (Value::Num(a), Value::Num(b)) = (&args[0], &args[1]) else {
         return Err(crate::error::RuntimeError::type_err("divmod requires nums"));
     };
+    // `%` 现在支持有理数，但 divmod 的契约是「整数商 + 同号余数」，
+    // 仍只接受整数，避免悄悄改变这个 API 的类型范围。
+    if a.to_bigint().is_err() || b.to_bigint().is_err() {
+        return Err(crate::error::RuntimeError::type_err(
+            "divmod requires integers",
+        ));
+    }
     if b.is_zero() {
         return Err(crate::error::RuntimeError::value_err("divmod by zero"));
     }

@@ -24,11 +24,14 @@ name = "gc-mode-compare"
 path = "src/bin/gc-mode-compare.rs"
 
 [features]
-default = ["mn"]
+default = ["mn", "python"]
+## Runtime-loaded Python bridge. The interpreter never links to libpython.
+python = ["dep:optive-python-abi"]
 ## M:N 真并行调度（work-stealing）。关闭时仍用 Arc 堆，但只跑 1 个 worker（协作语义）。
 mn = []
 
 [dependencies]
+optive-python-abi = { path = "crates/python-abi", optional = true }
 num-bigint = "0.4"
 num-rational = "0.4"
 num-traits = "0.2"
@@ -69,12 +72,17 @@ ring = "0.17"
 zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 tar = { version = "0.4", default-features = false }
 
+[workspace]
+members = ["crates/python-abi", "crates/python"]
+default-members = ["."]
+
 ## Android 交叉编不拉 libffi-sys：其 build 在 Windows 宿主上走 MSVC/`cl.exe`，
 ## 无法为 `aarch64-linux-android` 编 libffi。该目标上 `extern`/`C.callback` 运行时报错。
 [target.'cfg(not(target_os = "android"))'.dependencies]
 libffi = "5"
 
 [dev-dependencies]
+cc = "1"
 criterion = { version = "0.5", features = ["html_reports"] }
 rcgen = "0.13"
 

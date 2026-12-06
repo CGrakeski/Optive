@@ -202,16 +202,14 @@ fn format_runtime_error(
         return err.clone();
     }
     if !stack.is_empty() {
-        return RuntimeError::typed(
-            kind,
-            diagnostics::format_runtime_with_stack(source, file, kind, &message, stack),
-        );
+        return err.with_message(diagnostics::format_runtime_with_stack(
+            source, file, kind, &message, stack,
+        ));
     }
     if line > 0 {
-        RuntimeError::typed(
-            kind,
-            diagnostics::format_runtime_at_line(source, file, line, kind, &message),
-        )
+        err.with_message(diagnostics::format_runtime_at_line(
+            source, file, line, kind, &message,
+        ))
     } else {
         err.clone()
     }

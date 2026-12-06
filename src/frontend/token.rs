@@ -118,6 +118,11 @@ pub struct Token {
     pub value: String,
     pub line: usize,
     pub column: usize,
+    /// f-string 中每个真实插值 `{` 的绝对源码位置（按出现顺序）。
+    /// 插值体在 raw 中逐字保留，但字面转义会被解码，raw 偏移无法反推
+    /// 源码行列；插值内的解析错误要靠这些位置映射回源文件。
+    /// 仅 `FStringLiteral` token 使用，其余为空。
+    pub fstring_interp_locs: Vec<(usize, usize)>,
 }
 
 impl Token {
@@ -127,6 +132,7 @@ impl Token {
             value: value.into(),
             line,
             column,
+            fstring_interp_locs: Vec::new(),
         }
     }
 }

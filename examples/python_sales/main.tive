@@ -1,0 +1,14 @@
+use std.language.{ Python }
+
+import "pricing.tive" as pricing
+let sales = Python.from("sales_io")
+import "workloads.tive" as workloads
+
+let orders = sales.read_orders()
+let total = pricing.checkout(orders, sales.bulk_discount)
+sales.print_receipt(orders, total)
+
+// Optive host: go/await dispatches these jobs on the native M:N scheduler.
+let serial = workloads.serial(8, 500000)
+let parallel = workloads.parallel(8, 500000)
+print("Optive go/await checksums match:", serial == parallel)

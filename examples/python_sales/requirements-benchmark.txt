@@ -1,0 +1,2 @@
+matplotlib>=3.9,<4
+scipy>=1.14,<2

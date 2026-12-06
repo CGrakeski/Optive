@@ -331,7 +331,7 @@ fn build_injects_imported_module_namespace_into_ctfe() {
         .find(|item| item["name"] == "ANSWER")
         .unwrap();
     assert_eq!(answer["value"]["value"], 42);
-    assert_eq!(main["format"], 3);
+    assert_eq!(main["format"], 1);
 }
 
 #[test]
@@ -1597,6 +1597,42 @@ entry = "src/main.tive"
     assert!(
         combined.contains("undefined name") || combined.contains("FAILED"),
         "out={combined}"
+    );
+}
+
+#[test]
+fn check_fstring_format_spec_expression_is_analyzed() {
+    // `{expr:spec}` 曾只被当成文本：既不检查未定义名，也不计入「已使用」，
+    // 于是 `f"{x:.2f}"` 会误报 x 未使用。
+    let root = tempfile_project("check_fstring_spec");
+    fs::write(
+        root.join("Optive.toml"),
+        r#"
+[package]
+name = "check_fstring_spec"
+entry = "src/main.tive"
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/main.tive"),
+        "let x = 4000 / 60\nprint(f\"{x:.2f}\")\n",
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run_optive(&["check"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    assert!(
+        !stdout.contains("W1002"),
+        "format-spec expression should count as a use: {stdout}"
+    );
+
+    fs::write(root.join("src/main.tive"), "print(f\"{missing:.2f}\")\n").unwrap();
+    let (code, stdout, stderr) = run_optive(&["check"], &root);
+    assert_eq!(
+        code, 1,
+        "undefined name inside a format spec must fail:\n{stdout}\n{stderr}"
     );
 }
 

@@ -4,7 +4,8 @@
 //! 经 `block_suspend` 挂起纤程，完成后由调度器重试 Builtin 取回结果。
 //! 卸荷路径不设置 `active_vm`，同步回调会失败（首版有意禁止）。
 
-use std::sync::mpsc::{self, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 
@@ -20,30 +21,47 @@ pub(crate) type FfiPendingResult = std::result::Result<(RetStorage, i32), String
 pub struct FfiPending {
     pub(crate) result: Mutex<Option<FfiPendingResult>>,
     pinned: Vec<usize>,
+    gc: Arc<SharedGc>,
+    released: AtomicBool,
 }
 
 impl FfiPending {
-    fn new(pinned: Vec<usize>) -> Arc<Self> {
+    fn new(pinned: Vec<usize>, gc: Arc<SharedGc>) -> Arc<Self> {
+        for address in &pinned {
+            crate::ptr_registry::pin(*address);
+            gc.ffi_pin(crate::value::Value::Ptr(*address));
+        }
         Arc::new(Self {
             result: Mutex::new(None),
             pinned,
+            gc,
+            released: AtomicBool::new(false),
         })
     }
 
     pub(crate) fn try_take(&self) -> Option<FfiPendingResult> {
         let ready = self.result.lock().take()?;
-        for p in &self.pinned {
-            crate::ptr_registry::unpin(*p);
-        }
+        self.release_pins();
         Some(ready)
     }
 
-    pub(crate) fn pin_count(&self) -> usize {
-        self.pinned.len()
+    fn release_pins(&self) {
+        if !self.released.swap(true, Ordering::AcqRel) {
+            for address in &self.pinned {
+                crate::ptr_registry::unpin(*address);
+                self.gc.ffi_unpin_pointer(*address);
+            }
+        }
     }
 
     pub(crate) fn is_ready(&self) -> bool {
         self.result.lock().is_some()
+    }
+}
+
+impl Drop for FfiPending {
+    fn drop(&mut self) {
+        self.release_pins();
     }
 }
 
@@ -58,7 +76,7 @@ struct Job {
 }
 
 struct PoolState {
-    tx: Mutex<Option<Sender<Job>>>,
+    tx: Mutex<Option<SyncSender<Job>>>,
     threads: usize,
 }
 
@@ -82,7 +100,7 @@ fn ensure_workers(n: usize) -> Result<()> {
     if guard.threads >= n && guard.tx.lock().is_some() {
         return Ok(());
     }
-    let (tx, rx) = mpsc::channel::<Job>();
+    let (tx, rx) = mpsc::sync_channel::<Job>(256);
     let rx = Arc::new(Mutex::new(rx));
     let mut spawned = 0usize;
     for i in 0..n {
@@ -99,12 +117,16 @@ fn ensure_workers(n: usize) -> Result<()> {
                         break;
                     };
                     crate::gc::install_current_gc(job.gc.clone());
-                    let out = invoke_native_call_sampled(
-                        &job.ffi,
-                        &mut job.storage,
-                        job.ret_abi,
-                        job.use_serial,
-                    );
+                    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        invoke_native_call_sampled(
+                            &job.ffi,
+                            &mut job.storage,
+                            job.ret_abi,
+                            job.use_serial,
+                        )
+                    }))
+                    .map_err(|_| RuntimeError::io_err("FFI worker panicked"))
+                    .and_then(|result| result);
                     crate::gc::clear_current_gc();
                     let packed = out.map_err(|e| e.message().to_string());
                     *job.pending.result.lock() = Some(packed);
@@ -152,7 +174,7 @@ pub(crate) fn submit_call(
         ));
     }
     ensure_workers(threads)?;
-    let pending = FfiPending::new(pinned);
+    let pending = FfiPending::new(pinned, gc.clone());
     let job = Job {
         ffi,
         storage,
@@ -166,7 +188,7 @@ pub(crate) fn submit_call(
     let Some(tx) = tx_guard.as_ref() else {
         return Err(RuntimeError::msg("internal: FFI pool not started"));
     };
-    tx.send(job)
-        .map_err(|_| RuntimeError::msg("FFI pool worker gone"))?;
+    tx.try_send(job)
+        .map_err(|e| RuntimeError::io_err(format!("cannot submit FFI work: {e}")))?;
     Ok(pending)
 }

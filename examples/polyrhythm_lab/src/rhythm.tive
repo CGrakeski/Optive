@@ -1,0 +1,154 @@
+// rhythm.tive — 精确比例节奏核心。
+//
+// 每个脉冲的第 k 次击打精确位于 k/count 个周期处，整个时间轴不经过浮点。
+// 两次击打"重合"当且仅当两个分数精确相等：2/4 与 3/6 对齐，2/4 与 1/3 不对齐。
+// 这正是用有理数而不是浮点来描述复节奏的理由。
+
+use std.math.{ lcm, mod, range }
+use std.text.{ join, repeat, rjust }
+
+export struct Pulse {
+    let count
+    let freq
+    let label
+
+    func position(self, k) {
+        return k / self.count
+    }
+}
+
+export func make_pulse(count, freq) {
+    return Pulse(count, freq, str(count))
+}
+
+/// 一个完整周期需要多少基础步：所有脉冲数的最小公倍数。
+export func cycle_steps(pulses) {
+    var acc = 1
+    for (p in pulses) {
+        acc = int(lcm(acc, p.count))
+    }
+    return acc
+}
+
+/// 把脉冲映射到整数步。count 整除 steps，所以除法结果一定是整数。
+export func hit_steps(pulse, steps) {
+    let out = []
+    for (k in range(pulse.count)) {
+        out.append(int(k * steps / pulse.count))
+    }
+    return out
+}
+
+/// 每一步上有多少个脉冲同时击打。
+export func coincidence_counts(pulses, steps) {
+    let counts = []
+    var i = 0
+    while (i < steps) {
+        counts.append(0)
+        i = i + 1
+    }
+    for (p in pulses) {
+        for (step in hit_steps(p, steps)) {
+            counts[step] = counts[step] + 1
+        }
+    }
+    return counts
+}
+
+/// 两个脉冲在 [0,1) 内精确共享的击打位置。
+///
+/// 用交叉相乘判断 ka/a == kb/b，不引入任何浮点误差。
+export func shared_hits(a, b) {
+    let out = []
+    for (ka in range(a.count)) {
+        for (kb in range(b.count)) {
+            if (ka * b.count == kb * a.count) {
+                out.append(ka / a.count)
+            }
+        }
+    }
+    return out
+}
+
+export func fraction_text(x) {
+    return str(x)
+}
+
+/// ASCII 网格：每个脉冲一行，最后一行用数字标出同一步上的击打数。
+/// 每 5 步插一个空格，每 10 步在表头标出序号。
+export func render_grid(pulses, steps) {
+    var width = 1
+    for (p in pulses) {
+        if (len(p.label) > width) {
+            width = len(p.label)
+        }
+    }
+
+    let lines = []
+    let ruler = []
+    for (i in range(steps)) {
+        if (mod(i, 10) == 0) {
+            ruler.append(str(mod(int(i / 10), 10)))
+        } else {
+            ruler.append(" ")
+        }
+    }
+    let pad = repeat(" ", width)
+    lines.append(f"{pad} │{spaced(ruler)}")
+
+    for (p in pulses) {
+        let hits = hit_steps(p, steps)
+        let cells = []
+        for (i in range(steps)) {
+            cells.append(if (i in hits) then "●" else "·")
+        }
+        lines.append(f"{rjust(p.label, width)} │{spaced(cells)}")
+    }
+
+    let counts = coincidence_counts(pulses, steps)
+    let marks = []
+    for (i in range(steps)) {
+        if (counts[i] > 1) {
+            marks.append(str(counts[i]))
+        } else {
+            marks.append("·")
+        }
+    }
+    let sum_label = rjust("Σ", width)
+    lines.append(f"{sum_label} │{spaced(marks)}")
+    return lines
+}
+
+/// 每 5 个单元插入一个空格，便于数格子。
+func spaced(cells) {
+    let out = []
+    var i = 0
+    while (i < len(cells)) {
+        out.append(cells[i])
+        if (mod(i + 1, 5) == 0 and i + 1 < len(cells)) {
+            out.append(" ")
+        }
+        i = i + 1
+    }
+    return join("", out)
+}
+
+/// 两两列出精确重合点；没有重合时明确写 none。
+export func summarize(pulses) {
+    let lines = []
+    for (i in range(len(pulses))) {
+        for (j in range(len(pulses))) {
+            if (i < j) {
+                let a = pulses[i]
+                let b = pulses[j]
+                let names = []
+                for (f in shared_hits(a, b)) {
+                    names.append(fraction_text(f))
+                }
+                let body = if (len(names) == 0) then "(none)" else join(", ", names)
+                lines.append(f"    {a.label} ∩ {b.label} → {body}")
+            }
+        }
+    }
+    return lines
+}

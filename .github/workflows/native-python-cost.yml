@@ -1,0 +1,41 @@
+name: Native Python feature cost
+on:
+  workflow_dispatch:
+  workflow_call:
+
+env:
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  native-cost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-python-cost
+      - name: Build feature-disabled and default executables with the same toolchain
+        run: python tools/build-native-python-cost.py
+      - name: Paired native regression gate (no concurrent builds)
+        run: >-
+          python tools/check-native-python-cost.py
+          --before target/native-python-inputs/before-Optive
+          --after target/native-python-inputs/after-Optive
+          --criterion-before target/native-python-inputs/before-bench
+          --criterion-after target/native-python-inputs/after-bench
+          --criterion-pairs 10 --fail-on-regression
+          --output target/native-python-cost.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-python-cost
+          path: |
+            target/native-python-cost.json
+            target/native-python-inputs/builds.json

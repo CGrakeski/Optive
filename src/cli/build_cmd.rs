@@ -701,12 +701,13 @@ fn build_one(
     let cached_interface = prev_tivi
         .as_ref()
         .and_then(|path| fs::read(path).ok())
-        .and_then(|bytes| serde_json::from_slice::<ModuleInterface>(&bytes).ok());
+        .and_then(|bytes| optive::module_interface::decode_interface(&bytes).ok());
     let cached_bytecode = prev_tivc.as_ref().and_then(|path| fs::read(path).ok());
-    let hit = cached_interface
-        .as_ref()
-        .is_some_and(|interface| interface.build_digest == build_digest)
-        && (!opts.emit.write_bytecode() || cached_bytecode.is_some());
+    let hit = cached_interface.as_ref().is_some_and(|interface| {
+        interface.build_digest == build_digest
+            && interface.package_id == node.key.package_id
+            && interface.module == node.key.relative
+    }) && (!opts.emit.write_bytecode() || cached_bytecode.is_some());
     if hit {
         return Ok(ModuleOutput {
             key: node.key.clone(),

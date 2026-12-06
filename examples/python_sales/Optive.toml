@@ -1,0 +1,6 @@
+[package]
+name = "python_sales"
+entry = "main.tive"
+
+[python]
+paths = ["."]

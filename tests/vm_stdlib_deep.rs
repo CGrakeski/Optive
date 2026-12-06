@@ -348,7 +348,7 @@ fn std_ast_unparse() {
 use std.ast.{ parse, unparse }
 unparse(parse("1 + 2"))
 "#,
-        "(1 + 2)",
+        "1 + 2",
     );
 }
 

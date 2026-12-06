@@ -191,11 +191,19 @@ pub struct Lexer {
 
 impl Lexer {
     pub fn new(source: impl Into<String>) -> Self {
+        Self::new_at(source, 1, 1)
+    }
+
+    /// 从指定的绝对源码行列开始词法分析。用于独立解析的源码片段
+    /// （如 f-string 插值体），使产出的 token 与 AST 节点 `loc` 从源头
+    /// 就是绝对坐标，而不是片段内的相对坐标。
+    #[must_use]
+    pub fn new_at(source: impl Into<String>, line: usize, column: usize) -> Self {
         Self {
             source: source.into(),
             pos: 0,
-            line: 1,
-            column: 1,
+            line,
+            column,
             last_kind: None,
             unclosed_block_comment: false,
         }
@@ -236,9 +244,11 @@ impl Lexer {
                         tok.value.chars().next().unwrap_or('?')
                     )
                 };
+                // Mismatch token 自带的行列即出错位置：常规 mismatch 与
+                // token 起点一致，f-string 插值错误则指向出错的 `{`。
                 return Err(LexError::Message {
-                    line: start_line,
-                    column: start_col,
+                    line: tok.line,
+                    column: tok.column,
                     message,
                 });
             }
@@ -771,8 +781,15 @@ impl Lexer {
         self.column += 1;
         self.consume_char(); // 起始引号
         match self.read_fstring_body(false) {
-            Ok(out) => Token::new(TokenKind::FStringLiteral, out, line, col),
-            Err(msg) => Token::new(TokenKind::Mismatch, msg, line, col),
+            Ok((out, interp_locs)) => {
+                let mut token = Token::new(TokenKind::FStringLiteral, out, line, col);
+                token.fstring_interp_locs = interp_locs;
+                token
+            }
+            Err((msg, err_loc)) => match err_loc {
+                Some((l, c)) => Token::new(TokenKind::Mismatch, msg, l, c),
+                None => Token::new(TokenKind::Mismatch, msg, line, col),
+            },
         }
     }
 
@@ -782,39 +799,61 @@ impl Lexer {
         self.pos += 3;
         self.column += 3;
         match self.read_fstring_body(true) {
-            Ok(out) => Token::new(TokenKind::FStringLiteral, out, line, col),
-            Err(msg) => Token::new(TokenKind::Mismatch, msg, line, col),
+            Ok((out, interp_locs)) => {
+                let mut token = Token::new(TokenKind::FStringLiteral, out, line, col);
+                token.fstring_interp_locs = interp_locs;
+                token
+            }
+            Err((msg, err_loc)) => match err_loc {
+                Some((l, c)) => Token::new(TokenKind::Mismatch, msg, l, c),
+                None => Token::new(TokenKind::Mismatch, msg, line, col),
+            },
         }
     }
 
-    fn read_fstring_body(&mut self, triple: bool) -> Result<String, String> {
+    /// 返回 f-string 内容与每个真实插值 `{` 的绝对位置。
+    /// 字面转义会解码进内容（转义产生的花括号写成 `{{`），因此插值体
+    /// 在内容里逐字保留、但整体偏移不可靠；插值内的解析错误须用这里
+    /// 记录的绝对位置映射回源文件。
+    /// 错误为 `(消息, 出错位置)`；插值扫描失败时指向该插值的 `{`，
+    /// 其余（未闭合的 f-string 本体）用 `None` 由调用方退回 token 起点。
+    fn read_fstring_body(
+        &mut self,
+        triple: bool,
+    ) -> Result<(String, Vec<(usize, usize)>), (String, Option<(usize, usize)>)> {
         let mut out = String::new();
+        let mut interp_locs = Vec::new();
         while let Some(ch) = self.peek_char() {
             if triple {
                 if self.source[self.pos..].starts_with("\"\"\"") {
                     self.pos += 3;
                     self.column += 3;
-                    return Ok(out);
+                    return Ok((out, interp_locs));
                 }
             } else if ch == '"' {
                 self.consume_char();
-                return Ok(out);
+                return Ok((out, interp_locs));
             } else if ch == '\n' {
-                return Err("unterminated f-string".into());
+                return Err(("unterminated f-string".into(), None));
             }
             if ch == '\\' {
                 self.consume_char();
-                self.read_string_escape()?.append_text(&mut out, true);
+                self.read_string_escape()
+                    .map_err(|m| (m, None))?
+                    .append_text(&mut out, true);
                 continue;
             }
             if ch == '{' {
+                let open_loc = (self.line, self.column);
                 self.consume_char();
                 out.push('{');
                 if self.peek_char() == Some('{') {
                     self.consume_char();
                     out.push('{');
                 } else {
-                    let end = super::string_literals::interpolation_end(&self.source, self.pos)?;
+                    interp_locs.push(open_loc);
+                    let end = super::string_literals::interpolation_end(&self.source, self.pos)
+                        .map_err(|m| (m, Some(open_loc)))?;
                     // Keep the expression's strings and escapes as source code.
                     // Only the surrounding literal text is decoded in this pass.
                     out.push_str(&self.source[self.pos..=end]);
@@ -827,11 +866,14 @@ impl Lexer {
             out.push(ch);
             self.consume_char();
         }
-        Err(if triple {
-            "unterminated triple-quoted f-string".into()
-        } else {
-            "unterminated f-string".into()
-        })
+        Err((
+            if triple {
+                "unterminated triple-quoted f-string".into()
+            } else {
+                "unterminated f-string".into()
+            },
+            None,
+        ))
     }
 
     fn read_number(&mut self, line: usize, col: usize) -> Token {

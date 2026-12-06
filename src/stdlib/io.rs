@@ -99,13 +99,13 @@ pub(super) fn io_write_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn io_write_line(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    let out = crate::value::args_join_space(args);
+    let out = crate::value::args_join_space_in_vm(vm, args)?;
     vm.write_output(crate::vm::OutputStream::Stdout, &format!("{out}\n"));
     Ok(Value::None)
 }
 
 pub(super) fn io_eprint(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    let out = crate::value::args_join_space(args);
+    let out = crate::value::args_join_space_in_vm(vm, args)?;
     vm.write_output(crate::vm::OutputStream::Stderr, &format!("{out}\n"));
     Ok(Value::None)
 }

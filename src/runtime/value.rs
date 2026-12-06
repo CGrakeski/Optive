@@ -13,6 +13,15 @@ use crate::runtime_ast::RuntimeAstNode;
 use crate::shared::{Shared, SyncCell};
 use crate::Result;
 
+/// Shared numeric-literal semantics for runtime and compile-time codegen.
+pub fn number_literal(source: &str) -> Result<Value> {
+    if let Ok(value) = crate::sized::SizedNum::from_literal(source) {
+        Ok(Value::Sized(value))
+    } else {
+        Num::from_literal(source).map(Value::Num)
+    }
+}
+
 /// `Num::{floor,ceil,trunc,round}_num`：整数原样，有理数走 `BigRational` 对应方法。
 macro_rules! num_rat_round {
     ($($name:ident => $rat_method:ident),+ $(,)?) => {
@@ -142,13 +151,13 @@ impl Num {
         }
     }
 
-    /// 转为整数 `BigInt`；有理数报错（按位/取模仅支持整数）。
+    /// 转为整数 `BigInt`；有理数报错（按位运算仅支持整数，取模另有有理数路径）。
     pub fn to_bigint(&self) -> Result<BigInt> {
         match self {
             Self::Small(n) => Ok(BigInt::from(*n)),
             Self::Int(n) => Ok(n.as_ref().clone()),
             Self::Rat(_) => Err(RuntimeError::type_err(
-                "bitwise/modulo operators require integers, got rational",
+                "bitwise operators require integers, got rational",
             )),
         }
     }
@@ -351,7 +360,25 @@ impl ModuleObject {
         if let Some(v) = self.exports.get(name) {
             return Some(v.clone());
         }
+        #[cfg(feature = "python")]
+        if !self.is_user && self.name == "language" && name == "Python" {
+            return Some(crate::runtime::python::helper_module());
+        }
         self.children.get(name).map(|m| Value::Module(m.clone()))
+    }
+
+    /// Public names, including modules whose contents are constructed on access.
+    pub fn export_names(&self) -> Vec<String> {
+        let names: Vec<_> = self.exports.keys().cloned().collect();
+        #[cfg(feature = "python")]
+        let names = {
+            let mut names = names;
+            if !self.is_user && self.name == "language" {
+                names.push("Python".into());
+            }
+            names
+        };
+        names
     }
 
     fn live_export(&self, name: &str) -> Option<Value> {
@@ -981,6 +1008,8 @@ pub enum Value {
     SyncGuard(Shared<SyncGuardInner>),
     /// 一等布局对象（模块属性如 `C.layout`）：规定 struct 字段的存放顺序/对齐规则。
     Layout(std::sync::Arc<crate::ffi_extra::LayoutObject>),
+    #[cfg(feature = "python")]
+    Python(Arc<crate::runtime::python::PythonObject>),
 }
 
 /// [`Value::TypeSpec`] 的堆载荷 — 移出 `Value` 枚举以保持栈表示紧凑。
@@ -1015,6 +1044,9 @@ impl TypeSpecData {
 pub enum ValueKey {
     Bool(bool),
     NumInt(BigInt),
+    /// 既约有理数 `(numer, denom)`。`Num::from_rational` 已把分母为 1 的
+    /// 值收敛成整数，因此 `1/3` 与 `2/6`、`1` 与 `1/1` 会映射到同一个 key。
+    NumRat(BigInt, BigInt),
     Text(String),
 }
 
@@ -1024,6 +1056,13 @@ impl ValueKey {
             Value::Bool(b) => Ok(Self::Bool(*b)),
             Value::Num(Num::Small(n)) => Ok(Self::NumInt((*n).into())),
             Value::Num(Num::Int(n)) => Ok(Self::NumInt(n.as_ref().clone())),
+            Value::Num(Num::Rat(r)) => {
+                if r.denom() == &One::one() {
+                    Ok(Self::NumInt(r.numer().clone()))
+                } else {
+                    Ok(Self::NumRat(r.numer().clone(), r.denom().clone()))
+                }
+            }
             Value::Text(s) => Ok(Self::Text(s.clone())),
             other => Err(RuntimeError::type_err(format!(
                 "unhashable type: {}",
@@ -1084,6 +1123,8 @@ pub struct FieldTypeInfo {
 #[derive(Clone)]
 pub struct StructDef {
     pub name: String,
+    /// 用户可见类型名。内部 variant case 键使用 `\u{1f}` 分隔，显示时换成 `.`。
+    pub display_name: String,
     pub base: Option<String>,
     pub fields: Vec<String>,
     pub mutable_fields: Vec<bool>,
@@ -1099,6 +1140,16 @@ pub struct StructDef {
     pub methods: std::collections::HashMap<String, std::sync::Arc<crate::opcode::FunctionObject>>,
     pub overloads:
         std::collections::HashMap<String, Vec<std::sync::Arc<crate::opcode::FunctionObject>>>,
+}
+
+/// 用户可见类型名：内部 variant case 键使用 `\u{1f}` 分隔，显示成 `Variant.Case`。
+#[must_use]
+pub fn struct_display_name(name: &str) -> String {
+    if name.contains('\u{1f}') {
+        name.replace('\u{1f}', ".")
+    } else {
+        name.to_string()
+    }
 }
 
 #[derive(Clone)]
@@ -1191,7 +1242,7 @@ impl Value {
             Self::Macro(_) => "Macro",
             Self::Builtin(_) => "function",
             Self::Dispatch(_) => "friend func",
-            Self::Struct(s) => &s.def.name,
+            Self::Struct(s) => &s.def.display_name,
             Self::Module(_) => "module",
             Self::RuntimeAst(_) => "AST",
             Self::Cell(_) => "cell",
@@ -1220,6 +1271,8 @@ impl Value {
                 SyncGuardInner::Write { .. } => "RWMutexWriteGuard",
             },
             Self::Layout(_) => "Layout",
+            #[cfg(feature = "python")]
+            Self::Python(_) => "python.object",
         }
     }
 
@@ -1251,6 +1304,11 @@ impl Value {
 
     pub fn display_string(&self) -> String {
         match self {
+            #[cfg(feature = "python")]
+            // Formatting diagnostics may run under a native container lock and
+            // has no Vm capability context. Only explicit language operations
+            // may execute Python's user-defined formatting protocols.
+            Self::Python(object) => format!("<python.object 0x{:x}>", object.handle),
             Self::None => "none".to_string(),
             Self::Bool(b) => b.to_string(),
             Self::Num(n) => n.to_string(),
@@ -1326,7 +1384,7 @@ impl Value {
                     .enumerate()
                     .map(|(i, name)| format!("{}: {}", name, s.slots.borrow()[i].display_string()))
                     .collect();
-                format!("{}({})", s.def.name, parts.join(", "))
+                format!("{}({})", s.def.display_name, parts.join(", "))
             }
             Self::RuntimeAst(_) => "<AST>".to_string(),
             Self::Cell(c) => c.borrow().display_string(),
@@ -1599,6 +1657,8 @@ pub fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::EnumMember(x), Value::EnumMember(y)) => Arc::ptr_eq(x, y),
         (Value::Variant(x), Value::Variant(y)) => Arc::ptr_eq(x, y),
         (Value::Layout(x), Value::Layout(y)) => Arc::ptr_eq(x, y),
+        #[cfg(feature = "python")]
+        (Value::Python(x), Value::Python(y)) => x.same(y),
         _ => false,
     }
 }
@@ -1746,17 +1806,26 @@ pub(crate) fn neg_num(n: &Num) -> Num {
 }
 
 fn rem_num(a: &Num, b: &Num) -> Result<Num> {
-    let ai = a.to_bigint()?;
-    let bi = b.to_bigint()?;
-    if bi.is_zero() {
+    // 整数走原有的 Python 风格余数（符号跟随除数），避免影响既有热路径。
+    if let (Ok(ai), Ok(bi)) = (a.to_bigint(), b.to_bigint()) {
+        if bi.is_zero() {
+            return Err(RuntimeError::zero_div_diag());
+        }
+        let mut r = &ai % &bi;
+        if (r.is_negative() && bi.is_positive()) || (r.is_positive() && bi.is_negative()) {
+            r += &bi;
+        }
+        return Ok(Num::from_bigint(r));
+    }
+    // 有理数：`r = a - floor(a / b) * b`，与整数路径同一定义，
+    // 例如 `1/3 % 1 == 1/3`、`-1/3 % 1 == 2/3`。
+    let ar = a.to_rational();
+    let br = b.to_rational();
+    if br.is_zero() {
         return Err(RuntimeError::zero_div_diag());
     }
-    // Python-style：余数符号跟随除数
-    let mut r = &ai % &bi;
-    if (r.is_negative() && bi.is_positive()) || (r.is_positive() && bi.is_negative()) {
-        r += &bi;
-    }
-    Ok(Num::from_bigint(r))
+    let q = (&ar / &br).floor();
+    Ok(Num::from_rational(&ar - q * &br))
 }
 
 fn bitand_num(a: &Num, b: &Num) -> Result<Num> {
@@ -2173,6 +2242,10 @@ pub fn value_key_to_value(k: &ValueKey) -> Value {
             Some(i) => Value::Num(Num::Small(i)),
             None => Value::Num(Num::from_bigint(n.clone())),
         },
+        ValueKey::NumRat(n, d) => Value::Num(Num::from_rational(BigRational::new(
+            n.clone(),
+            d.clone(),
+        ))),
         ValueKey::Text(s) => Value::Text(s.clone()),
     }
 }
@@ -2257,6 +2330,7 @@ fn key_display(k: &ValueKey) -> String {
     match k {
         ValueKey::Bool(b) => b.to_string(),
         ValueKey::NumInt(n) => n.to_string(),
+        ValueKey::NumRat(n, d) => format!("{n}/{d}"),
         ValueKey::Text(s) => format!("\"{s}\""),
     }
 }
@@ -2280,6 +2354,27 @@ pub fn args_join_space(args: &[Value]) -> String {
         .map(Value::print_string)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Language I/O has a VM context and can safely execute foreign __str__.
+/// Plain diagnostic formatting above must remain free of user callbacks.
+pub(crate) fn args_join_space_in_vm(vm: &mut crate::vm::Vm, args: &[Value]) -> Result<String> {
+    let _ = &vm;
+    args.iter()
+        .map(|value| {
+            #[cfg(feature = "python")]
+            if let Value::Python(object) = value {
+                crate::runtime::python::check_access(vm)?;
+                object.refresh(vm);
+                return match object.invoke(optive_python_abi::STR, &[])? {
+                    Value::Text(text) => Ok(text),
+                    _ => Err(RuntimeError::type_err("Python __str__ must return text")),
+                };
+            }
+            Ok(value.print_string())
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(|parts| parts.join(" "))
 }
 
 /// 将 `Value` 解析为 `i64`（`WaitGroup.add`、`range`、`randint` 等共用）。

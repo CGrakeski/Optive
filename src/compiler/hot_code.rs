@@ -53,6 +53,17 @@ pub const H_GOTO_IF_NOT_FAST_LT_IMM: u8 = 40;
 pub const H_RET_FAST_IF_LT_IMM: u8 = 41;
 /// Numeric addition immediately returned by the current function.
 pub const H_ADD_NUM_RET: u8 = 42;
+/// Two local loads, an integer comparison and a conditional branch.
+pub const H_LOCAL_CMP_BRANCH: u8 = 43;
+/// Two local operands, followed by Add/Sub/Mul/Mod. The original arithmetic
+/// opcode stays at pc+2; an optional store destination stays at pc+3.
+pub const H_LOCAL_ARITH: u8 = 44;
+pub const H_LOCAL_ARITH_IMM: u8 = 45;
+pub const H_LOCAL_ARITH_STORE: u8 = 46;
+pub const H_LOCAL_ARITH_IMM_STORE: u8 = 47;
+/// PushSmall followed by arithmetic on an existing integer stack operand.
+pub const H_STACK_ARITH_IMM: u8 = 48;
+pub const H_STACK_ARITH_IMM_STORE: u8 = 49;
 pub const H_COLD: u8 = 255;
 
 #[derive(Clone, Default)]
@@ -228,10 +239,127 @@ impl HotCode {
             ops.push(op);
             args.push(arg);
         }
+        fuse_local_integer_ops(code, &mut ops, &mut args);
         Self {
             ops: Arc::from(ops),
             args: Arc::from(args),
         }
+    }
+}
+
+fn is_integer_arithmetic(op: u8) -> bool {
+    matches!(op, H_ADD_NUM | H_SUB_NUM | H_MUL_NUM | H_MOD_NUM)
+}
+
+fn packed_slot(arg: i64) -> bool {
+    (0..=i64::from(u32::MAX)).contains(&arg)
+}
+
+/// Keep every original instruction available for stepping and guarded fallback.
+/// Only replace a span's first hot slot. The remaining slots retain their
+/// original encodings, including arithmetic kind, constants and destinations.
+fn fuse_local_integer_ops(code: &[Instruction], ops: &mut [u8], args: &mut [i64]) {
+    let mut entries: Option<Option<Vec<bool>>> = None;
+    let mut pc = 0;
+    while pc < code.len() {
+        let candidate = if pc + 3 < code.len()
+            && ops[pc] == H_LOAD_FAST
+            && ops[pc + 1] == H_LOAD_FAST
+            && packed_slot(args[pc])
+            && packed_slot(args[pc + 1])
+            && matches!(ops[pc + 2], H_LT | H_LE | H_GT | H_GE | H_EQ | H_NE)
+            && matches!(ops[pc + 3], H_GOTO_IF | H_GOTO_IF_NOT)
+        {
+            Some((
+                H_LOCAL_CMP_BRANCH,
+                encode_two_slots(args[pc] as usize, args[pc + 1] as usize),
+                4,
+            ))
+        } else if pc + 2 < code.len()
+            && ops[pc] == H_LOAD_FAST
+            && matches!(ops[pc + 1], H_LOAD_FAST | H_PUSH_SMALL)
+            && packed_slot(args[pc])
+            && (ops[pc + 1] == H_PUSH_SMALL || packed_slot(args[pc + 1]))
+            && is_integer_arithmetic(ops[pc + 2])
+        {
+            let immediate = ops[pc + 1] == H_PUSH_SMALL;
+            let store = ops.get(pc + 3) == Some(&H_STORE_FAST)
+                && matches!(code.get(pc + 3), Some(Instruction::StoreFast(_)));
+            if !immediate || i32::try_from(args[pc + 1]).is_ok() {
+                let op = match (immediate, store) {
+                    (false, false) => H_LOCAL_ARITH,
+                    (true, false) => H_LOCAL_ARITH_IMM,
+                    (false, true) => H_LOCAL_ARITH_STORE,
+                    (true, true) => H_LOCAL_ARITH_IMM_STORE,
+                };
+                Some((
+                    op,
+                    encode_slot_imm(args[pc] as usize, args[pc + 1]),
+                    if store { 4 } else { 3 },
+                ))
+            } else {
+                None
+            }
+        } else if pc + 1 < code.len()
+            && ops[pc] == H_PUSH_SMALL
+            && is_integer_arithmetic(ops[pc + 1])
+        {
+            let store = ops.get(pc + 2) == Some(&H_STORE_FAST)
+                && matches!(code.get(pc + 2), Some(Instruction::StoreFast(_)));
+            Some((
+                if store {
+                    H_STACK_ARITH_IMM_STORE
+                } else {
+                    H_STACK_ARITH_IMM
+                },
+                args[pc],
+                if store { 3 } else { 2 },
+            ))
+        } else {
+            None
+        };
+        if let Some((op, arg, span)) = candidate {
+            // Allocate an entry map only when a candidate actually has a branch
+            // target to guard. Straight-line closures also encode during call
+            // validation and must not acquire a new allocation here.
+            let entries = entries.get_or_insert_with(|| {
+                let mut map: Option<Vec<bool>> = None;
+                let mut mark = |target: usize| {
+                    if target < code.len() {
+                        map.get_or_insert_with(|| vec![false; code.len()])[target] = true;
+                    }
+                };
+                for instruction in code {
+                    match instruction {
+                        Instruction::Goto(target)
+                        | Instruction::GotoIf(target)
+                        | Instruction::GotoIfNot(target)
+                        | Instruction::LoopCountdown(target) => mark(*target),
+                        Instruction::EnterTry {
+                            catch_label,
+                            else_label,
+                            end_label,
+                        } => {
+                            mark(*catch_label);
+                            mark(*else_label);
+                            mark(*end_label);
+                        }
+                        _ => {}
+                    }
+                }
+                map
+            });
+            if entries
+                .as_ref()
+                .is_none_or(|entries| entries[pc + 1..pc + span].iter().all(|entry| !entry))
+            {
+                ops[pc] = op;
+                args[pc] = arg;
+                pc += span;
+                continue;
+            }
+        }
+        pc += 1;
     }
 }
 
@@ -264,7 +392,7 @@ pub fn encode_two_slots(a: usize, b: usize) -> i64 {
 #[must_use]
 pub fn decode_two_slots(arg: i64) -> (usize, usize) {
     let (a, b) = decode_slot_imm(arg);
-    (a, b as usize)
+    (a, b as u32 as usize)
 }
 
 #[cfg(test)]
@@ -341,5 +469,88 @@ mod tests {
         let code = [Instruction::AddNumNum, Instruction::Ret];
         let hot = HotCode::encode(&code);
         assert_eq!(hot.ops.as_ref(), [H_ADD_NUM_RET, H_RET]);
+    }
+
+    #[test]
+    fn local_branch_keeps_the_original_fallback_slots() {
+        for comparison in [
+            Instruction::Lt,
+            Instruction::Le,
+            Instruction::Gt,
+            Instruction::Ge,
+            Instruction::Eq,
+            Instruction::Ne,
+        ] {
+            for branch in [Instruction::GotoIf(0), Instruction::GotoIfNot(0)] {
+                let code = [
+                    Instruction::LoadFast(1),
+                    Instruction::LoadFast(2),
+                    comparison.clone(),
+                    branch,
+                ];
+                let hot = HotCode::encode(&code);
+                assert_eq!(hot.ops[0], H_LOCAL_CMP_BRANCH);
+                assert_eq!(decode_two_slots(hot.args[0]), (1, 2));
+                assert_eq!(hot.ops[1], H_LOAD_FAST);
+                assert_eq!(hot.args[1], 2);
+                assert_eq!(hot.args[3], 0);
+            }
+        }
+    }
+
+    #[test]
+    fn integer_fusions_do_not_cross_control_flow_entries() {
+        for target in 1..4 {
+            let code = [
+                Instruction::LoadFast(1),
+                Instruction::LoadFast(2),
+                Instruction::Mul,
+                Instruction::StoreFast(3),
+                Instruction::Goto(target),
+            ];
+            assert_eq!(HotCode::encode(&code).ops[0], H_LOAD_FAST);
+        }
+        let code = [
+            Instruction::LoadFast(1),
+            Instruction::LoadFast(2),
+            Instruction::Lt,
+            Instruction::GotoIfNot(0),
+            Instruction::EnterTry {
+                catch_label: 2,
+                else_label: 0,
+                end_label: 4,
+            },
+        ];
+        assert_eq!(HotCode::encode(&code).ops[0], H_LOAD_FAST);
+    }
+
+    #[test]
+    fn large_immediates_are_preserved_without_truncation() {
+        let code = [
+            Instruction::LoadFast(1),
+            Instruction::PushSmall(i64::MAX),
+            Instruction::Mod,
+            Instruction::StoreFast(2),
+        ];
+        let hot = HotCode::encode(&code);
+        assert_eq!(hot.ops[0], H_LOAD_FAST);
+        assert_eq!(hot.ops[1], H_STACK_ARITH_IMM_STORE);
+        assert_eq!(hot.args[1], i64::MAX);
+    }
+
+    #[test]
+    fn packed_slots_round_trip_the_full_unsigned_range() {
+        assert_eq!(
+            decode_two_slots(encode_two_slots(u32::MAX as usize, u32::MAX as usize)),
+            (u32::MAX as usize, u32::MAX as usize)
+        );
+        if usize::BITS > 32 {
+            let code = [
+                Instruction::LoadFast(u32::MAX as usize + 1),
+                Instruction::LoadFast(0),
+                Instruction::Mul,
+            ];
+            assert_eq!(HotCode::encode(&code).ops[0], H_LOAD_FAST);
+        }
     }
 }

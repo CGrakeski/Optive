@@ -1,0 +1,5 @@
+// 模块内部使用 std.text：曾因 begin_module_init 换 globals 表后
+// 未重挂内置模块根而误报 no attribute text（诊断回归 4a）。
+export func shout(s) {
+    return std.text.upper(s)
+}

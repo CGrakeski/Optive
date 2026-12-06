@@ -1,0 +1,108 @@
+// wav.tive — 16-bit 单声道 PCM 点击轨渲染。
+//
+// 采样位置用精确有理数计算，只在最后落盘时取整一次：
+//   sample = k * rate * cycle_ms / (count * 1000)
+// 因此 3:4 复节奏在几分钟之后也不会累积漂移。
+//
+// 每个脉冲的轨道用 `go` 并发渲染，主线程只做混音和编码。
+
+use std.bin.{ pack }
+use std.math.{ sin, exp, round, clamp, range }
+
+const TWO_PI = 6.283185307179586
+const CLICK_MS = 45
+const MASTER_GAIN = 0.40
+
+/// 渲染整条点击轨并返回完整 WAV 字节。
+export func render_click_track(pulses, cycle_ms, rate) {
+    let total = int(rate * cycle_ms / 1000)
+
+    // 并发：每个脉冲各渲染一条独立轨道。
+    let tasks = []
+    for (p in pulses) {
+        tasks.append(go render_track(p, cycle_ms, rate, total))
+    }
+    let tracks = []
+    for (task in tasks) {
+        tracks.append(await task)
+    }
+
+    // 串行混音：把各轨道逐样本相加。
+    var buf = []
+    var i = 0
+    while (i < total) {
+        var sum = 0
+        for (track in tracks) {
+            sum = sum + track[i]
+        }
+        buf.append(sum)
+        i = i + 1
+    }
+
+    return wrap_wav(encode_pcm(buf, total), rate)
+}
+
+/// 单个脉冲的完整轨道（长度等于整段音频）。
+func render_track(pulse, cycle_ms, rate, total) {
+    var buf = []
+    var i = 0
+    while (i < total) {
+        buf.append(0)
+        i = i + 1
+    }
+
+    let click_samples = int(rate * CLICK_MS / 1000)
+    for (k in range(pulse.count)) {
+        let start = int(k * rate * cycle_ms / (pulse.count * 1000))
+        var j = 0
+        while (j < click_samples) {
+            var idx = start + j
+            if (idx < total) {
+                var t = j / rate
+                var env = exp(0 - 95 * t)
+                var wave = sin(TWO_PI * pulse.freq * t)
+                buf[idx] = buf[idx] + env * wave * MASTER_GAIN
+            }
+            j = j + 1
+        }
+    }
+    return buf
+}
+
+/// 浮点样本 → 有符号 16 位小端字节对。
+///
+/// WAV 的 16-bit PCM 是有符号的（8-bit 才是无符号 +128 偏置），
+/// 所以这里直接按补码拆字节，不加任何偏置。
+/// 逐样本编码而不是每样本调一次 `pack`：整段音频约 18 万个样本，
+/// 用位运算拆字节比反复构造格式串便宜得多。
+func encode_pcm(buf, total) {
+    let out = []
+    var i = 0
+    while (i < total) {
+        let s = int(clamp(round(buf[i] * 30000), -32768, 32767))
+        out.append(s & 0xFF)
+        out.append((s >> 8) & 0xFF)
+        i = i + 1
+    }
+    return out
+}
+
+/// 44 字节标准 WAV 头 + 采样数据。
+export func wrap_wav(samples, rate) {
+    let data = bytes.(samples)
+    let data_len = len(data)
+    let header = pack(
+        "<4sI4s4sIHHIIHH4sI",
+        "RIFF", 36 + data_len,
+        "WAVE",
+        "fmt ", 16,
+        1, // PCM
+        1, // mono
+        rate,
+        rate * 2, // byte rate = rate * channels * bytes/sample
+        2,        // block align
+        16,       // bits per sample
+        "data", data_len
+    )
+    return header + data
+}

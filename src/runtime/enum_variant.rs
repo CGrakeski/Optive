@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{EnumMemberDecl, EnumMethodDecl, Expr, ExprKind, StructField, VariantCaseDecl};
+use crate::ast::{EnumMemberDecl, EnumMethodDecl, Expr, StructField, VariantCaseDecl};
 use crate::error::RuntimeError;
 use crate::opcode::{FunctionObject, Instruction};
 use crate::shared::Shared;
@@ -13,12 +13,15 @@ use crate::value::{
 use crate::Result;
 use std::sync::Arc;
 
-pub fn default_enum_values(members: &[EnumMemberDecl]) -> Result<Vec<EnumMemberInfo>> {
+pub fn default_enum_values(
+    members: &[EnumMemberDecl],
+    constants: &crate::const_eval::ConstContext,
+) -> Result<Vec<EnumMemberInfo>> {
     let mut out = Vec::new();
     let mut next = num_bigint::BigInt::from(0);
     for m in members {
         let value = if let Some(expr) = &m.value {
-            eval_const_num(expr)?
+            eval_const_num(expr, constants)?
         } else {
             Num::from_bigint(next.clone())
         };
@@ -34,18 +37,11 @@ pub fn default_enum_values(members: &[EnumMemberDecl]) -> Result<Vec<EnumMemberI
     Ok(out)
 }
 
-pub fn eval_const_num(expr: &Expr) -> Result<Num> {
-    match &expr.kind {
-        ExprKind::Number(n) => Num::from_literal(n),
-        ExprKind::Unary {
-            op: crate::ast::UnaryOp::Neg,
-            operand,
-        } => {
-            let inner = eval_const_num(operand)?;
-            Ok(crate::value::neg_num(&inner))
-        }
+pub fn eval_const_num(expr: &Expr, constants: &crate::const_eval::ConstContext) -> Result<Num> {
+    match constants.try_eval(expr)? {
+        Some(Value::Num(n)) if n.to_bigint().is_ok() => Ok(n),
         _ => Err(RuntimeError::type_err(
-            "enum member value must be integer literal",
+            "enum member value must be a compile-time integer expression",
         )),
     }
 }
@@ -110,6 +106,7 @@ pub fn build_variant_def(
         struct_defs.push((
             struct_name.clone(),
             Arc::new(StructDef {
+                display_name: crate::value::struct_display_name(&struct_name),
                 name: struct_name,
                 base: None,
                 fields,

@@ -89,9 +89,30 @@ fn text_lower(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn text_strip(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    Ok(Value::Text(
-        expect_text("strip", args, 0)?.trim().to_string(),
-    ))
+    strip_with("strip", args, |s, cut| match cut {
+        Some(set) => s.trim_matches(|c| set.contains(&c)).to_string(),
+        None => s.trim().to_string(),
+    })
+}
+
+/// `strip`/`lstrip`/`rstrip` 共用：1 个参数按空白，2 个参数按给定字符集合。
+fn strip_with(
+    name: &str,
+    args: &[Value],
+    apply: impl FnOnce(&str, Option<&[char]>) -> String,
+) -> Result<Value> {
+    if args.is_empty() || args.len() > 2 {
+        return Err(crate::error::RuntimeError::type_err(format!(
+            "{name} requires 1 or 2 arguments (s[, chars])"
+        )));
+    }
+    let s = expect_text(name, args, 0)?;
+    let cut: Option<Vec<char>> = if args.len() == 2 {
+        Some(expect_text(name, args, 1)?.chars().collect())
+    } else {
+        None
+    };
+    Ok(Value::Text(apply(&s, cut.as_deref())))
 }
 
 /// `split(s)` → 按 `" "`；`split(s, sep)`；`split(s, sep, maxsplit)`（maxsplit≥0）。
@@ -311,15 +332,17 @@ fn text_chr(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn text_lstrip(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    Ok(Value::Text(
-        expect_text("lstrip", args, 0)?.trim_start().to_string(),
-    ))
+    strip_with("lstrip", args, |s, cut| match cut {
+        Some(set) => s.trim_start_matches(|c| set.contains(&c)).to_string(),
+        None => s.trim_start().to_string(),
+    })
 }
 
 fn text_rstrip(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    Ok(Value::Text(
-        expect_text("rstrip", args, 0)?.trim_end().to_string(),
-    ))
+    strip_with("rstrip", args, |s, cut| match cut {
+        Some(set) => s.trim_end_matches(|c| set.contains(&c)).to_string(),
+        None => s.trim_end().to_string(),
+    })
 }
 
 fn text_split_ws(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -439,31 +462,51 @@ fn pad_with(
     Ok(Value::Text(place(&s, width, fill)))
 }
 
+/// 按显示列数生成填充串：宽字符按其列宽累加，不足一列的余量用空格补齐。
+fn pad_columns(fill: char, cols: usize) -> String {
+    if cols == 0 {
+        return String::new();
+    }
+    let fw = unicode_width::UnicodeWidthChar::width(fill)
+        .unwrap_or(0)
+        .max(1);
+    let mut out = String::new();
+    let mut used = 0;
+    while used + fw <= cols {
+        out.push(fill);
+        used += fw;
+    }
+    for _ in used..cols {
+        out.push(' ');
+    }
+    out
+}
+
 fn text_ljust(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     pad_with("ljust", args, |s, width, fill| {
-        let n = s.chars().count();
+        let n = unicode_width::UnicodeWidthStr::width(s);
         if n >= width {
             s.to_string()
         } else {
-            format!("{s}{}", fill.to_string().repeat(width - n))
+            format!("{s}{}", pad_columns(fill, width - n))
         }
     })
 }
 
 fn text_rjust(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     pad_with("rjust", args, |s, width, fill| {
-        let n = s.chars().count();
+        let n = unicode_width::UnicodeWidthStr::width(s);
         if n >= width {
             s.to_string()
         } else {
-            format!("{}{s}", fill.to_string().repeat(width - n))
+            format!("{}{s}", pad_columns(fill, width - n))
         }
     })
 }
 
 fn text_center(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     pad_with("center", args, |s, width, fill| {
-        let n = s.chars().count();
+        let n = unicode_width::UnicodeWidthStr::width(s);
         if n >= width {
             return s.to_string();
         }
@@ -472,8 +515,8 @@ fn text_center(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         let right = pad - left;
         format!(
             "{}{s}{}",
-            fill.to_string().repeat(left),
-            fill.to_string().repeat(right)
+            pad_columns(fill, left),
+            pad_columns(fill, right)
         )
     })
 }
@@ -588,7 +631,11 @@ fn text_is_empty(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
 fn normalize_char_index(idx: i64, len: usize) -> Result<usize> {
     let len_i = len as i64;
-    let i = if idx < 0 { len_i + idx } else { idx };
+    let i = if idx < 0 {
+        len_i.saturating_add(idx)
+    } else {
+        idx
+    };
     if i < 0 || i > len_i {
         return Err(crate::error::RuntimeError::index_err(format!(
             "string index out of range: {idx}"
@@ -606,6 +653,7 @@ fn text_substring(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let s = expect_text("substring", args, 0)?;
     let chars: Vec<char> = s.chars().collect();
     let len = chars.len();
+    // 端点必须在 [0, len] 内（越界报 IndexError）；`start > end` 返回空串。
     let start = normalize_char_index(expect_int("substring", args, 1)?, len)?;
     let end = if args.len() == 3 {
         normalize_char_index(expect_int("substring", args, 2)?, len)?

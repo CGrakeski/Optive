@@ -9,11 +9,43 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-optive = { path = "../.." }
+sha2 = "0.10"
+serde_json = "1"
+optive = { path = "../..", default-features = false }
+
+[workspace]
 
 [[bin]]
 name = "lexer"
 path = "fuzz_targets/lexer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bytecode"
+path = "fuzz_targets/bytecode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bundle"
+path = "fuzz_targets/bundle.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "interface"
+path = "fuzz_targets/interface.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "execution"
+path = "fuzz_targets/execution.rs"
 test = false
 doc = false
 bench = false

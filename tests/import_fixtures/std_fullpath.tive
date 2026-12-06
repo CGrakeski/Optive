@@ -1,0 +1,4 @@
+// 被 import 的模块里 `std` 根必须仍然可用（与顶层脚本行为一致）。
+export func codepoints(s) {
+    return std.text.codepoints(s)
+}

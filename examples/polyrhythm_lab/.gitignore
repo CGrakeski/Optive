@@ -1,0 +1,4 @@
+Optive.cache
+/deps/
+.optive/
+*.wav

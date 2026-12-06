@@ -78,6 +78,10 @@ pub struct Generator {
     yielding: bool,
     /// 脚本 `{ }` 内已 `let`/`var` 的名字；这些名遮住未逃逸快局部。
     block_shadows: Vec<HashSet<String>>,
+    /// 脚本顶层块内声明过的名字（用于判断是否需提升为脚本全局）。
+    block_declared: HashSet<String>,
+    /// 嵌套闭包引用到的自由名；与 `block_declared` 交集决定顶层块内绑定的提升。
+    escaped_block_names: HashSet<String>,
     const_context: Arc<crate::compiler::const_eval::ConstContext>,
 }
 
@@ -159,6 +163,8 @@ impl Generator {
             current_return_wrapper: None,
             yielding: false,
             block_shadows: Vec::new(),
+            block_declared: HashSet::new(),
+            escaped_block_names: HashSet::new(),
             const_context: Arc::new(crate::compiler::const_eval::ConstContext::default()),
         }
     }
@@ -343,6 +349,16 @@ impl Generator {
         self.local_slots.as_ref().and_then(|m| m.get(name).copied())
     }
 
+    /// 顶层块内声明、且被嵌套闭包引用的名字必须写成脚本全局：
+    /// 块内 `Store` 只写活动绑定，闭包只能通过 `LoadGlobal` 读取。
+    fn promote_block_binding(&self, name: &str) -> bool {
+        self.current_func.is_none()
+            && self.macro_depth == 0
+            && self.block_depth > 0
+            && self.block_declared.contains(name)
+            && self.escaped_block_names.contains(name)
+    }
+
     fn is_fast_local(&self, name: &str) -> bool {
         self.script_fast_slot(name).is_some()
     }
@@ -356,6 +372,10 @@ impl Generator {
                 is_const,
             });
             return;
+        }
+        if self.block_depth > 0 {
+            // 记录顶层块内声明；供 `promote_block_binding` 判断是否需提升为全局。
+            self.block_declared.insert(name.to_string());
         }
         if let Some(slot) = self.script_fast_slot(name) {
             self.codegen.emit(Instruction::StoreFast(slot));
@@ -433,7 +453,7 @@ impl Generator {
             self.codegen.emit(Instruction::LoadFast(slot));
             return;
         }
-        if self.macro_depth > 0 || self.block_depth > 0 {
+        if self.macro_depth > 0 || (self.block_depth > 0 && !self.promote_block_binding(name)) {
             self.codegen.emit(Instruction::Load(name.to_string()));
             return;
         }
@@ -461,7 +481,7 @@ impl Generator {
             self.codegen.emit(Instruction::StoreFast(slot));
             return;
         }
-        if self.macro_depth > 0 || self.block_depth > 0 {
+        if (self.macro_depth > 0 || self.block_depth > 0) && !self.promote_block_binding(name) {
             self.codegen.emit(Instruction::Store(name.to_string()));
             return;
         }
@@ -539,6 +559,7 @@ impl Generator {
     fn compile_prepared(mut self, program: &Program) -> Result<CompiledProgram> {
         // quote/snippet 用 block_depth 走名字 Load/Store，不要改成脚本快局部。
         let unescaped = if self.block_depth == 0 {
+            self.escaped_block_names = free_vars::nested_callable_free_names(program);
             free_vars::unescaped_script_var_names(program)
         } else {
             Vec::new()
@@ -679,30 +700,121 @@ impl Generator {
         gen.compile(program)
     }
 
-    /// 注解里的 `do () { … }`：编成独立函数对象（不碰当前脚本全局表）。
-    pub fn compile_annot_do(
-        &mut self,
-        name: &str,
-        params: &[FuncParam],
-        return_type: Option<&Expr>,
-        return_strong: bool,
-        return_wrapper: Option<&Expr>,
+    /// Runtime evaluation shares ordinary function codegen. Returning the
+    /// definition tables also preserves declarations inside evaluated blocks.
+    pub(crate) fn compile_runtime_block(
         body: &Block,
-    ) -> Result<std::sync::Arc<FunctionObject>> {
-        let func = self.compile_function(
-            name,
-            params,
+        captured: HashMap<String, Value>,
+        environment: Option<&Arc<crate::opcode::ModuleGlobalEnv>>,
+    ) -> Result<(FunctionObject, CompiledProgram)> {
+        let mut gen = Self::new();
+        if let Some(env) = environment {
+            for (slot, name) in env.global_names.iter().enumerate() {
+                if !name.is_empty() {
+                    gen.global_index.insert(name.clone(), slot);
+                }
+            }
+            gen.next_global_sym = env.global_names.len();
+        }
+        let mut func = gen.compile_function(
+            "<eval>",
+            &[],
             body,
             CompileFnExtras {
-                return_type,
-                return_strong,
-                return_wrapper: return_wrapper.cloned(),
-                captured_names: HashSet::new(),
-                is_generator: crate::ast::block_has_yield(body),
+                return_type: None,
+                return_strong: false,
+                return_wrapper: None,
+                captured_names: captured.keys().cloned().collect(),
+                is_generator: false,
                 display_name: None,
             },
         )?;
-        Ok(std::sync::Arc::new(func))
+        if !captured.is_empty() {
+            func.captured = Some(captured);
+        }
+        if let (Some(compiled), Some(original)) = (&mut func.module_env, environment) {
+            let env = Arc::make_mut(compiled);
+            env.globals = original.globals.clone();
+            env.package_id.clone_from(&original.package_id);
+            env.finalized = original.finalized;
+        }
+        func.refresh_hot_call_argc();
+        Ok((func, gen.program))
+    }
+
+    /// Give a native body the same return-expression semantics and lexical
+    /// environment as an ordinary function. Compile once when binding it;
+    /// never interpret a second, reduced expression language at call time.
+    pub(crate) fn compile_native_return_wrapper(
+        original: &FunctionObject,
+        native: Value,
+    ) -> Result<FunctionObject> {
+        let mut gen = Self::new();
+        if let Some(env) = &original.module_env {
+            for (slot, name) in env.global_names.iter().enumerate() {
+                if !name.is_empty() {
+                    gen.global_index.insert(name.clone(), slot);
+                }
+            }
+            gen.next_global_sym = env.global_names.len();
+            gen.program.global_names.clone_from(&env.global_names);
+        }
+        // NUL cannot occur in a source identifier, so this capture cannot
+        // shadow a name used by the user's return expression.
+        let native_name = "\0native_body";
+        let mut captured = original.captured.clone().unwrap_or_default();
+        captured.insert(native_name.into(), native);
+        let loc = original
+            .return_wrapper
+            .as_ref()
+            .map_or(SourceLoc::default(), |expr| expr.loc);
+        let call = Expr::new(
+            loc,
+            ExprKind::Call {
+                callee: Box::new(Expr::new(loc, ExprKind::Var(native_name.into()))),
+                args: original
+                    .params
+                    .iter()
+                    .map(|param| CallArg {
+                        name: None,
+                        is_splat: false,
+                        is_kwsplat: false,
+                        value: Expr::new(loc, ExprKind::Var(param.name.clone())),
+                    })
+                    .collect(),
+            },
+        );
+        let body = vec![LocatedStmt {
+            line: loc.line,
+            column: loc.column,
+            stmt: Stmt::Return(Some(call)),
+        }];
+        let mut func = gen.compile_function(
+            &original.name,
+            &original.params,
+            &body,
+            CompileFnExtras {
+                return_type: original.return_type.as_ref(),
+                return_strong: original.return_strong(),
+                return_wrapper: original.return_wrapper.clone(),
+                captured_names: captured.keys().cloned().collect(),
+                is_generator: false,
+                display_name: original.display_name.clone(),
+            },
+        )?;
+        func.captured = Some(captured);
+        func.defaults = original.defaults.clone();
+        func.param_types = original.param_types.clone();
+        func.return_type_value = original.return_type_value.clone();
+        func.flags.set(
+            crate::opcode::FuncFlags::TYPES_RESOLVED,
+            original.types_resolved(),
+        );
+        func.module_env = original.module_env.clone();
+        func.source = original.source.clone();
+        func.source_file = original.source_file.clone();
+        func.refresh_hot_call_argc();
+        Ok(func)
     }
 
     fn push_type_scope(&mut self) {
@@ -787,6 +899,7 @@ impl Generator {
                     if let Some(set) = self.block_shadows.last_mut() {
                         set.insert(name.clone());
                     }
+                    self.block_declared.insert(name.clone());
                     self.codegen.emit(Instruction::NewVar {
                         name: name.clone(),
                         is_const: immutable,
@@ -918,10 +1031,14 @@ impl Generator {
                 let display_name = self.function_display_name(descriptors)?;
                 if type_params.is_empty() {
                     let free = if self.local_slots.is_some() {
-                        free_vars::free_vars_in_function(params, body)
-                            .into_iter()
-                            .filter(|n| self.is_enclosing_local(n))
-                            .collect()
+                        free_vars::free_vars_with_return_wrapper(
+                            params,
+                            body,
+                            return_wrapper.as_ref(),
+                        )
+                        .into_iter()
+                        .filter(|n| self.is_enclosing_local(n))
+                        .collect()
                     } else {
                         Vec::new()
                     };
@@ -1252,15 +1369,65 @@ impl Generator {
                 layout,
                 ..
             } => {
-                let field_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
-                let mutable: Vec<bool> = fields.iter().map(|f| f.mutable).collect();
-                let field_types: Vec<FieldTypeInfo> = fields
+                let own_field_names: Vec<String> = fields.iter().map(|f| f.name.clone()).collect();
+                let own_mutable: Vec<bool> = fields.iter().map(|f| f.mutable).collect();
+                let own_field_types: Vec<FieldTypeInfo> = fields
                     .iter()
                     .map(|f| FieldTypeInfo {
                         type_expr: f.type_expr.clone(),
                         strict: Self::field_strict(*typed, f.type_strong, f.type_expr.as_ref()),
                     })
                     .collect();
+                // 继承：把基类字段并入前面。子类同名字段覆盖元数据，但保留基类
+                // 首次出现的位置；这样构造参数顺序与 `let`/`var` 声明顺序一致。
+                let mut field_names = own_field_names.clone();
+                let mut mutable = own_mutable.clone();
+                let mut field_types = own_field_types.clone();
+                let mut base_field_defaults: Vec<Option<Arc<FunctionObject>>> = Vec::new();
+                if let Some(base_name) = base {
+                    let inherited = self.program.struct_defs.get(base_name).map(|d| {
+                        (
+                            d.fields.clone(),
+                            d.mutable_fields.clone(),
+                            d.field_types.clone(),
+                            d.field_defaults.clone(),
+                        )
+                    });
+                    if let Some((base_fields, base_mutable, base_types, base_defaults)) = inherited
+                    {
+                        let mut merged_names: Vec<String> = Vec::new();
+                        let mut merged_mutable: Vec<bool> = Vec::new();
+                        let mut merged_types: Vec<FieldTypeInfo> = Vec::new();
+                        let mut merged_defaults: Vec<Option<Arc<FunctionObject>>> = Vec::new();
+                        for (i, n) in base_fields.iter().enumerate() {
+                            merged_names.push(n.clone());
+                            merged_mutable.push(base_mutable.get(i).copied().unwrap_or(false));
+                            merged_types.push(base_types.get(i).cloned().unwrap_or(
+                                FieldTypeInfo {
+                                    type_expr: None,
+                                    strict: false,
+                                },
+                            ));
+                            merged_defaults.push(base_defaults.get(i).cloned().flatten());
+                        }
+                        for i in 0..own_field_names.len() {
+                            let n = &own_field_names[i];
+                            if let Some(pos) = merged_names.iter().position(|x| x == n) {
+                                merged_mutable[pos] = own_mutable[i];
+                                merged_types[pos] = own_field_types[i].clone();
+                            } else {
+                                merged_names.push(n.clone());
+                                merged_mutable.push(own_mutable[i]);
+                                merged_types.push(own_field_types[i].clone());
+                                merged_defaults.push(None);
+                            }
+                        }
+                        field_names = merged_names;
+                        mutable = merged_mutable;
+                        field_types = merged_types;
+                        base_field_defaults = merged_defaults;
+                    }
+                }
                 let native_layout = if let Some(layout_ty) = layout {
                     let Some(layout_obj) = crate::ffi_extra::resolve_layout_from_expr(layout_ty)
                     else {
@@ -1277,6 +1444,7 @@ impl Generator {
                         )));
                     }
                     let tmp = StructDef {
+                        display_name: crate::value::struct_display_name(name),
                         name: name.clone(),
                         base: base.clone(),
                         fields: field_names.clone(),
@@ -1295,9 +1463,10 @@ impl Generator {
                     None
                 };
                 let def = Arc::new(StructDef {
+                    display_name: crate::value::struct_display_name(name),
                     name: name.clone(),
                     base: base.clone(),
-                    fields: field_names,
+                    fields: field_names.clone(),
                     mutable_fields: mutable,
                     typed: *typed,
                     field_types,
@@ -1308,7 +1477,12 @@ impl Generator {
                     overloads: HashMap::new(),
                 });
                 self.program.struct_defs.insert(name.clone(), def);
-                let mut field_defaults = Vec::with_capacity(fields.len());
+                // 先继承基类默认值，再编译子类自身的默认表达式并按字段位置覆盖。
+                let mut field_defaults: Vec<Option<Arc<FunctionObject>>> =
+                    std::mem::take(&mut base_field_defaults);
+                if field_defaults.len() < field_names.len() {
+                    field_defaults.resize(field_names.len(), None);
+                }
                 for field in fields {
                     let initializer = if let Some(expr) = &field.default_expr {
                         let body = vec![LocatedStmt {
@@ -1342,7 +1516,11 @@ impl Generator {
                     } else {
                         None
                     };
-                    field_defaults.push(initializer);
+                    if let Some(pos) = field_names.iter().position(|n| n == &field.name) {
+                        field_defaults[pos] = initializer;
+                    } else {
+                        field_defaults.push(initializer);
+                    }
                 }
                 let mut def_methods: HashMap<String, Arc<FunctionObject>> = HashMap::new();
                 let mut def_overloads: HashMap<String, Vec<Arc<FunctionObject>>> = HashMap::new();
@@ -2275,7 +2453,8 @@ impl Generator {
                 .emit(Instruction::Load("__finalize_enum__".into()));
             self.codegen.emit(Instruction::Call { argc: 3 });
         } else {
-            let member_infos = crate::enum_variant::default_enum_values(members)?;
+            let member_infos =
+                crate::enum_variant::default_enum_values(members, &self.const_context)?;
             let mut def = crate::value::EnumDef {
                 name: name.to_string(),
                 members: member_infos,
@@ -2303,11 +2482,12 @@ impl Generator {
     }
 
     fn emit_enum_all_dict(&mut self, members: &[EnumMemberDecl]) -> Result<()> {
-        for m in members.iter().rev() {
+        // 正序压栈；`DictNew` 会恢复正序插入，成员表因此保持声明顺序。
+        for m in members {
             self.codegen
                 .emit(Instruction::Push(Value::Text(m.name.clone())));
             if let Some(expr) = &m.value {
-                let num = crate::enum_variant::eval_const_num(expr)?;
+                let num = crate::enum_variant::eval_const_num(expr, &self.const_context)?;
                 self.codegen.emit(Instruction::Push(Value::Num(num)));
             } else {
                 self.codegen.emit(Instruction::Push(Value::None));
@@ -2347,6 +2527,12 @@ impl Generator {
                     self.gen_expr(expr)?;
                     self.codegen.emit(Instruction::Load("str".into()));
                     self.codegen.emit(Instruction::Call { argc: 1 });
+                }
+                FStringPart::Formatted { expr, spec } => {
+                    self.gen_expr(expr)?;
+                    self.codegen.emit(Instruction::Push(Value::Text(spec.clone())));
+                    self.codegen.emit(Instruction::Load("__format_spec__".into()));
+                    self.codegen.emit(Instruction::Call { argc: 2 });
                 }
             }
             if first {
@@ -2470,9 +2656,13 @@ impl Generator {
         self.codegen.emit(Instruction::Goto(end));
 
         self.codegen.mark_label(catch);
+        // PopTry clears active_exception. Keep the original exception on the
+        // operand stack while cleanup executes, then throw it into the outer
+        // handler without popping that handler as Rethrow would do.
+        self.codegen.emit(Instruction::PushExc);
         self.codegen.emit(Instruction::PopTry);
         self.gen_block(cleanup, false)?;
-        self.codegen.emit(Instruction::Rethrow);
+        self.codegen.emit(Instruction::Throw);
         self.codegen.mark_label(end);
         Ok(())
     }
@@ -2815,6 +3005,8 @@ impl Generator {
             current_return_wrapper: return_wrapper,
             yielding: is_generator,
             block_shadows: Vec::new(),
+            block_declared: HashSet::new(),
+            escaped_block_names: HashSet::new(),
             const_context: self.const_context.clone(),
         };
         for p in params {
@@ -2912,6 +3104,18 @@ impl Generator {
             kwvariadic_param_index.is_some(),
             has_defaults,
         );
+        self.program.functions.extend(sub.program.functions);
+        self.program.macros.extend(sub.program.macros);
+        self.program.struct_defs.extend(sub.program.struct_defs);
+        self.program.enum_defs.extend(sub.program.enum_defs);
+        self.program.variant_defs.extend(sub.program.variant_defs);
+        self.program.protocols.extend(sub.program.protocols);
+        self.program
+            .overload_tables
+            .extend(sub.program.overload_tables);
+        self.program
+            .generic_functions
+            .extend(sub.program.generic_functions);
         Ok(FunctionObject {
             hot,
             entry_pc: 0,
@@ -3085,6 +3289,8 @@ impl Generator {
             current_return_wrapper: None,
             yielding: false,
             block_shadows: Vec::new(),
+            block_declared: HashSet::new(),
+            escaped_block_names: HashSet::new(),
             const_context: self.const_context.clone(),
         };
         sub.gen_block(body, false)?;
@@ -3095,7 +3301,17 @@ impl Generator {
         sub.codegen.emit(Instruction::Ret);
         sub.codegen.patch_labels().map_err(RuntimeError::msg)?;
 
-        Ok(MacroObject::new(name, params.to_vec(), sub.codegen.code))
+        let mut mac = MacroObject::new(name, params.to_vec(), sub.codegen.code);
+        let func = Arc::make_mut(&mut mac.function);
+        func.line_map = Arc::new(sub.codegen.line_map);
+        func.column_map = Arc::new(sub.codegen.column_map);
+        func.module_env = Some(Arc::new(crate::opcode::ModuleGlobalEnv {
+            global_names: sub.program.global_names,
+            globals: Arc::new(crate::shared::SyncCell::new(HashMap::new())),
+            package_id: String::new(),
+            finalized: false,
+        }));
+        Ok(mac)
     }
 
     fn gen_macro_callee(&mut self, callee: &Expr) -> Result<()> {
@@ -3234,16 +3450,12 @@ impl Generator {
         }
         match &expr.kind {
             ExprKind::Number(n) => {
-                if let Ok(sized) = crate::sized::SizedNum::from_literal(n) {
-                    self.codegen.emit(Instruction::Push(Value::Sized(sized)));
-                } else {
-                    let num = Num::from_literal(n)?;
-                    if let Num::Small(v) = num {
-                        self.codegen.emit(Instruction::PushSmall(v));
-                    } else {
-                        self.codegen.emit(Instruction::Push(Value::Num(num)));
+                match crate::value::number_literal(n)? {
+                    Value::Num(Num::Small(value)) => {
+                        self.codegen.emit(Instruction::PushSmall(value))
                     }
-                }
+                    value => self.codegen.emit(Instruction::Push(value)),
+                };
             }
             ExprKind::String(s) => {
                 self.codegen.emit(Instruction::Push(Value::Text(s.clone())));
@@ -3471,7 +3683,11 @@ impl Generator {
                 return_strong,
                 return_wrapper,
             } => {
-                let free_all = free_vars::free_vars_in_function(params, body);
+                let free_all = free_vars::free_vars_with_return_wrapper(
+                    params,
+                    body,
+                    return_wrapper.as_deref(),
+                );
                 // 只捕获词法局部；模块级名字留在函数内用 LoadGlobal / module_env。
                 let free: Vec<String> = free_all
                     .into_iter()

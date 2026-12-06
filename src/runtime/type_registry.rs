@@ -875,7 +875,7 @@ pub fn type_form_implies(vm: &Vm, actual: &Value, bound: &Value) -> Option<bool>
 #[must_use]
 pub fn type_ctor_error(type_name: &str, src: &Value) -> RuntimeError {
     RuntimeError::type_err(format!(
-        "cannot construct {type_name} from {}",
+        "cannot construct {type_name} from {}; use {type_name}.(value) for type conversion",
         src.type_name()
     ))
 }
@@ -1306,14 +1306,11 @@ fn coerce_to_num(arg: &Value, on_mismatch: fn(&str, &Value) -> RuntimeError) -> 
             }
         }
         Value::Text(s) => {
-            if s.contains('.') || s.contains('e') || s.contains('E') {
-                Ok(Value::Num(Num::from_literal(s)?))
-            } else {
-                Ok(Value::Num(Num::from_bigint(
-                    s.parse::<num_bigint::BigInt>()
-                        .map_err(|_| RuntimeError::type_err("invalid num literal"))?,
-                )))
-            }
+            // 统一走 `from_literal`：它同时支持整数、分数（`1/3`）、小数与科学计数，
+            // 非法输入统一报同一种 ValueError，避免按字面形状分叉。
+            let invalid =
+                || RuntimeError::value_err(format!("invalid number literal: {s}"));
+            Ok(Value::Num(Num::from_literal(s).map_err(|_| invalid())?))
         }
         Value::Bool(b) => Ok(Value::Num(Num::Small(i64::from(*b)))),
         other => Err(on_mismatch(names::NUM, other)),

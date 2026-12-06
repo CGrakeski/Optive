@@ -45,6 +45,11 @@ fn function_with_module_env(
 fn rebind_export_value(val: &Value, env: &Arc<ModuleGlobalEnv>) -> Value {
     match val {
         Value::Function(f) => Value::Function(function_with_module_env(f, env)),
+        Value::Macro(mac) => {
+            let mut rebound = (**mac).clone();
+            rebound.function = function_with_module_env(&mac.function, env);
+            Value::Macro(Arc::new(rebound))
+        }
         Value::Dispatch(table) => {
             let handlers = table.borrow().handlers.clone();
             let mut hs = handlers.borrow_mut();
@@ -311,10 +316,8 @@ fn finish_compiled_module(
             let Some(val) = g.get(&name).cloned() else {
                 continue;
             };
-            if let Some(f) = new_functions.get(name.as_str()) {
-                g.insert(name, Value::Function(f.clone()));
-                continue;
-            }
+            // The live binding can be a decorator-produced function. Rebinding
+            // its environment must not replace it with the compiled template.
             match &val {
                 Value::Function(_) | Value::Dispatch(_) => {
                     g.insert(name, rebind_export_value(&val, &module_env));
@@ -343,18 +346,16 @@ fn finish_compiled_module(
                 continue;
             }
         }
-        if let Value::Function(_) = val {
-            if let Some(f) = new_functions.get(name.as_str()) {
-                *val = Value::Function(f.clone());
-                continue;
-            }
-        }
         *val = rebind_export_value(val, &module_env);
     }
     let new_macros: HashMap<_, _> = vm.macros.with_ref(|m| {
         m.iter()
             .filter(|(k, _)| !snap.macros.contains_key(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .map(|(k, v)| {
+                let mut rebound = (**v).clone();
+                rebound.function = function_with_module_env(&v.function, &module_env);
+                (k.clone(), Arc::new(rebound))
+            })
             .collect()
     });
     let new_struct_defs: HashMap<_, _> = vm.struct_defs.with_ref(|m| {

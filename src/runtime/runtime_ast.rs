@@ -6,7 +6,6 @@ use crate::ast::{
     BinaryOp, Block, CallArg, CatchClause, CatchPattern, Expr, ExprKind, ForItem, LValue,
     LocatedStmt, MacroCallArg, MatchCase, Pattern, PatternElem, Stmt, UnaryOp, Visibility,
 };
-use crate::codegen::Generator;
 use crate::error::RuntimeError;
 use crate::parser::Parser;
 use crate::shared::Shared;
@@ -18,6 +17,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AstNodeKind {
     Unknown,
+    Expression,
+    Statement,
     Number,
     String,
     FString,
@@ -104,13 +105,24 @@ pub fn annotation_to_kind(name: &str) -> Option<AstNodeKind> {
 
 #[derive(Debug, Clone)]
 pub struct AstCallArg {
+    pub is_kwsplat: bool,
     pub kw_name: String,
     pub is_splat: bool,
     pub value: RuntimeAstNode,
 }
 
+/// Canonical syntax is retained intact; reflection fields are an adapter,
+/// never a reduced execution language.
+#[derive(Debug, Clone)]
+pub enum AstSyntax {
+    Expr(Expr),
+    Stmt(Box<Stmt>),
+    Block(Block),
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeAstNode {
+    pub syntax: Option<Arc<AstSyntax>>,
     pub kind: AstNodeKind,
     pub line: usize,
     pub text: String,
@@ -127,6 +139,39 @@ pub struct RuntimeAstNode {
 }
 
 impl RuntimeAstNode {
+    /// Apply syntax transformations to the canonical AST, then refresh the
+    /// reflection view. Assignment targets and binding patterns use the same
+    /// visitor as variable references.
+    pub(crate) fn visit_syntax_mut<V: crate::frontend::visit::VisitMut + ?Sized>(
+        &mut self,
+        visitor: &mut V,
+    ) {
+        if self.kind == AstNodeKind::QuoteExpr && self.syntax.is_none() {
+            if let Some(body) = &mut self.slot_a {
+                body.visit_syntax_mut(visitor);
+            }
+            return;
+        }
+        let syntax = self.syntax.as_deref().cloned().or_else(|| {
+            ast_to_expr(self)
+                .map(AstSyntax::Expr)
+                .or_else(|_| ast_to_block(self).map(AstSyntax::Block))
+                .ok()
+        });
+        if let Some(mut syntax) = syntax {
+            match &mut syntax {
+                AstSyntax::Expr(expr) => visitor.expr(expr),
+                AstSyntax::Stmt(stmt) => visitor.stmt(stmt),
+                AstSyntax::Block(body) => crate::frontend::visit::block(visitor, body),
+            }
+            *self = match &syntax {
+                AstSyntax::Expr(expr) => ast_from_expr(expr),
+                AstSyntax::Stmt(stmt) => ast_from_stmt(stmt),
+                AstSyntax::Block(body) => ast_from_block(body),
+            };
+        }
+    }
+
     /// 消耗节点，装箱为运行时 `Value::RuntimeAst`。
     #[must_use]
     pub fn to_value(self) -> Value {
@@ -157,6 +202,25 @@ pub fn value_as_ast(v: &Value) -> Result<RuntimeAstNode> {
 }
 
 pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
+    let mut node = ast_from_expr_view(expr);
+    node.line = expr.loc.line;
+    node.syntax = Some(Arc::new(AstSyntax::Expr(expr.clone())));
+    node
+}
+
+pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
+    let mut node = ast_from_stmt_view(stmt);
+    node.syntax = Some(Arc::new(AstSyntax::Stmt(Box::new(stmt.clone()))));
+    node
+}
+
+pub fn ast_from_block(block: &Block) -> RuntimeAstNode {
+    let mut node = ast_from_block_view(block);
+    node.syntax = Some(Arc::new(AstSyntax::Block(block.clone())));
+    node
+}
+
+fn ast_from_expr_view(expr: &Expr) -> RuntimeAstNode {
     match &expr.kind {
         ExprKind::Number(n) => RuntimeAstNode {
             kind: AstNodeKind::Number,
@@ -177,7 +241,10 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
                         text: s.clone(),
                         ..default_node()
                     }),
-                    crate::ast::FStringPart::Expr(e) => children.push(ast_from_expr(e)),
+                    crate::ast::FStringPart::Expr(e) => children.push(ast_from_expr_view(e)),
+                    crate::ast::FStringPart::Formatted { expr, .. } => {
+                        children.push(ast_from_expr_view(expr))
+                    }
                 }
             }
             RuntimeAstNode {
@@ -207,20 +274,20 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
         ExprKind::Unary { op, operand } => RuntimeAstNode {
             kind: AstNodeKind::Unary,
             text: unary_op_text(*op).into(),
-            slot_a: Some(Box::new(ast_from_expr(operand))),
+            slot_a: Some(Box::new(ast_from_expr_view(operand))),
             ..default_node()
         },
         ExprKind::Binary { op, left, right } => RuntimeAstNode {
             kind: AstNodeKind::Binary,
             text: binary_op_text(*op).into(),
-            slot_a: Some(Box::new(ast_from_expr(left))),
-            slot_b: Some(Box::new(ast_from_expr(right))),
+            slot_a: Some(Box::new(ast_from_expr_view(left))),
+            slot_b: Some(Box::new(ast_from_expr_view(right))),
             ..default_node()
         },
         ExprKind::Call { callee, args } => {
             let mut node = RuntimeAstNode {
                 kind: AstNodeKind::FuncCall,
-                slot_a: Some(Box::new(ast_from_expr(callee))),
+                slot_a: Some(Box::new(ast_from_expr_view(callee))),
                 ..default_node()
             };
             node.call_args = args.iter().map(ast_from_call_arg).collect();
@@ -229,7 +296,7 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
         ExprKind::MacroCall { callee, args } => {
             let mut node = RuntimeAstNode {
                 kind: AstNodeKind::MacroCall,
-                slot_a: Some(Box::new(ast_from_expr(callee))),
+                slot_a: Some(Box::new(ast_from_expr_view(callee))),
                 ..default_node()
             };
             node.call_args = args.iter().map(ast_from_macro_call_arg).collect();
@@ -238,13 +305,13 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
         ExprKind::Member { object, field } => RuntimeAstNode {
             kind: AstNodeKind::MemberAccess,
             text: field.clone(),
-            slot_a: Some(Box::new(ast_from_expr(object))),
+            slot_a: Some(Box::new(ast_from_expr_view(object))),
             ..default_node()
         },
         ExprKind::Index { object, index } => RuntimeAstNode {
             kind: AstNodeKind::IndexAccess,
-            slot_a: Some(Box::new(ast_from_expr(object))),
-            slot_b: Some(Box::new(ast_from_expr(index))),
+            slot_a: Some(Box::new(ast_from_expr_view(object))),
+            slot_b: Some(Box::new(ast_from_expr_view(index))),
             ..default_node()
         },
         ExprKind::Slice {
@@ -254,24 +321,24 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
             step,
         } => RuntimeAstNode {
             kind: AstNodeKind::Slice,
-            slot_a: Some(Box::new(ast_from_expr(object))),
-            slot_b: start.as_ref().map(|e| Box::new(ast_from_expr(e))),
-            slot_c: end.as_ref().map(|e| Box::new(ast_from_expr(e))),
+            slot_a: Some(Box::new(ast_from_expr_view(object))),
+            slot_b: start.as_ref().map(|e| Box::new(ast_from_expr_view(e))),
+            slot_c: end.as_ref().map(|e| Box::new(ast_from_expr_view(e))),
             children: step
                 .as_ref()
-                .map(|e| vec![ast_from_expr(e)])
+                .map(|e| vec![ast_from_expr_view(e)])
                 .unwrap_or_default(),
             ..default_node()
         },
         ExprKind::TypeConvert { type_expr, value } => RuntimeAstNode {
             kind: AstNodeKind::TypeConvert,
-            slot_a: Some(Box::new(ast_from_expr(type_expr))),
-            slot_b: Some(Box::new(ast_from_expr(value))),
+            slot_a: Some(Box::new(ast_from_expr_view(type_expr))),
+            slot_b: Some(Box::new(ast_from_expr_view(value))),
             ..default_node()
         },
         ExprKind::List(elems) => RuntimeAstNode {
             kind: AstNodeKind::Vector,
-            children: elems.iter().map(ast_from_expr).collect(),
+            children: elems.iter().map(ast_from_expr_view).collect(),
             ..default_node()
         },
         ExprKind::Dict(entries) => {
@@ -282,8 +349,8 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
             for (k, v) in entries {
                 node.children.push(RuntimeAstNode {
                     kind: AstNodeKind::DictEntry,
-                    slot_a: Some(Box::new(ast_from_expr(k))),
-                    slot_b: Some(Box::new(ast_from_expr(v))),
+                    slot_a: Some(Box::new(ast_from_expr_view(k))),
+                    slot_b: Some(Box::new(ast_from_expr_view(v))),
                     ..default_node()
                 });
             }
@@ -296,7 +363,7 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
         } => RuntimeAstNode {
             kind: AstNodeKind::QuoteExpr,
             hygienic_names: hygienic_names.clone(),
-            bindings: bindings.iter().map(ast_from_expr).collect(),
+            bindings: bindings.iter().map(ast_from_expr_view).collect(),
             binding_names: bindings
                 .iter()
                 .filter_map(|e| {
@@ -307,7 +374,7 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
                     }
                 })
                 .collect(),
-            slot_a: Some(Box::new(ast_from_block(body))),
+            slot_a: Some(Box::new(ast_from_block_view(body))),
             ..default_node()
         },
         ExprKind::DoFunc { .. }
@@ -331,7 +398,8 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
         | ExprKind::Set(_)
         | ExprKind::Tuple(_)
         | ExprKind::Bytes(_) => RuntimeAstNode {
-            kind: AstNodeKind::Unknown,
+            kind: AstNodeKind::Expression,
+            syntax: Some(Arc::new(AstSyntax::Expr(expr.clone()))),
             ..default_node()
         },
     }
@@ -340,34 +408,36 @@ pub fn ast_from_expr(expr: &Expr) -> RuntimeAstNode {
 fn ast_from_call_arg(arg: &CallArg) -> AstCallArg {
     AstCallArg {
         kw_name: arg.name.clone().unwrap_or_default(),
-        is_splat: arg.is_splat || arg.is_kwsplat,
-        value: ast_from_expr(&arg.value),
+        is_splat: arg.is_splat,
+        is_kwsplat: arg.is_kwsplat,
+        value: ast_from_expr_view(&arg.value),
     }
 }
 
 fn ast_from_macro_call_arg(arg: &MacroCallArg) -> AstCallArg {
     AstCallArg {
         kw_name: String::new(),
+        is_kwsplat: false,
         is_splat: arg.is_splat,
         value: (*arg.node).clone(),
     }
 }
 
 #[must_use]
-pub fn ast_from_block(block: &Block) -> RuntimeAstNode {
+fn ast_from_block_view(block: &Block) -> RuntimeAstNode {
     RuntimeAstNode {
         kind: AstNodeKind::BlockStmt,
         stmts: block
             .iter()
             .filter(|ls| !matches!(ls.stmt, Stmt::Comment { .. }))
-            .map(|ls| ast_from_stmt(&ls.stmt))
+            .map(|ls| ast_from_stmt_view(&ls.stmt))
             .collect(),
         ..default_node()
     }
 }
 
 #[must_use]
-pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
+fn ast_from_stmt_view(stmt: &Stmt) -> RuntimeAstNode {
     match stmt {
         Stmt::VarDecl {
             name,
@@ -378,13 +448,13 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
             kind: AstNodeKind::VarDecl,
             text: name.clone(),
             bool_val: *is_const,
-            slot_a: init.as_ref().map(|e| Box::new(ast_from_expr(e))),
+            slot_a: init.as_ref().map(|e| Box::new(ast_from_expr_view(e))),
             ..default_node()
         },
         Stmt::Assign { target, value } => {
             let mut node = RuntimeAstNode {
                 kind: AstNodeKind::Assign,
-                slot_a: Some(Box::new(ast_from_expr(value))),
+                slot_a: Some(Box::new(ast_from_expr_view(value))),
                 ..default_node()
             };
             if let LValue::Name(n) = target {
@@ -396,7 +466,7 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
         }
         Stmt::Return(expr) => RuntimeAstNode {
             kind: AstNodeKind::ReturnStmt,
-            slot_a: expr.as_ref().map(|e| Box::new(ast_from_expr(e))),
+            slot_a: expr.as_ref().map(|e| Box::new(ast_from_expr_view(e))),
             ..default_node()
         },
         Stmt::If {
@@ -409,16 +479,18 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
                 .iter()
                 .map(|(c, b)| RuntimeAstNode {
                     kind: AstNodeKind::IfStmt,
-                    slot_a: Some(Box::new(ast_from_expr(c))),
-                    slot_b: Some(Box::new(ast_from_block(b))),
+                    slot_a: Some(Box::new(ast_from_expr_view(c))),
+                    slot_b: Some(Box::new(ast_from_block_view(b))),
                     ..default_node()
                 })
                 .collect();
             let mut node = RuntimeAstNode {
                 kind: AstNodeKind::IfStmt,
-                slot_a: Some(Box::new(ast_from_expr(cond))),
-                slot_b: Some(Box::new(ast_from_block(then_block))),
-                slot_c: else_block.as_ref().map(|b| Box::new(ast_from_block(b))),
+                slot_a: Some(Box::new(ast_from_expr_view(cond))),
+                slot_b: Some(Box::new(ast_from_block_view(then_block))),
+                slot_c: else_block
+                    .as_ref()
+                    .map(|b| Box::new(ast_from_block_view(b))),
                 ..default_node()
             };
             node.stmts = std::mem::take(&mut elif_stmts);
@@ -427,8 +499,8 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
         Stmt::While { label, cond, body } => RuntimeAstNode {
             kind: AstNodeKind::WhileStmt,
             text: label.clone().unwrap_or_default(),
-            slot_a: Some(Box::new(ast_from_expr(cond))),
-            slot_b: Some(Box::new(ast_from_block(body))),
+            slot_a: Some(Box::new(ast_from_expr_view(cond))),
+            slot_b: Some(Box::new(ast_from_block_view(body))),
             ..default_node()
         },
         Stmt::For {
@@ -438,7 +510,9 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
             else_block,
         } => RuntimeAstNode {
             kind: AstNodeKind::ForStmt,
-            slot_a: items.first().map(|i| Box::new(ast_from_expr(&i.iterable))),
+            slot_a: items
+                .first()
+                .map(|i| Box::new(ast_from_expr_view(&i.iterable))),
             text: items.first().map(|i| i.name.clone()).unwrap_or_default(),
             binding_names: vec![
                 label.clone().unwrap_or_default(),
@@ -448,17 +522,17 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
                     .map(crate::fmt::format_destruct)
                     .unwrap_or_default(),
             ],
-            slot_b: Some(Box::new(ast_from_block(body))),
+            slot_b: Some(Box::new(ast_from_block_view(body))),
             slot_c: else_block
                 .as_ref()
-                .map(|block| Box::new(ast_from_block(block))),
+                .map(|block| Box::new(ast_from_block_view(block))),
             ..default_node()
         },
         Stmt::Loop { label, count, body } => RuntimeAstNode {
             kind: AstNodeKind::LoopStmt,
             text: label.clone().unwrap_or_default(),
-            slot_a: count.as_ref().map(|e| Box::new(ast_from_expr(e))),
-            slot_b: Some(Box::new(ast_from_block(body))),
+            slot_a: count.as_ref().map(|e| Box::new(ast_from_expr_view(e))),
+            slot_b: Some(Box::new(ast_from_block_view(body))),
             ..default_node()
         },
         Stmt::Break(label) => RuntimeAstNode {
@@ -473,7 +547,7 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
         },
         Stmt::Throw(e) => RuntimeAstNode {
             kind: AstNodeKind::ThrowStmt,
-            slot_a: Some(Box::new(ast_from_expr(e))),
+            slot_a: Some(Box::new(ast_from_expr_view(e))),
             ..default_node()
         },
         Stmt::Match {
@@ -483,15 +557,17 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
         } => {
             let mut node = RuntimeAstNode {
                 kind: AstNodeKind::MatchStmt,
-                slot_a: Some(Box::new(ast_from_expr(subject))),
-                slot_c: else_block.as_ref().map(|b| Box::new(ast_from_block(b))),
+                slot_a: Some(Box::new(ast_from_expr_view(subject))),
+                slot_c: else_block
+                    .as_ref()
+                    .map(|b| Box::new(ast_from_block_view(b))),
                 ..default_node()
             };
             for case in cases {
                 node.stmts.push(RuntimeAstNode {
                     kind: AstNodeKind::MatchCase,
                     slot_a: Some(Box::new(pattern_to_ast(&case.pattern))),
-                    slot_b: Some(Box::new(ast_from_block(&case.body))),
+                    slot_b: Some(Box::new(ast_from_block_view(&case.body))),
                     ..default_node()
                 });
             }
@@ -504,8 +580,10 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
         } => {
             let mut node = RuntimeAstNode {
                 kind: AstNodeKind::TryStmt,
-                slot_a: Some(Box::new(ast_from_block(body))),
-                slot_c: else_block.as_ref().map(|b| Box::new(ast_from_block(b))),
+                slot_a: Some(Box::new(ast_from_block_view(body))),
+                slot_c: else_block
+                    .as_ref()
+                    .map(|b| Box::new(ast_from_block_view(b))),
                 ..default_node()
             };
             for catch in catches {
@@ -526,7 +604,7 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
                             ..default_node()
                         }))
                     },
-                    slot_b: Some(Box::new(ast_from_block(&catch.body))),
+                    slot_b: Some(Box::new(ast_from_block_view(&catch.body))),
                     ..default_node()
                 });
             }
@@ -534,12 +612,13 @@ pub fn ast_from_stmt(stmt: &Stmt) -> RuntimeAstNode {
         }
         Stmt::Expr(e) => RuntimeAstNode {
             kind: AstNodeKind::ExprStmt,
-            slot_a: Some(Box::new(ast_from_expr(e))),
+            slot_a: Some(Box::new(ast_from_expr_view(e))),
             ..default_node()
         },
-        Stmt::Block(b) => ast_from_block(b),
+        Stmt::Block(b) => ast_from_block_view(b),
         _ => RuntimeAstNode {
-            kind: AstNodeKind::Unknown,
+            kind: AstNodeKind::Statement,
+            syntax: Some(Arc::new(AstSyntax::Stmt(Box::new(stmt.clone())))),
             ..default_node()
         },
     }
@@ -678,6 +757,7 @@ fn pattern_to_ast(pat: &Pattern) -> RuntimeAstNode {
 
 const fn default_node() -> RuntimeAstNode {
     RuntimeAstNode {
+        syntax: None,
         kind: AstNodeKind::Unknown,
         line: 0,
         text: String::new(),
@@ -736,9 +816,11 @@ pub fn quote_ast(
     captured_bindings: Vec<(String, RuntimeAstNode)>,
     mut body: RuntimeAstNode,
 ) -> RuntimeAstNode {
+    static NEXT_QUOTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let quote_id = NEXT_QUOTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut rename_map = HashMap::new();
     for (i, name) in hygienic_names.iter().enumerate() {
-        rename_map.insert(name.clone(), format!("__q_{name}_{i}"));
+        rename_map.insert(name.clone(), format!("__q_{quote_id}_{name}_{i}"));
     }
     rename_in_node(&mut body, &rename_map);
 
@@ -753,29 +835,15 @@ pub fn quote_ast(
 }
 
 fn rename_in_node(node: &mut RuntimeAstNode, rename_map: &HashMap<String, String>) {
-    if node.kind == AstNodeKind::VarRef || node.kind == AstNodeKind::VarDecl {
-        if let Some(new_name) = rename_map.get(&node.text) {
-            node.text = new_name.clone();
+    struct Rename<'a>(&'a HashMap<String, String>);
+    impl crate::frontend::visit::VisitMut for Rename<'_> {
+        fn identifier(&mut self, name: &mut String) {
+            if let Some(replacement) = self.0.get(name) {
+                name.clone_from(replacement);
+            }
         }
     }
-    for stmt in &mut node.stmts {
-        rename_in_node(stmt, rename_map);
-    }
-    for child in &mut node.children {
-        rename_in_node(child, rename_map);
-    }
-    for arg in &mut node.call_args {
-        rename_in_node(&mut arg.value, rename_map);
-    }
-    if let Some(slot) = &mut node.slot_a {
-        rename_in_node(slot, rename_map);
-    }
-    if let Some(slot) = &mut node.slot_b {
-        rename_in_node(slot, rename_map);
-    }
-    if let Some(slot) = &mut node.slot_c {
-        rename_in_node(slot, rename_map);
-    }
+    node.visit_syntax_mut(&mut Rename(rename_map));
 }
 
 pub fn binding_var_name_for_quote(expr: &RuntimeAstNode) -> Result<String> {
@@ -860,147 +928,57 @@ pub fn quote_binding_to_value(node: &RuntimeAstNode) -> Result<Value> {
     }
 }
 
-fn source_string_lit(s: &str) -> String {
-    let mut out = String::from("\"");
-    for ch in s.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn source_fstring(node: &RuntimeAstNode) -> String {
-    let mut out = String::from("f\"");
-    for child in &node.children {
-        if child.kind == AstNodeKind::String {
-            for ch in child.text.chars() {
-                match ch {
-                    '\\' => out.push_str("\\\\"),
-                    '"' => out.push_str("\\\""),
-                    '{' => out.push_str("{{"),
-                    '}' => out.push_str("}}"),
-                    '\n' => out.push_str("\\n"),
-                    c => out.push(c),
-                }
-            }
-        } else {
-            out.push('{');
-            out.push_str(&ast_to_source(child));
-            out.push('}');
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn source_call_arg(arg: &AstCallArg) -> String {
-    let mut out = String::new();
-    if arg.is_splat {
-        out.push('*');
-    }
-    if !arg.kw_name.is_empty() {
-        out.push_str(&arg.kw_name);
-        out.push_str(": ");
-    }
-    out.push_str(&ast_to_source(&arg.value));
-    out
-}
-
-fn source_quote(node: &RuntimeAstNode) -> String {
-    let mut out = String::from("quote");
-    if !node.hygienic_names.is_empty() {
-        out.push('(');
-        out.push_str(&node.hygienic_names.join(", "));
-        out.push(')');
-    }
-    if !node.bindings.is_empty() {
-        out.push_str(" with (");
-        let binds: Vec<String> = node.bindings.iter().map(ast_to_source).collect();
-        out.push_str(&binds.join(", "));
-        out.push(')');
-    }
-    out.push_str(" { ");
-    out.push_str(&slot_str(node.slot_a.as_deref()));
-    out.push_str(" }");
-    out
-}
-
-pub fn ast_to_source(node: &RuntimeAstNode) -> String {
-    match node.kind {
-        AstNodeKind::Number => node.text.clone(),
-        AstNodeKind::String => source_string_lit(&node.text),
-        AstNodeKind::FString => source_fstring(node),
-        AstNodeKind::Bool => node.bool_val.to_string(),
-        AstNodeKind::NoneLit => "none".into(),
-        AstNodeKind::VarRef => node.text.clone(),
-        AstNodeKind::Unary => format!("{}{}", node.text, slot_str(node.slot_a.as_deref())),
-        AstNodeKind::Binary => format!(
-            "({} {} {})",
-            slot_str(node.slot_a.as_deref()),
-            node.text,
-            slot_str(node.slot_b.as_deref())
-        ),
-        AstNodeKind::FuncCall | AstNodeKind::MacroCall => {
-            let callee = slot_str(node.slot_a.as_deref());
-            let args = node
-                .call_args
-                .iter()
-                .map(source_call_arg)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if node.kind == AstNodeKind::MacroCall {
-                format!("{callee}{{{args}}}")
-            } else {
-                format!("{callee}({args})")
-            }
-        }
-        AstNodeKind::MemberAccess => {
-            format!("{}.{}", slot_str(node.slot_a.as_deref()), node.text)
-        }
-        AstNodeKind::IndexAccess => {
-            format!(
-                "{}[{}]",
-                slot_str(node.slot_a.as_deref()),
-                slot_str(node.slot_b.as_deref())
-            )
-        }
-        AstNodeKind::Vector => {
-            let items = node
-                .children
-                .iter()
-                .map(ast_to_source)
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("[{items}]")
-        }
-        AstNodeKind::QuoteExpr => source_quote(node),
-        AstNodeKind::BlockStmt => node
-            .stmts
-            .iter()
-            .map(ast_to_source)
-            .collect::<Vec<_>>()
-            .join("\n"),
-        AstNodeKind::ExprStmt => slot_str(node.slot_a.as_deref()),
-        _ => format!("<ast:{:?}>", node.kind),
-    }
-}
-
 /// 深度优先遍历 AST 节点树；对每个节点调用 `visit`。
 pub fn walk_ast_nodes(
     node: &RuntimeAstNode,
     visit: &mut dyn FnMut(&RuntimeAstNode) -> Result<()>,
 ) -> Result<()> {
+    if let Some(syntax) = node.syntax.as_deref() {
+        struct Walk<'a> {
+            visit: &'a mut dyn FnMut(&RuntimeAstNode) -> Result<()>,
+            error: Option<RuntimeError>,
+        }
+        impl crate::frontend::visit::VisitMut for Walk<'_> {
+            fn expr(&mut self, expr: &mut Expr) {
+                if self.error.is_some() {
+                    return;
+                }
+                self.error = (self.visit)(&ast_from_expr(expr)).err();
+                if self.error.is_none() {
+                    crate::frontend::visit::walk_expr(self, expr);
+                }
+            }
+            fn stmt(&mut self, stmt: &mut Stmt) {
+                if self.error.is_some() {
+                    return;
+                }
+                self.error = (self.visit)(&ast_from_stmt(stmt)).err();
+                if self.error.is_none() {
+                    crate::frontend::visit::walk_stmt(self, stmt);
+                }
+            }
+        }
+        let mut walk = Walk { visit, error: None };
+        match syntax.clone() {
+            AstSyntax::Expr(mut expr) => {
+                crate::frontend::visit::VisitMut::expr(&mut walk, &mut expr)
+            }
+            AstSyntax::Stmt(mut stmt) => {
+                crate::frontend::visit::VisitMut::stmt(&mut walk, &mut stmt)
+            }
+            AstSyntax::Block(mut body) => {
+                (walk.visit)(node)?;
+                crate::frontend::visit::block(&mut walk, &mut body);
+            }
+        }
+        return walk.error.map_or(Ok(()), Err);
+    }
     visit(node)?;
     for child in &node.children {
         walk_ast_nodes(child, visit)?;
+    }
+    for arg in &node.call_args {
+        walk_ast_nodes(&arg.value, visit)?;
     }
     for stmt in &node.stmts {
         walk_ast_nodes(stmt, visit)?;
@@ -1020,8 +998,36 @@ pub fn walk_ast_nodes(
     Ok(())
 }
 
-fn slot_str(slot: Option<&RuntimeAstNode>) -> String {
-    slot.map(ast_to_source).unwrap_or_default()
+pub fn ast_to_source(node: &RuntimeAstNode) -> String {
+    if node.kind == AstNodeKind::QuoteExpr {
+        if let Some(body) = node.slot_a.as_deref() {
+            if let Ok(body) = ast_to_block(body) {
+                let expr = Expr::at(
+                    node.line,
+                    1,
+                    ExprKind::Quote {
+                        hygienic_names: node.hygienic_names.clone(),
+                        bindings: node
+                            .binding_names
+                            .iter()
+                            .map(|name| Expr::at(node.line, 1, ExprKind::Var(name.clone())))
+                            .collect(),
+                        body,
+                    },
+                );
+                return crate::fmt::format_expr(&expr);
+            }
+        }
+    }
+    if let Ok(expr) = ast_to_expr(node) {
+        return crate::fmt::format_expr(&expr);
+    }
+    match ast_to_block(node) {
+        Ok(stmts) => crate::fmt::format_program(&crate::ast::Program { stmts })
+            .trim_end()
+            .to_string(),
+        Err(_) => format!("<ast:{:?}>", node.kind),
+    }
 }
 
 pub fn eval_ast_value(vm: &mut Vm, node: &RuntimeAstNode) -> Result<Value> {
@@ -1033,47 +1039,35 @@ pub fn eval_ast_value(vm: &mut Vm, node: &RuntimeAstNode) -> Result<Value> {
         node
     };
 
-    if is_type_convert_to_text(body) {
-        return Ok(Value::Text(ast_to_source(
-            body.slot_b.as_deref().unwrap_or(body),
-        )));
-    }
-
     let block = ast_to_block(body)?;
-    let program = crate::ast::Program { stmts: block };
-
-    let compiled = if node.kind == AstNodeKind::QuoteExpr && !node.binding_names.is_empty() {
-        Generator::compile_snippet(&program, &node.binding_names)?
-    } else {
-        Generator::new().compile(&program)?
-    };
-
-    let saved = vm.snapshot_for_eval();
-    if let Some(caller) = vm.macro_eval_scope().cloned() {
-        vm.globals = caller.globals;
-        vm.locals_stack = caller.locals_stack;
-        vm.name_to_slot = caller.name_to_slot;
-    }
+    let mut bindings = HashMap::new();
     if node.kind == AstNodeKind::QuoteExpr {
-        vm.push_quote_binding_scope(node)?;
+        for (name, value) in node.binding_names.iter().zip(&node.bindings) {
+            bindings.insert(name.clone(), quote_binding_to_value(value)?);
+        }
     }
-
-    vm.run_snippet(compiled)?;
-
-    let result = vm.stack_top();
-    vm.restore_eval_snapshot(saved);
-    Ok(result)
+    vm.eval_runtime_block(&block, bindings)
 }
 
-fn is_type_convert_to_text(node: &RuntimeAstNode) -> bool {
-    node.kind == AstNodeKind::TypeConvert
-        && node
-            .slot_a
-            .as_ref()
-            .is_some_and(|t| t.kind == AstNodeKind::VarRef && t.text == "text")
-}
-
-fn ast_to_block(node: &RuntimeAstNode) -> Result<Block> {
+pub(crate) fn ast_to_block(node: &RuntimeAstNode) -> Result<Block> {
+    match node.syntax.as_deref() {
+        Some(AstSyntax::Block(block)) => return Ok(block.clone()),
+        Some(AstSyntax::Stmt(stmt)) => {
+            return Ok(vec![LocatedStmt {
+                line: node.line,
+                column: 1,
+                stmt: (**stmt).clone(),
+            }])
+        }
+        Some(AstSyntax::Expr(expr)) => {
+            return Ok(vec![LocatedStmt {
+                line: expr.loc.line,
+                column: expr.loc.column,
+                stmt: Stmt::Expr(expr.clone()),
+            }])
+        }
+        None => {}
+    }
     match node.kind {
         AstNodeKind::BlockStmt => node
             .stmts
@@ -1099,6 +1093,12 @@ fn ast_to_block(node: &RuntimeAstNode) -> Result<Block> {
 }
 
 fn ast_to_stmt(node: &RuntimeAstNode) -> Result<Stmt> {
+    match node.syntax.as_deref() {
+        Some(AstSyntax::Stmt(stmt)) => return Ok((**stmt).clone()),
+        Some(AstSyntax::Block(block)) => return Ok(Stmt::Block(block.clone())),
+        Some(AstSyntax::Expr(expr)) => return Ok(Stmt::Expr(expr.clone())),
+        None => {}
+    }
     match node.kind {
         AstNodeKind::BlockStmt => Ok(Stmt::Block(
             node.stmts
@@ -1418,9 +1418,12 @@ fn ast_to_lvalue(node: &RuntimeAstNode) -> Result<LValue> {
 }
 
 fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
+    if let Some(AstSyntax::Expr(expr)) = node.syntax.as_deref() {
+        return Ok(expr.clone());
+    }
     match node.kind {
-        AstNodeKind::Number => Ok(Expr::at(0, 1, ExprKind::Number(node.text.clone()))),
-        AstNodeKind::String => Ok(Expr::at(0, 1, ExprKind::String(node.text.clone()))),
+        AstNodeKind::Number => Ok(Expr::at(node.line.max(1), 1, ExprKind::Number(node.text.clone()))),
+        AstNodeKind::String => Ok(Expr::at(node.line.max(1), 1, ExprKind::String(node.text.clone()))),
         AstNodeKind::FString => {
             let mut parts = Vec::new();
             for child in &node.children {
@@ -1430,14 +1433,14 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
                     parts.push(crate::ast::FStringPart::Expr(Box::new(ast_to_expr(child)?)));
                 }
             }
-            Ok(Expr::at(0, 1, ExprKind::FString(parts)))
+            Ok(Expr::at(node.line.max(1), 1, ExprKind::FString(parts)))
         }
-        AstNodeKind::Bool => Ok(Expr::at(0, 1, ExprKind::Bool(node.bool_val))),
-        AstNodeKind::NoneLit => Ok(Expr::at(0, 1, ExprKind::None)),
-        AstNodeKind::VarRef => Ok(Expr::at(0, 1, ExprKind::Var(node.text.clone()))),
-        AstNodeKind::Placeholder => Ok(Expr::at(0, 1, ExprKind::Placeholder)),
+        AstNodeKind::Bool => Ok(Expr::at(node.line.max(1), 1, ExprKind::Bool(node.bool_val))),
+        AstNodeKind::NoneLit => Ok(Expr::at(node.line.max(1), 1, ExprKind::None)),
+        AstNodeKind::VarRef => Ok(Expr::at(node.line.max(1), 1, ExprKind::Var(node.text.clone()))),
+        AstNodeKind::Placeholder => Ok(Expr::at(node.line.max(1), 1, ExprKind::Placeholder)),
         AstNodeKind::Unary => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::Unary {
                 op: parse_unary_op(&node.text)?,
@@ -1449,7 +1452,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::Binary => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::Binary {
                 op: parse_binary_op(&node.text)?,
@@ -1466,7 +1469,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::FuncCall => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::Call {
                 callee: Box::new(ast_to_expr(
@@ -1482,7 +1485,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::MacroCall => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::MacroCall {
                 callee: Box::new(ast_to_expr(
@@ -1498,7 +1501,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::MemberAccess => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::Member {
                 object: Box::new(ast_to_expr(
@@ -1510,7 +1513,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::IndexAccess => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::Index {
                 object: Box::new(ast_to_expr(
@@ -1526,7 +1529,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::TypeConvert => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::TypeConvert {
                 type_expr: Box::new(ast_to_expr(
@@ -1542,7 +1545,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             },
         )),
         AstNodeKind::Vector => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::List(
                 node.children
@@ -1561,7 +1564,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             Err(RuntimeError::msg("block used as expression in eval"))
         }
         AstNodeKind::QuoteExpr => Ok(Expr::at(
-            0,
+            node.line.max(1),
             1,
             ExprKind::Quote {
                 hygienic_names: node.hygienic_names.clone(),
@@ -1569,7 +1572,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
                     .binding_names
                     .iter()
                     .zip(node.bindings.iter())
-                    .map(|(name, _)| Ok(Expr::at(0, 1, ExprKind::Var(name.clone()))))
+                    .map(|(name, _)| Ok(Expr::at(node.line.max(1), 1, ExprKind::Var(name.clone()))))
                     .collect::<Result<_>>()?,
                 body: ast_to_block(
                     node.slot_a
@@ -1593,7 +1596,7 @@ fn ast_to_call_arg(arg: &AstCallArg) -> Result<CallArg> {
             Some(arg.kw_name.clone())
         },
         is_splat: arg.is_splat,
-        is_kwsplat: false,
+        is_kwsplat: arg.is_kwsplat,
         value: ast_to_expr(&arg.value)?,
     })
 }
@@ -1645,15 +1648,7 @@ fn parse_binary_op(text: &str) -> Result<BinaryOp> {
 
 pub fn parse_to_ast(source: &str) -> Result<RuntimeAstNode> {
     let program = Parser::parse(source).map_err(|e| RuntimeError::msg(e.to_string()))?;
-    Ok(RuntimeAstNode {
-        kind: AstNodeKind::BlockStmt,
-        stmts: program
-            .stmts
-            .iter()
-            .map(|ls| ast_from_stmt(&ls.stmt))
-            .collect(),
-        ..default_node()
-    })
+    Ok(ast_from_block(&program.stmts))
 }
 
 pub fn clone_ast_value(v: &Value) -> Result<Value> {
@@ -1735,6 +1730,7 @@ fn compose_ast_call(
             .into_iter()
             .map(|a| AstCallArg {
                 kw_name: String::new(),
+                is_kwsplat: false,
                 is_splat: false,
                 value: a,
             })
@@ -1862,6 +1858,7 @@ fn runtime_ast_to_struct(vm: &Vm, node: &RuntimeAstNode) -> Result<Value> {
                 )),
             ],
         ),
+        _ if node.kind != AstNodeKind::Unknown => ("AstNode", Vec::new()),
         other => {
             return Err(RuntimeError::msg(format!(
                 "cannot convert AST kind {other:?} to struct"
@@ -1937,6 +1934,7 @@ pub fn register_ast_struct_types(vm: &mut Vm) {
     for (name, base, fields) in defs {
         vm.struct_defs.entry_or_insert_with(name.to_string(), || {
             Arc::new(StructDef {
+                display_name: crate::value::struct_display_name(name),
                 name: name.to_string(),
                 base: base.map(str::to_string),
                 fields: fields.iter().map(|(f, _)| f.to_string()).collect(),

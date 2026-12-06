@@ -474,7 +474,12 @@ pub fn compact_bytecode(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>
     (final_result, final_map)
 }
 
-/// 用 `old_pc → new_pc` `映射紧化并行数组（line_map` / `column_map`）。
+/// 用 `old_pc → new_pc` 映射紧化并行数组（`line_map` / `column_map`）。
+///
+/// 只有在新字节码中真正占位的旧指令才能往 `result` 里写一条：被删除的
+/// `Label`、以及被 peephole 融合掉的多余指令，都映射到了「下一条保留指令」
+/// 的 new_pc。旧实现对这些指令也 `push`，使 `result` 比字节码长、行号整体
+/// 滞后一格，运行时 `line_map[pc - 1]` 于是指向上一条语句。
 #[must_use]
 pub fn compact_parallel(map: &[usize], old_to_new: &[usize]) -> Vec<usize> {
     let n = map.len();
@@ -489,15 +494,51 @@ pub fn compact_parallel(map: &[usize], old_to_new: &[usize]) -> Vec<usize> {
         while result.len() < new_pc {
             result.push(last_val);
         }
-        if new_pc < new_len {
-            last_val = map[i];
+        // 映射表里相邻两项相同 ⇒ 这条旧指令被合并/删除，不占新字节码位置。
+        let occupies_slot = old_to_new[i + 1] > new_pc;
+        if !occupies_slot || new_pc >= new_len {
+            continue;
+        }
+        last_val = map[i];
+        if result.len() == new_pc {
             result.push(map[i]);
+        } else {
+            result[new_pc] = map[i];
         }
     }
     while result.len() < new_len {
         result.push(last_val);
     }
     result
+}
+
+#[cfg(test)]
+mod compact_parallel_tests {
+    use super::compact_parallel;
+
+    #[test]
+    fn removed_labels_do_not_shift_line_map() {
+        // 旧 0=Label(行 1), 1=Load(行 2), 2=Label(行 2), 3=Call(行 3)。
+        // 紧化后只留 Load@0、Call@1。
+        let map = [1, 2, 2, 3];
+        let remap = [0, 0, 1, 1, 2];
+        assert_eq!(compact_parallel(&map, &remap), vec![2, 3]);
+    }
+
+    #[test]
+    fn fused_group_keeps_one_entry() {
+        // 3 条旧指令融合成 1 条，后面再跟 1 条普通指令。
+        let map = [7, 7, 7, 9];
+        let remap = [0, 0, 0, 1, 2];
+        assert_eq!(compact_parallel(&map, &remap), vec![7, 9]);
+    }
+
+    #[test]
+    fn identity_remap_is_noop() {
+        let map = [4, 5, 6];
+        let remap = [0, 1, 2, 3];
+        assert_eq!(compact_parallel(&map, &remap), vec![4, 5, 6]);
+    }
 }
 
 /// 融合窥孔：检测热循环常见模式并替换为单指令。需在 `compact_bytecode` 之后运行
@@ -795,9 +836,7 @@ pub fn peephole_fuse(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>) {
 pub struct MacroObject {
     pub name: String,
     pub params: Vec<crate::ast::MacroParam>,
-    pub body: Arc<Vec<Instruction>>,
-    pub entry_label: usize,
-    pub fast_locals: usize,
+    pub function: Arc<FunctionObject>,
     pub variadic_param_index: Option<usize>,
 }
 
@@ -808,12 +847,28 @@ impl MacroObject {
         body: Vec<Instruction>,
     ) -> Self {
         let variadic_param_index = params.iter().position(|p| p.is_variadic);
+        let name = name.into();
+        let function_params = params
+            .iter()
+            .map(|param| crate::ast::FuncParam {
+                name: param.name.clone(),
+                pattern: None,
+                is_variadic: false,
+                is_kwvariadic: false,
+                implicit: false,
+                type_expr: None,
+                type_strong: false,
+                default_expr: None,
+            })
+            .collect();
+        let mut function = FunctionObject::new(name.clone(), function_params, body);
+        function.frame_slots = params.len();
+        function.fast_locals = params.len();
+        function.set_types_resolved(true);
         Self {
-            name: name.into(),
+            name,
             params,
-            body: Arc::new(body),
-            entry_label: 0,
-            fast_locals: 0,
+            function: Arc::new(function),
             variadic_param_index,
         }
     }
@@ -1105,6 +1160,7 @@ pub fn function_lightweight(
         !matches!(
             ins,
             Instruction::Call { .. }
+                | Instruction::MacroCall { .. }
                 | Instruction::CallGlobal { .. }
                 | Instruction::CallList
                 | Instruction::CallEx

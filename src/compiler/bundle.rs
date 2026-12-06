@@ -47,6 +47,60 @@ pub fn is_bundle_path(path: &Path) -> bool {
 }
 
 impl BundleImage {
+    /// Validate executable payloads and their identities before installing an
+    /// image. Decoding alone only checks the binary container and checksum.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.get(&self.entry_package, &self.entry_module).is_none() {
+            return Err("bundle entry is missing".into());
+        }
+        for (package, module) in &self.package_entries {
+            if self.get(package, module).is_none() {
+                return Err("bundle package entry is missing".into());
+            }
+        }
+        for ((package, module), payload) in &self.modules {
+            if module.contains('\\')
+                || module.contains(':')
+                || module
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..")
+            {
+                return Err("invalid bundle module path".into());
+            }
+            let interface = crate::module_interface::decode_interface(&payload.interface)?;
+            if interface.package_id != *package
+                || interface.module != *module
+                || interface.interface_digest != payload.interface_digest
+            {
+                return Err("bundle module interface identity mismatch".into());
+            }
+            crate::bc_cache::decode_program(&payload.bytecode)
+                .map_err(|e| e.message().to_string())?;
+            for dependency in &payload.dependencies {
+                let (package, module) = dependency
+                    .split_once(':')
+                    .ok_or("invalid bundle dependency")?;
+                if self.get(package, module).is_none() {
+                    return Err("bundle dependency is missing".into());
+                }
+            }
+        }
+        let mut names = std::collections::BTreeSet::new();
+        for binding in &self.bindings {
+            if !names.insert((&binding.parent, &binding.name)) {
+                return Err("duplicate bundle binding".into());
+            }
+            if !self
+                .modules
+                .keys()
+                .any(|(package, _)| package == &binding.package_id)
+            {
+                return Err("bundle binding target is missing".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn get(&self, package_id: &str, module: &str) -> Option<&BundleModule> {
         self.modules
             .get(&(package_id.to_string(), module.to_string()))
@@ -193,7 +247,12 @@ impl BundleImage {
         let entry_count = read_count(&mut r, MAX_BUNDLE_ITEMS)?;
         let mut package_entries = BTreeMap::new();
         for _ in 0..entry_count {
-            package_entries.insert(read_str(&mut r)?, read_str(&mut r)?);
+            if package_entries
+                .insert(read_str(&mut r)?, read_str(&mut r)?)
+                .is_some()
+            {
+                return Err("duplicate bundle package entry".into());
+            }
         }
         let module_count = read_count(&mut r, MAX_BUNDLE_ITEMS)?;
         let mut modules = BTreeMap::new();
@@ -208,15 +267,20 @@ impl BundleImage {
             for _ in 0..dep_count {
                 dependencies.push(read_str(&mut r)?);
             }
-            modules.insert(
-                (package_id, module),
-                BundleModule {
-                    interface_digest,
-                    interface,
-                    bytecode,
-                    dependencies,
-                },
-            );
+            if modules
+                .insert(
+                    (package_id, module),
+                    BundleModule {
+                        interface_digest,
+                        interface,
+                        bytecode,
+                        dependencies,
+                    },
+                )
+                .is_some()
+            {
+                return Err("duplicate bundle module".into());
+            }
         }
         if r.position() as usize != r.get_ref().len() {
             return Err("tivb has trailing payload bytes".into());

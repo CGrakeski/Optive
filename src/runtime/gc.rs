@@ -268,6 +268,18 @@ impl SharedGc {
         let _ = pins.pop();
     }
 
+    /// Remove one specific pointer root; concurrent calls may complete out of
+    /// submission order, so offloaded operations cannot use a global LIFO pop.
+    pub(crate) fn ffi_unpin_pointer(&self, address: usize) {
+        let mut pins = self.ffi_pins.lock();
+        if let Some(index) = pins
+            .iter()
+            .rposition(|v| matches!(v, Value::Ptr(p) if *p == address))
+        {
+            pins.swap_remove(index);
+        }
+    }
+
     pub fn ffi_pins_snapshot(&self) -> Vec<Value> {
         self.ffi_pins.lock().clone()
     }
@@ -942,6 +954,8 @@ pub fn mark_value(val: &Value, marked: &mut FxHashSet<usize>, worklist: &mut Vec
                 }
             }
         }
+        #[cfg(feature = "python")]
+        Value::Python(_) => {}
         Value::Num(
             crate::value::Num::Int(_) | crate::value::Num::Rat(_) | crate::value::Num::Small(_),
         )

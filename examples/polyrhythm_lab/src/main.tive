@@ -1,0 +1,393 @@
+// polyrhythm_lab — 用精确有理数看复节奏，也可以导出一段能听的点击轨。
+//
+//   Optive run examples/polyrhythm_lab
+//   Optive run examples/polyrhythm_lab -- 3:4:5
+//   Optive run examples/polyrhythm_lab -- 4:6 --cycle-ms 6000 --wav groove.wav
+//   Optive run examples/polyrhythm_lab -- euclid 5 13 --rotate 1
+//   Optive run examples/polyrhythm_lab -- 3:4:5 --json
+
+use "rhythm.tive".{ make_pulse, cycle_steps, hit_steps, coincidence_counts, render_grid, summarize, fraction_text }
+use "wav.tive".{ render_click_track }
+
+use std.math.{ mod, range }
+// `join` 只接受具体的 list，所以 euclid 生成器在交给它之前物化一次；
+// 其余循环都直接 `for (x in range(...))`，不需要包装。
+use std.iter.{ to_list }
+use std.text.{ join, rjust, split, startswith }
+import std.fs as fs
+import std.json as json
+import std.os as os
+import std.time as tm
+
+const FREQS = [880, 660, 528, 440, 396, 330]
+const DEFAULT_CYCLE_MS = 4000
+const DEFAULT_RATE = 22050
+const MAX_PULSES = 6
+const MAX_PULSE_COUNT = 64
+
+enum Mode {
+    Demo
+    Grid
+    Euclid
+}
+
+struct Options {
+    var mode
+    var spec
+    var hits
+    var steps
+    var rotate
+    var cycle_ms
+    var rate
+    var wav
+    var json
+}
+
+/// `with (Stopwatch(...))`：即使中途抛异常也会打印耗时。
+struct Stopwatch {
+    let label
+    var started = 0
+    func __enter__(self) {
+        self.started = tm.monotonic()
+        return self
+    }
+    func __exit__(self, exc_type, exc_val, exc_tb) {
+        let elapsed = tm.monotonic() - self.started
+        print(f"  [{self.label}] {elapsed:.3f} s")
+        return false
+    }
+}
+
+// ---------------------------------------------------------------- 工具函数
+
+func fail(message) {
+    print(f"polyrhythm_lab: {message}")
+    print("try --help for usage")
+    os.exit(2)
+}
+
+func parse_int(text, name) {
+    var value = none
+    try {
+        value = num.(text)
+    } catch (e) {
+        fail(f"{name} expects an integer, got {text}")
+    }
+    // `int()` 现在按 Python 语义向零截断，不再对非整数报错；命令行参数必须
+    // 仍然只接受真正的整数，所以这里显式比较一次，避免 `--rotate 1/2` 被
+    // 静默截断成 0。
+    let trunc = int(value)
+    if (value != trunc) {
+        fail(f"{name} expects an integer, got {text}")
+    }
+    return trunc
+}
+
+func print_help() {
+    print("polyrhythm_lab — exact-ratio rhythm lab")
+    print("")
+    print("usage:")
+    print("  Optive run examples/polyrhythm_lab -- [a:b[:c...]] [options]")
+    print("  Optive run examples/polyrhythm_lab -- euclid <hits> <steps> [--rotate N]")
+    print("  Optive run examples/polyrhythm_lab -- demo")
+    print("")
+    print("options:")
+    print("  --cycle-ms N   length of one full cycle in ms (default 4000)")
+    print("  --rate N       PCM sample rate for --wav (default 22050)")
+    print("  --wav PATH     write a 16-bit mono click track")
+    print("  --json         print a machine-readable report")
+    print("  -h, --help     show this help")
+}
+
+func spec_text(pulses) {
+    let parts = []
+    for (p in pulses) {
+        parts.append(p.label)
+    }
+    return join(":", parts)
+}
+
+func pulses_from(counts) {
+    let pulses = []
+    for (i in range(len(counts))) {
+        pulses.append(make_pulse(counts[i], FREQS[i]))
+    }
+    return pulses
+}
+
+/// "3:4:5" → [3, 4, 5]；非法输入直接退出并说明原因。
+func parse_spec(text) {
+    let parts = split(text, ":")
+    if (len(parts) > MAX_PULSES) {
+        fail(f"at most {MAX_PULSES} pulse counts are supported")
+    }
+    let counts = []
+    for (part in parts) {
+        let n = parse_int(part, "pulse count")
+        if (n < 1 or n > MAX_PULSE_COUNT) {
+            fail(f"pulse counts must be 1..{MAX_PULSE_COUNT}")
+        }
+        counts.append(n)
+    }
+    return counts
+}
+
+/// 用 for ... else 表达"整个周期内没有内部重合点"。
+func has_inner_coincidence(pulses, steps) {
+    let counts = coincidence_counts(pulses, steps)
+    for (i in range(steps)) {
+        if (i > 0 and counts[i] > 1) {
+            break
+        }
+    } else {
+        return false
+    }
+    return true
+}
+
+// ---------------------------------------------------------------- 报表
+
+func times_text(pulse) {
+    let parts = []
+    for (k in range(pulse.count)) {
+        parts.append(fraction_text(pulse.position(k)))
+    }
+    return join(", ", parts)
+}
+
+func print_report(pulses, cycle_ms) {
+    let steps = cycle_steps(pulses)
+    let step_ms = cycle_ms / steps
+
+    print("")
+    print(f"polyrhythm {spec_text(pulses)}")
+    print(f"  {steps} steps/cycle · {cycle_ms} ms · {step_ms:.2f} ms/step")
+
+    print("")
+    let grid = render_grid(pulses, steps)
+    for (line in grid) {
+        print(f"  {line}")
+    }
+    let verdict = if (has_inner_coincidence(pulses, steps)) then "has inner coincidences" else "no inner coincidences"
+    print(f"  {verdict}")
+
+    print("")
+    print("  exact hit times (fraction of one cycle):")
+    for (p in pulses) {
+        print(f"    {rjust(p.label, 2)}  {times_text(p)}")
+    }
+
+    print("")
+    print("  exact coincidences:")
+    let lines = summarize(pulses)
+    if (len(lines) == 0) {
+        print("    (none)")
+    } else {
+        for (line in lines) {
+            print(line)
+        }
+    }
+    print("")
+}
+
+func json_report(pulses, cycle_ms) {
+    let steps = cycle_steps(pulses)
+    let tracks = []
+    for (p in pulses) {
+        let times = []
+        for (k in range(p.count)) {
+            times.append(fraction_text(p.position(k)))
+        }
+        tracks.append({
+            "pulses": p.count,
+            "freq": p.freq,
+            "hit_times": times,
+            "hit_steps": hit_steps(p, steps)
+        })
+    }
+    return json.stringify({
+        "pattern": spec_text(pulses),
+        "cycle_steps": steps,
+        "cycle_ms": cycle_ms,
+        "tracks": tracks,
+        "coincidence_counts": coincidence_counts(pulses, steps)
+    })
+}
+
+// ---------------------------------------------------------------- 欧几里得节奏
+
+/// Bjorklund 的乘法形式：第 i 步命中当且仅当 (i*k) mod n < k。
+gen euclid_cells(hits, steps, rotate) {
+    for (i in range(steps)) {
+        var idx = mod(i + rotate, steps)
+        if (idx < 0) {
+            idx = idx + steps
+        }
+        if (mod(idx * hits, steps) < hits) {
+            yield "●"
+        } else {
+            yield "·"
+        }
+    }
+}
+
+func run_euclid(opts) {
+    let body = join("", to_list(euclid_cells(opts.hits, opts.steps, opts.rotate)))
+    print("")
+    print(f"euclidean rhythm E({opts.hits},{opts.steps})  rotate={opts.rotate}")
+    print(f"  {body}")
+    print(f"  {opts.hits} hits over {opts.steps} steps")
+    print("")
+}
+
+// ---------------------------------------------------------------- 音频
+
+func write_click_track(pulses, opts) {
+    with (Stopwatch("render wav") as sw) {
+        let wav = render_click_track(pulses, opts.cycle_ms, opts.rate)
+        fs.write_bytes(opts.wav, wav)
+        print(f"  wrote {opts.wav} ({len(wav)} bytes)")
+    }
+}
+
+// ---------------------------------------------------------------- CLI
+
+func parse_options(argv) {
+    let rest = argv[2:]
+    var opts = Options(Mode.Demo, "", 0, 0, 0, DEFAULT_CYCLE_MS, DEFAULT_RATE, none, false)
+    var i = 0
+    while (i < len(rest)) {
+        var arg = rest[i]
+        if (arg == "-h" or arg == "--help") {
+            print_help()
+            os.exit(0)
+        }
+        if (arg == "--json") {
+            opts.json = true
+            i = i + 1
+            continue
+        }
+        if (arg == "--rotate") {
+            i = i + 1
+            if (i >= len(rest)) {
+                fail("--rotate needs a value")
+            }
+            opts.rotate = parse_int(rest[i], "--rotate")
+            i = i + 1
+            continue
+        }
+        if (arg == "--cycle-ms") {
+            i = i + 1
+            if (i >= len(rest)) {
+                fail("--cycle-ms needs a value")
+            }
+            opts.cycle_ms = parse_int(rest[i], "--cycle-ms")
+            i = i + 1
+            continue
+        }
+        if (arg == "--rate") {
+            i = i + 1
+            if (i >= len(rest)) {
+                fail("--rate needs a value")
+            }
+            opts.rate = parse_int(rest[i], "--rate")
+            i = i + 1
+            continue
+        }
+        if (arg == "--wav") {
+            i = i + 1
+            if (i >= len(rest)) {
+                fail("--wav needs a path")
+            }
+            opts.wav = rest[i]
+            i = i + 1
+            continue
+        }
+        if (arg == "euclid") {
+            opts.mode = Mode.Euclid
+            if (i + 2 >= len(rest)) {
+                fail("euclid needs <hits> <steps>")
+            }
+            opts.hits = parse_int(rest[i + 1], "euclid hits")
+            opts.steps = parse_int(rest[i + 2], "euclid steps")
+            i = i + 3
+            continue
+        }
+        if (arg == "demo") {
+            opts.mode = Mode.Demo
+            i = i + 1
+            continue
+        }
+        if (startswith(arg, "-")) {
+            fail(f"unknown option {arg}")
+        }
+        opts.mode = Mode.Grid
+        opts.spec = arg
+        i = i + 1
+    }
+
+    if (opts.cycle_ms < 500 or opts.cycle_ms > 60000) {
+        fail("--cycle-ms must be 500..60000")
+    }
+    if (opts.rate < 8000 or opts.rate > 96000) {
+        fail("--rate must be 8000..96000")
+    }
+    if (opts.mode == Mode.Euclid) {
+        if (opts.hits < 0 or opts.steps < 1 or opts.hits > opts.steps) {
+            fail("euclid needs 0 <= hits <= steps and steps >= 1")
+        }
+    }
+    return opts
+}
+
+// ---------------------------------------------------------------- 入口
+
+func run_demo(opts) {
+    print("")
+    print("polyrhythm_lab — exact ratios, no floating point on the timeline")
+    for (spec in ["3:4", "4:6", "6:9"]) {
+        print_report(pulses_from(parse_spec(spec)), opts.cycle_ms)
+    }
+
+    print("euclidean rhythms (Bjorklund, multiplicative form):")
+    for (pair in [[3, 8], [5, 13], [7, 16]]) {
+        let body = join("", to_list(euclid_cells(pair[0], pair[1], 0)))
+        print(f"  E({pair[0]},{pair[1]})  {body}")
+    }
+    print("")
+
+    if (opts.wav is not none) {
+        write_click_track(pulses_from(parse_spec("3:4:5")), opts)
+    }
+}
+
+func main() {
+    let opts = parse_options(os.args())
+    // `--json` 的输出必须能被管道直接解析，所以进度提示只在人类可读模式下打印。
+    defer {
+        if (not opts.json) {
+            print("done.")
+        }
+    }
+
+    if (opts.mode == Mode.Demo) {
+        run_demo(opts)
+        return
+    }
+    if (opts.mode == Mode.Euclid) {
+        run_euclid(opts)
+        return
+    }
+
+    let pulses = pulses_from(parse_spec(opts.spec))
+    if (opts.json) {
+        print(json_report(pulses, opts.cycle_ms))
+    } else {
+        print_report(pulses, opts.cycle_ms)
+    }
+    if (opts.wav is not none) {
+        write_click_track(pulses, opts)
+    }
+}
+
+main()

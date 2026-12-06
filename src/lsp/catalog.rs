@@ -84,6 +84,7 @@ pub const STD_MODULES: &[&str] = &[
     "xml",
     "variants",
     "archive",
+    "bin",
     "cli",
     "console",
     "process",
@@ -94,6 +95,8 @@ pub const STD_MODULES: &[&str] = &[
 
 /// `(module, export)`。`module == ""` 表示 `std` 根上的名字。
 pub const STD_EXPORTS: &[(&str, &str)] = &[
+    ("http", "listen"),
+    ("http", "listen_tls"),
     ("archive", "gzip"),
     ("archive", "gunzip"),
     ("archive", "zip"),
@@ -102,6 +105,9 @@ pub const STD_EXPORTS: &[(&str, &str)] = &[
     ("archive", "tar"),
     ("archive", "tar_list"),
     ("archive", "tar_read"),
+    ("bin", "pack"),
+    ("bin", "unpack"),
+    ("bin", "calcsize"),
     ("cli", "parse"),
     ("cli", "args"),
     ("console", "style"),
@@ -444,6 +450,8 @@ pub const STD_EXPORTS: &[(&str, &str)] = &[
     ("exceptions", "chain"),
     ("exceptions", "tree"),
     ("language", "C"),
+    #[cfg(feature = "python")]
+    ("language", "Python"),
     ("http", "get"),
     ("http", "post"),
     ("http", "put"),
@@ -488,6 +496,12 @@ pub const STD_EXPORTS: &[(&str, &str)] = &[
 
 /// 常见 `std.*` 调用签名，供参数提示使用。名字必须与运行时导出一致。
 pub const STD_SIGS: &[(&str, &str, &str)] = &[
+    ("http", "listen", "std.http.listen(port) -> HttpServer"),
+    (
+        "http",
+        "listen_tls",
+        "std.http.listen_tls(port, cert, key) -> HttpServer",
+    ),
     ("", "concat", "std.concat(...)"),
     ("math", "sin", "std.math.sin(x)"),
     ("math", "cos", "std.math.cos(x)"),
@@ -692,10 +706,49 @@ pub const STD_SIGS: &[(&str, &str, &str)] = &[
     ("csv", "stringify", "std.csv.stringify(rows)"),
     ("xml", "parse", "std.xml.parse(text)"),
     ("xml", "stringify", "std.xml.stringify(doc)"),
+    // 默认按显示串排序；传入 key 回调后按回调返回值比较（数字按数值）。
+    ("collections", "sorted", "std.collections.sorted(items, key?)"),
+    ("collections", "min", "std.collections.min(items, key?)"),
+    ("collections", "max", "std.collections.max(items, key?)"),
+    ("bin", "pack", "std.bin.pack(fmt, *values)"),
+    ("bin", "unpack", "std.bin.unpack(fmt, data)"),
+    ("bin", "calcsize", "std.bin.calcsize(fmt)"),
 ];
 
 /// `std.sqlite.open` / `std.net.*` 返回句柄上的方法。
 pub const HANDLE_MEMBERS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "C",
+        &[
+            (
+                "callback_bridge",
+                "callback_bridge(options?) -> CallbackBridge",
+            ),
+            ("callback", "callback(callable, arg_types, ret_type)"),
+            ("callback_free", "callback_free(id)"),
+        ],
+    ),
+    (
+        "CallbackBridge",
+        &[
+            (
+                "callback",
+                "callback(callable, arg_types, ret_type, options)",
+            ),
+            ("run", "run()"),
+            ("running", "running() -> bool"),
+            ("close", "close()"),
+            ("errors", "errors() -> list"),
+        ],
+    ),
+    (
+        "HttpServer",
+        &[
+            ("address", "address() -> text"),
+            ("serve", "serve(handler)"),
+            ("close", "close()"),
+        ],
+    ),
     (
         "SqliteDb",
         &[
@@ -746,17 +799,33 @@ pub const HANDLE_MEMBERS: &[(&str, &[(&str, &str)])] = &[
 ];
 
 pub fn std_export_sig(module: &str, name: &str) -> Option<String> {
-    if let Some((_, _, s)) = STD_SIGS.iter().find(|(m, n, _)| *m == module && *n == name) {
-        return Some((*s).to_string());
+    std_signature(module, name).map(|signature| signature.label)
+}
+
+pub fn std_signature(module: &str, name: &str) -> Option<Signature> {
+    if module == "language" {
+        if let Some(method) = name.strip_prefix("C.") {
+            let label = handle_member_sig("C", method)?;
+            return Some(Signature::parse(&format!("std.language.C.{label}")));
+        }
     }
-    if is_std_export(module, name) {
-        return Some(if module.is_empty() {
-            format!("std.{name}(...)")
+    let mut signature =
+        if let Some((_, _, label)) = STD_SIGS.iter().find(|(m, n, _)| *m == module && *n == name) {
+            Signature::parse(label)
+        } else if is_std_export(module, name) {
+            Signature::parse(&if module.is_empty() {
+                format!("std.{name}(...)")
+            } else {
+                format!("std.{module}.{name}(...)")
+            })
         } else {
-            format!("std.{module}.{name}(...)")
-        });
-    }
-    None
+            return None;
+        };
+    signature.positional_range = STD_ARITY
+        .iter()
+        .find(|(m, n, _, _)| *m == module && *n == name)
+        .map(|(_, _, min, max)| (*min, *max));
+    Some(signature)
 }
 
 /// `std` 根上一个可见名字：要么是子模块，要么是根导出。
@@ -850,6 +919,8 @@ pub fn handle_member_sig(ty: &str, method: &str) -> Option<&'static str> {
 /// `std.sqlite.open` → `SqliteDb` 等调用结果类型名。
 pub fn std_call_type(path: &str) -> Option<&'static str> {
     match path {
+        "std.http.listen" | "std.http.listen_tls" => Some("HttpServer"),
+        "std.language.C.callback_bridge" | "C.callback_bridge" => Some("CallbackBridge"),
         "std.sqlite.open" => Some("SqliteDb"),
         "std.net.listen" | "std.net.listen_tls" => Some("Listener"),
         "std.net.connect" | "std.net.connect_tls" => Some("Conn"),
@@ -861,6 +932,7 @@ pub fn std_call_type(path: &str) -> Option<&'static str> {
 
 pub fn handle_method_result(ty: &str, method: &str) -> Option<&'static str> {
     match (ty, method) {
+        ("C", "callback_bridge") => Some("CallbackBridge"),
         ("Listener", "accept") => Some("Conn"),
         _ => None,
     }
@@ -881,21 +953,13 @@ pub fn builtin_arity(name: &str) -> Option<(usize, Option<usize>)> {
 
 /// `std` 导出的静态参数范围。特殊范围和签名都属于本 registry。
 pub fn std_arity(module: &str, export: &str) -> Option<(usize, Option<usize>)> {
-    if let Some((_, _, min, max)) = STD_ARITY
-        .iter()
-        .find(|(m, e, _, _)| *m == module && *e == export)
-    {
-        return Some((*min, *max));
-    }
-    let sig = STD_SIGS
-        .iter()
-        .find(|(m, e, _)| *m == module && *e == export)
-        .map(|(_, _, sig)| *sig)?;
-    parse_sig_arity(sig)
+    std_signature(module, export)?.arity()
 }
 
 /// 无法仅由展示签名表达的参数范围。`None` max 表示无上限。
 const STD_ARITY: &[(&str, &str, usize, Option<usize>)] = &[
+    ("http", "listen", 1, Some(2)),
+    ("http", "listen_tls", 3, Some(4)),
     ("math", "range", 1, Some(3)),
     ("math", "min", 1, None),
     ("math", "max", 1, None),
@@ -926,33 +990,151 @@ const STD_ARITY: &[(&str, &str, usize, Option<usize>)] = &[
 ];
 
 fn parse_sig_arity(sig: &str) -> Option<(usize, Option<usize>)> {
-    let start = sig.find('(')?;
-    let end = sig.rfind(')')?;
-    let inner = sig[start + 1..end].trim();
-    if inner.is_empty() {
-        return Some((0, Some(0)));
-    }
-    if inner == "..." || inner == "*args" {
-        return Some((0, None));
-    }
-    let mut min = 0usize;
-    let mut max = 0usize;
-    let mut unbounded = false;
-    for part in inner.split(',') {
-        let p = part.trim();
-        if p.is_empty() {
-            continue;
+    Signature::parse(sig).arity()
+}
+
+/// Structured view of the registry's canonical signature notation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Parameter {
+    pub name: String,
+    pub optional: bool,
+    pub variadic: bool,
+    pub keyword_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub label: String,
+    pub parameters: Vec<Parameter>,
+    pub returns: Option<String>,
+    /// Opaque `...` and non-callable entries must not imply a fixed arity.
+    pub dynamic: bool,
+    pub positional_range: Option<(usize, Option<usize>)>,
+}
+
+impl Signature {
+    pub fn parse(label: &str) -> Self {
+        let mut result = Self {
+            label: label.to_string(),
+            parameters: Vec::new(),
+            returns: None,
+            dynamic: false,
+            positional_range: None,
+        };
+        let Some((start, end)) = label.find('(').zip(label.rfind(')')) else {
+            result.dynamic = true;
+            return result;
+        };
+        result.returns = label[end + 1..]
+            .trim()
+            .strip_prefix("->")
+            .map(|s| s.trim().to_string());
+        let mut depth = 0usize;
+        let mut quote = None;
+        let mut escaped = false;
+        let mut part_start = start + 1;
+        let mut keyword_only = false;
+        for (offset, c) in label[start + 1..=end].char_indices() {
+            let index = start + 1 + offset;
+            if let Some(q) = quote {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            if c == '\'' || c == '"' {
+                quote = Some(c);
+                continue;
+            }
+            if index != end {
+                match c {
+                    '(' | '[' | '{' => depth += 1,
+                    ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+            }
+            if (c == ',' && depth == 0) || index == end {
+                let part = label[part_start..index].trim();
+                if !part.is_empty() {
+                    let variadic = part.starts_with('*');
+                    let dynamic = part == "...";
+                    result.dynamic |= dynamic;
+                    result.parameters.push(Parameter {
+                        name: part
+                            .trim_start_matches('[')
+                            .trim_start_matches('*')
+                            .split([':', '=', '?', ']'])
+                            .next()
+                            .unwrap_or(part)
+                            .trim()
+                            .to_string(),
+                        optional: variadic
+                            || dynamic
+                            || part.starts_with('[')
+                            || part.ends_with('?')
+                            || part.contains('='),
+                        variadic: variadic || dynamic,
+                        keyword_only,
+                    });
+                    keyword_only |= variadic;
+                }
+                part_start = index + 1;
+            }
         }
-        if p == "..." || p.starts_with('*') {
-            unbounded = true;
-            continue;
-        }
-        max += 1;
-        if !p.ends_with('?') && !p.ends_with("?]") && !p.contains('[') && !p.contains('=') {
-            min += 1;
-        }
+        result
     }
-    Some((min, if unbounded { None } else { Some(max) }))
+
+    pub fn arity(&self) -> Option<(usize, Option<usize>)> {
+        if let Some(range) = self.positional_range {
+            return Some(range);
+        }
+        if self.dynamic {
+            return None;
+        }
+        let positional: Vec<_> = self.parameters.iter().filter(|p| !p.keyword_only).collect();
+        let min = positional.iter().filter(|p| !p.optional).count();
+        let max = (!positional.iter().any(|p| p.variadic)).then_some(positional.len());
+        Some((min, max))
+    }
+}
+
+/// Deterministic reference table; prose documentation remains hand maintained.
+pub fn reference_markdown() -> String {
+    let mut rows: Vec<_> = BUILTINS
+        .iter()
+        .filter(|(_, s)| s.contains('('))
+        .map(|(_, s)| Signature::parse(s))
+        .chain(STD_EXPORTS.iter().filter_map(|(m, n)| std_signature(m, n)))
+        .chain(HANDLE_MEMBERS.iter().flat_map(|(ty, methods)| {
+            methods
+                .iter()
+                .map(move |(_, sig)| Signature::parse(&format!("{ty}.{sig}")))
+        }))
+        .collect();
+    rows.sort_by(|a, b| a.label.cmp(&b.label));
+    let mut output = String::from("# API signatures\n\nGenerated by `cargo run --bin api-reference`. Do not edit this table manually.\n\n| Signature | Positional arguments | Return |\n| --- | --- | --- |\n");
+    for sig in rows {
+        let arity = sig.arity().map_or_else(
+            || "dynamic".to_string(),
+            |(min, max)| {
+                format!(
+                    "{min}..{}",
+                    max.map_or_else(|| "*".to_string(), |n| n.to_string())
+                )
+            },
+        );
+        output.push_str(&format!(
+            "| `{}` | {} | {} |\n",
+            sig.label.replace('|', "\\|"),
+            arity,
+            sig.returns.as_deref().unwrap_or("runtime-defined")
+        ));
+    }
+    output
 }
 
 pub struct Snippet {

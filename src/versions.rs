@@ -12,6 +12,8 @@ pub const BYTECODE_FORMAT_VERSION: u16 = 1;
 pub const COMPILER_CACHE_REVISION: u16 = 1;
 /// `.tivb` 容器格式标识；1.x 之前固定为 1。
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
+/// `.tivi` 模块接口格式；1.x 之前固定为 1。
+pub const INTERFACE_FORMAT_VERSION: u32 = 1;
 /// embedding facade 标识；1.x 之前固定为 1。
 pub const EMBED_API_VERSION: u16 = 1;
 

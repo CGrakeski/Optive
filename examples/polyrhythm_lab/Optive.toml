@@ -1,0 +1,7 @@
+[package]
+name = "polyrhythm_lab"
+entry = "src/main.tive"
+description = "Exact-ratio polyrhythm lab: ASCII grids, coincidence analysis, and WAV click tracks"
+requires_optive = ">=0.2.0"
+
+[dependencies]

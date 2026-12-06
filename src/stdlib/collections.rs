@@ -102,15 +102,46 @@ fn coll_window(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::List(Shared::new(out)))
 }
 
-fn coll_sorted(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "sorted requires 1 argument",
-        ));
+/// key 回调返回值的比较规则：数字按数值，其余仍按显示串。
+/// 这样 `sorted(xs, |n| n)` 能得到数值序，而默认（无 key）保持历史字典序语义。
+fn compare_keys(a: &Value, b: &Value) -> std::cmp::Ordering {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => x.to_rational().cmp(&y.to_rational()),
+        _ => a.print_string().cmp(&b.print_string()),
     }
-    let mut items = materialize_iter(vm, &args[0])?;
-    items.sort_by_key(Value::print_string);
-    Ok(Value::List(Shared::new(items)))
+}
+
+fn optional_key(name: &str, args: &[Value]) -> Result<Option<Arc<crate::opcode::FunctionObject>>> {
+    if !(1..=2).contains(&args.len()) {
+        return Err(crate::error::RuntimeError::type_err(format!(
+            "{name} requires (items, key?)"
+        )));
+    }
+    if args.len() == 2 {
+        Ok(Some(expect_function(name, args, 1)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn coll_sorted(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    let key = optional_key("sorted", args)?;
+    let items = materialize_iter(vm, &args[0])?;
+    let Some(key) = key else {
+        let mut items = items;
+        items.sort_by_key(Value::print_string);
+        return Ok(Value::List(Shared::new(items)));
+    };
+    // 先算好每个元素的 key，避免比较器里反复调用用户函数（且不能返回 Result）。
+    let mut keyed = Vec::with_capacity(items.len());
+    for item in items {
+        let k = vm.call_user_function(key.clone(), vec![item.clone()])?;
+        keyed.push((k, item));
+    }
+    keyed.sort_by(|a, b| compare_keys(&a.0, &b.0));
+    Ok(Value::List(Shared::new(
+        keyed.into_iter().map(|(_, v)| v).collect(),
+    )))
 }
 
 fn coll_reversed(vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -124,34 +155,53 @@ fn coll_reversed(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(IteratorState::from_list(items).into_value())
 }
 
-fn coll_min(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    expect_arity("min", args, 1)?;
+fn coll_extreme(
+    vm: &mut Vm,
+    args: &[Value],
+    name: &str,
+    want_max: bool,
+) -> Result<Value> {
+    use std::cmp::Ordering;
+
+    let key = optional_key(name, args)?;
     let items = materialize_iter(vm, &args[0])?;
-    items
-        .into_iter()
-        .reduce(|a, b| {
-            if a.print_string() <= b.print_string() {
-                a
-            } else {
-                b
+    let Some(key) = key else {
+        return items
+            .into_iter()
+            .reduce(|a, b| {
+                let ord = a.print_string().cmp(&b.print_string());
+                if (want_max && ord == Ordering::Less) || (!want_max && ord == Ordering::Greater) {
+                    b
+                } else {
+                    a
+                }
+            })
+            .ok_or_else(|| crate::error::RuntimeError::msg(format!("{name} of empty")));
+    };
+    let mut best: Option<(Value, Value)> = None;
+    for item in items {
+        let k = vm.call_user_function(key.clone(), vec![item.clone()])?;
+        let take = match &best {
+            None => true,
+            Some((bk, _)) => {
+                let ord = compare_keys(&k, bk);
+                (want_max && ord == Ordering::Greater) || (!want_max && ord == Ordering::Less)
             }
-        })
-        .ok_or_else(|| crate::error::RuntimeError::msg("min of empty"))
+        };
+        if take {
+            best = Some((k, item));
+        }
+    }
+    best.map(|(_, v)| v)
+        .ok_or_else(|| crate::error::RuntimeError::msg(format!("{name} of empty")))
+}
+
+fn coll_min(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    coll_extreme(vm, args, "min", false)
 }
 
 fn coll_max(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    expect_arity("max", args, 1)?;
-    let items = materialize_iter(vm, &args[0])?;
-    items
-        .into_iter()
-        .reduce(|a, b| {
-            if a.print_string() >= b.print_string() {
-                a
-            } else {
-                b
-            }
-        })
-        .ok_or_else(|| crate::error::RuntimeError::msg("max of empty"))
+    coll_extreme(vm, args, "max", true)
 }
 
 fn coll_sum(vm: &mut Vm, args: &[Value]) -> Result<Value> {

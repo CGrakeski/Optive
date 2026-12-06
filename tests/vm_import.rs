@@ -8,7 +8,7 @@
 )]
 mod common;
 
-use common::{assert_num, assert_text, run_err};
+use common::{assert_list, assert_num, assert_text, run_err};
 
 #[test]
 fn import_std_math_abs() {
@@ -98,6 +98,19 @@ use "tests/import_fixtures/sample.tive".{ answer }
 answer
 "#,
         "42",
+    );
+}
+
+#[test]
+fn imported_module_can_use_fully_qualified_std_path() {
+    // begin_module_init 换新 globals 表后要重新挂上 std 根，
+    // 否则模块内 std 解析成 None，报 "no attribute text"。
+    assert_list(
+        r#"
+use "tests/import_fixtures/std_fullpath.tive".{ codepoints }
+codepoints("ab")
+"#,
+        "[97, 98]",
     );
 }
 

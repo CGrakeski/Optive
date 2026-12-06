@@ -113,6 +113,23 @@ fn diagnostics_undefined_name() {
 }
 
 #[test]
+fn diagnostics_pipeline_temporaries_are_defined() {
+    // 编译器会把左值存进 __pipe_N；语义分析必须同步声明，
+    // 否则 `check` 会对每个管道误报 undefined name at 0:1。
+    let d = diagnostics(
+        "func double(n) { return n * 2 }\n\
+         let a = 5 |> double(_)\n\
+         let b = 7 |> double(_) |> double(_)\n\
+         print(a, b)\n",
+        "t.tive",
+    );
+    assert!(
+        d.is_empty(),
+        "pipeline diagnostics should be clean, got {d:?}"
+    );
+}
+
+#[test]
 fn diagnostics_unknown_std_export() {
     let d = diagnostics("std.math.nope_fn\n", "t.tive");
     assert!(d.iter().any(|(_, _, m)| m.contains("unknown export")));
@@ -380,4 +397,26 @@ fn completion_sqlite_and_net_handles() {
     let got = labels(&items);
     assert!(got.contains(&"read"), "{got:?}");
     assert!(got.contains(&"write"), "{got:?}");
+}
+
+#[test]
+fn managed_http_and_callback_handles_have_members_and_signatures() {
+    let source = "let server = std.http.listen(0)\nserver.";
+    let result = completion(source, 1, 7);
+    for name in ["address", "serve", "close"] {
+        assert!(labels(&result).contains(&name), "{result}");
+    }
+    let source = "use std.language.{ C }\nC.";
+    assert!(labels(&completion(source, 1, 2)).contains(&"callback_bridge"));
+    let source = "use std.language.{ C as Native }\nlet bridge = Native.callback_bridge()\nbridge.";
+    let result = completion(source, 2, 7);
+    for name in ["callback", "run", "running", "close", "errors"] {
+        assert!(labels(&result).contains(&name), "{result}");
+    }
+    let source = "use std.language.{ C }\nC.callback_bridge(";
+    let result = optive::lsp::signature_help(source, 1, 18);
+    assert_eq!(
+        result["signatures"][0]["label"],
+        "callback_bridge(options?) -> CallbackBridge"
+    );
 }

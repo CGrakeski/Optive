@@ -332,7 +332,18 @@ fn write_json_value(v: &Value, depth: usize, output: &mut String) -> Result<()> 
         Value::Bool(false) => output.push_str("false"),
         Value::Num(n) => {
             use std::fmt::Write as _;
-            let _ = write!(output, "{n}");
+            // JSON 没有精确分数；只有整数才能无损表达，其余必须显式转换。
+            match n.to_bigint() {
+                Ok(int) => {
+                    let _ = write!(output, "{int}");
+                }
+                Err(_) => {
+                    return Err(crate::error::RuntimeError::type_err(format!(
+                        "json.stringify: cannot encode non-integer num `{n}`; \
+                         JSON has no exact fraction, convert it explicitly first"
+                    )));
+                }
+            }
         }
         Value::Text(s) => write_json_string(s, output),
         Value::List(l) => {
@@ -357,6 +368,9 @@ fn write_json_value(v: &Value, depth: usize, output: &mut String) -> Result<()> 
                         write_json_string(if *value { "true" } else { "false" }, output);
                     }
                     ValueKey::NumInt(value) => write_json_string(&value.to_string(), output),
+                    ValueKey::NumRat(n, d) => {
+                        write_json_string(&format!("{n}/{d}"), output)
+                    }
                 };
                 output.push(':');
                 write_json_value(val, depth + 1, output)?;
@@ -400,6 +414,9 @@ fn write_json_value_key(key: &ValueKey, output: &mut String) {
         ValueKey::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
         ValueKey::NumInt(value) => {
             let _ = write!(output, "{value}");
+        }
+        ValueKey::NumRat(n, d) => {
+            let _ = write!(output, "{n}/{d}");
         }
         ValueKey::Text(text) => write_json_string(text, output),
     }

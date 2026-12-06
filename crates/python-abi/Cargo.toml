@@ -1,0 +1,8 @@
+[package]
+name = "optive-python-abi"
+version = "0.2.0"
+edition = "2021"
+license = "MulanPSL-2.0"
+
+[lib]
+path = "src/lib.rs"

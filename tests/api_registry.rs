@@ -4,6 +4,41 @@ use optive::api_registry::{BUILTINS, STD_EXPORTS, STD_MODULES};
 use optive::value::Value;
 use optive::vm::Vm;
 
+#[test]
+fn structured_signatures_match_runtime_argument_contracts() {
+    use optive::api_registry::{std_arity, Signature};
+    let print = Signature::parse("print(*values, end: text = \"\\n\")");
+    assert!(print.parameters[0].variadic);
+    assert!(print.parameters[1].keyword_only);
+    assert_eq!(print.arity(), Some((0, None)));
+    assert!(Signature::parse("dynamic(...)").dynamic);
+    assert_eq!(
+        Signature::parse("f(x, opts = [1, 2]) -> text")
+            .parameters
+            .len(),
+        2
+    );
+    for (name, values) in [
+        ("sqrt", vec!["4"]),
+        ("pow", vec!["2", "3"]),
+        ("clamp", vec!["2", "1", "3"]),
+    ] {
+        let accepted = std_arity("math", name).unwrap();
+        assert_eq!(accepted, (values.len(), Some(values.len())));
+        let source = format!("std.math.{name}({})", values.join(","));
+        optive::run_source(&source).unwrap();
+        for count in [values.len() - 1, values.len() + 1] {
+            let source = format!("std.math.{name}({})", vec!["1"; count].join(","));
+            let error = optive::run_source(&source).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                optive::ExceptionKind::TypeError,
+                "{source}: {error}"
+            );
+        }
+    }
+}
+
 fn registry_std() -> BTreeSet<(String, String)> {
     STD_EXPORTS
         .iter()
@@ -24,9 +59,9 @@ fn runtime_std() -> (BTreeSet<String>, BTreeSet<(String, String)>) {
         exports.extend(
             child
                 .borrow()
-                .exports
-                .keys()
-                .map(|name| (module.clone(), name.clone())),
+                .export_names()
+                .into_iter()
+                .map(|name| (module.clone(), name)),
         );
     }
     (modules, exports)
@@ -146,8 +181,10 @@ fn every_registry_export_has_lsp_signature_metadata() {
 
 #[test]
 fn runtime_global_types_are_the_static_diagnostic_source() {
-    let vm = Vm::new();
+    let mut vm = Vm::new();
     for name in optive::type_registry::global_type_names() {
+        // Lazy globals must resolve through the language before checking storage.
+        optive::run_source_in_vm(&mut vm, name, "registry-types.tive").unwrap();
         assert!(
             vm.globals.contains_key(name),
             "runtime misses global type `{name}`"

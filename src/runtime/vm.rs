@@ -8,7 +8,7 @@ use crate::error::RuntimeError;
 use crate::exceptions;
 use crate::module;
 use crate::opcode::{CompiledProgram, FunctionObject, Instruction, MacroObject, ModuleGlobalEnv};
-use crate::runtime_ast::{self, RuntimeAstNode};
+use crate::runtime_ast;
 use crate::traceback;
 use crate::type_registry;
 use crate::types::{self, type_value_display};
@@ -145,6 +145,7 @@ struct TaskRunCtx {
 
 /// 挂起任务的纤程快照。
 pub(crate) struct TaskFiber {
+    callback_context: crate::runtime::services::CallbackContext,
     /// Exception state belongs to this fiber, including a catch that suspends.
     active_exception: Option<Value>,
     code: Arc<Vec<Instruction>>,
@@ -307,10 +308,46 @@ impl StackVal {
 
 /// 加载期一次性校验热字节码结构。畸形字节码在此干净报错，
 /// 让主循环的安全索引（`ops[pc]` 等）有了显式边界保证。
+/// Validate untrusted compiled code without installing or executing it.
+pub fn validate_program(program: &CompiledProgram) -> Result<()> {
+    // 先做一次性结构校验：畸形字节码在进入主循环前就干净报错，
+    // 让热路径的安全索引有了显式保证（纵深防御）。
+    if program.script_frame_slots > MAX_BYTECODE_OPERAND {
+        return Err(RuntimeError::msg(format!(
+            "invalid bytecode: script frame size {} exceeds resource limit",
+            program.script_frame_slots
+        )));
+    }
+    for &(local, global) in &program.script_local_to_global {
+        if local >= program.script_frame_slots || global >= program.global_names.len() {
+            return Err(RuntimeError::msg(format!(
+                "invalid bytecode: script local/global mapping ({local}, {global}) is out of range"
+            )));
+        }
+    }
+    validate_code_block(
+        "program",
+        &program.code,
+        &program.hot,
+        program.script_frame_slots,
+        program.global_names.len(),
+    )?;
+    for f in program.functions.values() {
+        validate_function_hot(f, program.global_names.len())?;
+    }
+    for overloads in program.overload_tables.values() {
+        for f in overloads {
+            validate_function_hot(f, program.global_names.len())?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_function_hot(
     func: &crate::opcode::FunctionObject,
     fallback_global_count: usize,
 ) -> Result<()> {
+    let _depth = VerifierDepth::enter()?;
     if func.frame_slots > MAX_BYTECODE_OPERAND
         || func.fast_locals > MAX_BYTECODE_OPERAND
         || func.params.len() > MAX_BYTECODE_OPERAND
@@ -348,6 +385,54 @@ fn validate_function_hot(
 }
 
 const MAX_BYTECODE_OPERAND: usize = 1_000_000;
+
+thread_local! { static VERIFY_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+struct VerifierDepth;
+impl VerifierDepth {
+    fn enter() -> Result<Self> {
+        VERIFY_DEPTH.with(|depth| {
+            if depth.get() >= 32 {
+                return Err(RuntimeError::msg(
+                    "invalid bytecode: nested constant depth exceeded",
+                ));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Self)
+        })
+    }
+}
+impl Drop for VerifierDepth {
+    fn drop(&mut self) {
+        VERIFY_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+fn validate_embedded_constant(value: &Value, global_count: usize) -> Result<()> {
+    let _depth = VerifierDepth::enter()?;
+    match value {
+        Value::Function(function) => validate_function_hot(function, global_count)?,
+        Value::Tuple(values) => {
+            for value in values.iter() {
+                validate_embedded_constant(value, global_count)?;
+            }
+        }
+        Value::Frozen(values) => match values.as_ref() {
+            FrozenValue::List(values) => {
+                for value in values.iter() {
+                    validate_embedded_constant(value, global_count)?;
+                }
+            }
+            FrozenValue::Dict(values) => {
+                for (_, value) in values.iter() {
+                    validate_embedded_constant(value, global_count)?;
+                }
+            }
+            FrozenValue::Set(_) => {}
+        },
+        _ => {}
+    }
+    Ok(())
+}
 
 fn validate_code_block(
     what: &str,
@@ -393,6 +478,9 @@ fn validate_code_block(
     }
 
     for (pc, instruction) in code.iter().enumerate() {
+        if let Instruction::Push(value) = instruction {
+            validate_embedded_constant(value, global_count)?;
+        }
         validate_instruction_operands(
             what,
             pc,
@@ -675,6 +763,11 @@ pub struct ErrorStackFrame {
 }
 
 /// 字节码虚拟机（**非稳定**实现细节）。宿主应使用 [`crate::embed`]，不要依赖本结构字段。
+struct MacroEvalScope {
+    bindings: HashMap<String, Value>,
+    environment: Option<Arc<crate::opcode::ModuleGlobalEnv>>,
+}
+
 pub struct Vm {
     pub code: Arc<Vec<Instruction>>,
     /// 与 code 等长的紧凑热操作码。
@@ -712,13 +805,16 @@ pub struct Vm {
     pub module_cache: FxHashMap<ModuleId, Shared<ModuleObject>>,
     pub builtin_modules: FxHashMap<String, Shared<ModuleObject>>,
     pub module_init_exports: Option<Shared<HashMap<String, Value>>>,
-    macro_eval_scopes: Vec<EvalSnapshot>,
+    macro_eval_scopes: Vec<MacroEvalScope>,
     convert_tables: FxHashMap<String, Shared<DispatchTable>>,
     pub source_file: String,
     /// 当前执行中的顶层代码块源文本（REPL / 脚本 / 调试器）。
     pub current_source: Option<Arc<str>>,
     /// 运行失败 unwind 前捕获；供错误格式化消费。
     pub(crate) last_error_stack: Vec<ErrorStackFrame>,
+    /// `await` 重抛失败任务时，`last_error_stack` 已含任务内完整调用栈；
+    /// 下一次 `record_error_stack` 应保留它而不是用主纤程单帧覆盖。
+    pub(crate) keep_task_error_stack: bool,
     pub import_base: std::path::PathBuf,
     /// 依赖可见性：`(parent_package_id, name) → 包根`
     pub dep_map: std::collections::HashMap<(String, String), DepPackage>,
@@ -798,6 +894,7 @@ pub struct Vm {
     mn_parallel: bool,
     /// `Vm::new` 主实例为 true；helper fork 为 false（仅主实例负责 shutdown）。
     mn_primary: bool,
+    pub(crate) in_ffi_callback: bool,
     /// M:N 死锁检测：连续「全局静默」轮次计数（仅主实例使用）。
     mn_idle_rounds: u32,
     /// 当前 select 轮次的伪随机 case 次序（`SelectBegin` / `SelectNextIndex`）。
@@ -1149,6 +1246,13 @@ impl Vm {
         self
     }
 
+    /// Per-VM instruction budget for bounded validation runs. Native calls and
+    /// helper VMs are outside this counter; use one worker for validation.
+    pub fn with_instruction_budget(mut self, budget: usize) -> Self {
+        self.debug_eval_budget = Some(budget);
+        self
+    }
+
     pub fn set_output_sink(&mut self, sink: OutputSink) {
         // Workers share this cell, not a stale snapshot of the previous callback.
         let callback = sink.0.borrow().clone();
@@ -1231,6 +1335,7 @@ impl Vm {
             source_file: "<script>".into(),
             current_source: None,
             last_error_stack: Vec::new(),
+            keep_task_error_stack: false,
             import_base: std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
             dep_map: std::collections::HashMap::new(),
             current_package_id: "__root__".into(),
@@ -1296,6 +1401,7 @@ impl Vm {
             sync_wait_resume: None,
             native_wait_deadline: None,
             task_ctx: None,
+            in_ffi_callback: false,
             suspend_budget: clamp_suspend_budget(suspend_budget_default()),
             budget_left: clamp_suspend_budget(suspend_budget_default()),
             pending_suspend: false,
@@ -1349,6 +1455,15 @@ impl Vm {
         vm
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn python_runtime(&self) -> Option<Arc<crate::runtime::python::Port>> {
+        self.ffi_cfg.python_runtime()
+    }
+    #[cfg(feature = "python")]
+    pub(crate) fn attach_python_runtime(&self, port: Arc<crate::runtime::python::Port>) {
+        self.ffi_cfg.attach_python_runtime(port);
+    }
+
     /// 强制全局 FFI 锁（等同 `OPTIVE_FFI_SERIAL=1`）。
     /// 写入与 helper 共享的配置，使已 fork 的 worker 立刻生效。
     pub fn with_ffi_serial(self, serial: bool) -> Self {
@@ -1390,12 +1505,8 @@ impl Vm {
         &mut self,
     ) -> Option<std::result::Result<(crate::ffi::RetStorage, i32), String>> {
         let p = self.ffi_wait.as_ref()?.clone();
-        let gc_pins = p.pin_count();
         let ready = p.try_take()?;
         self.ffi_wait = None;
-        for _ in 0..gc_pins {
-            self.gc.ffi_unpin_last();
-        }
         Some(ready)
     }
 
@@ -1459,9 +1570,17 @@ impl Vm {
         let stw_ok = if need_stw { self.mn.begin_stw() } else { true };
 
         let cleared = if stw_ok {
-            let cleared = match gc.mode() {
-                GcMode::Stw => gc.collect_stw_inner(self),
-                GcMode::Concurrent => self.gc_collect_concurrent_phased(),
+            #[cfg(feature = "python")]
+            let can_collect = crate::runtime::python::collect_at_safepoint(self);
+            #[cfg(not(feature = "python"))]
+            let can_collect = true;
+            let cleared = if can_collect {
+                match gc.mode() {
+                    GcMode::Stw => gc.collect_stw_inner(self),
+                    GcMode::Concurrent => self.gc_collect_concurrent_phased(),
+                }
+            } else {
+                0
             };
             if need_stw {
                 self.mn.end_stw();
@@ -1642,25 +1761,10 @@ impl Vm {
                 worklist.push(v.clone());
             }
         }
-        for snap in &self.macro_eval_scopes {
-            for v in snap.globals.values() {
-                worklist.push(v.clone());
-            }
-            for frame in &snap.locals_stack {
-                for v in frame {
-                    worklist.push(v.clone());
-                }
-            }
-            for v in &snap.script_globals {
-                worklist.push(v.clone());
-            }
-            for sv in &snap.stack {
-                worklist.push(sv.to_value());
-            }
-            for f in snap.functions.values() {
-                if let Some(cap) = &f.captured {
-                    worklist.extend(cap.values().cloned());
-                }
+        for scope in &self.macro_eval_scopes {
+            worklist.extend(scope.bindings.values().cloned());
+            if let Some(environment) = &scope.environment {
+                worklist.extend(environment.globals.borrow().values().cloned());
             }
         }
         for fr in &self.user_call_frames {
@@ -1715,6 +1819,9 @@ impl Vm {
 
     /// 完整根集：本地 + 就绪队列 + fiber 仓；M:N 再加 parked helper 根与已调度任务弱表。
     pub(crate) fn gc_push_all_roots(&self, worklist: &mut Vec<Value>) {
+        self.services().push_roots(worklist);
+        #[cfg(feature = "python")]
+        crate::runtime::python::roots(&self.gc, worklist);
         self.gc_push_local_roots(worklist);
         for t in &self.ready_tasks {
             worklist.push(Value::Task(t.clone()));
@@ -1815,6 +1922,17 @@ impl Vm {
 
         builtins::install_globals(self);
         type_registry::install_core_types(self);
+        // 新 globals 表也要挂上内置模块根（std 等），否则模块内
+        // `std.text.codepoints(s)` 这类全限定路径会解析成 None，
+        // 而顶层脚本里同样的写法是可用的。
+        let builtin_roots: Vec<(String, Shared<ModuleObject>)> = self
+            .builtin_modules
+            .iter()
+            .map(|(name, module)| (name.clone(), module.clone()))
+            .collect();
+        for (name, module) in builtin_roots {
+            self.globals.insert(name, Value::Module(module));
+        }
         self.globals
             .insert("__package__".into(), Value::Text(package_name.to_string()));
 
@@ -1890,36 +2008,7 @@ impl Vm {
     }
 
     pub fn load_program(&mut self, program: CompiledProgram) -> Result<()> {
-        // 先做一次性结构校验：畸形字节码在进入主循环前就干净报错，
-        // 让热路径的安全索引有了显式保证（纵深防御）。
-        if program.script_frame_slots > MAX_BYTECODE_OPERAND {
-            return Err(RuntimeError::msg(format!(
-                "invalid bytecode: script frame size {} exceeds resource limit",
-                program.script_frame_slots
-            )));
-        }
-        for &(local, global) in &program.script_local_to_global {
-            if local >= program.script_frame_slots || global >= program.global_names.len() {
-                return Err(RuntimeError::msg(format!(
-                    "invalid bytecode: script local/global mapping ({local}, {global}) is out of range"
-                )));
-            }
-        }
-        validate_code_block(
-            "program",
-            &program.code,
-            &program.hot,
-            program.script_frame_slots,
-            program.global_names.len(),
-        )?;
-        for f in program.functions.values() {
-            validate_function_hot(f, program.global_names.len())?;
-        }
-        for overloads in program.overload_tables.values() {
-            for f in overloads {
-                validate_function_hot(f, program.global_names.len())?;
-            }
-        }
+        validate_program(&program)?;
         // 每个代码块使用全新操作数栈与调用状态——REPL 复用同一 Vm，
         // 不得把先前表达式的结果残留到后续语句之下。
         self.op_clear();
@@ -2262,6 +2351,21 @@ impl Vm {
 
     fn load_script_global(&self, idx: usize) -> Result<Value> {
         if let Some(env) = self.active_module_global_env() {
+            // A finalized module owns its bindings even when the caller has a
+            // parallel script slot with the same name. Flushing caller slots
+            // at an eval boundary must not change lexical name resolution.
+            if env.finalized {
+                if let Some(value) = env
+                    .global_names
+                    .get(idx)
+                    .and_then(|name| env.globals.borrow().get(name).cloned())
+                {
+                    return Ok(match value {
+                        Value::Cell(cell) => cell.borrow().clone(),
+                        value => value,
+                    });
+                }
+            }
             if idx < self.script_globals.len()
                 && env.global_names.get(idx) == self.script_global_names.get(idx)
             {
@@ -2322,6 +2426,11 @@ impl Vm {
             return match self.globals.get(name.as_str()) {
                 Some(Value::Cell(c)) => Ok(c.borrow().clone()),
                 Some(v) => Ok(v),
+                #[cfg(feature = "python")]
+                None if name == "PythonError" => {
+                    exceptions::install_python(self);
+                    Ok(Value::type_ref("PythonError"))
+                }
                 None => Err(RuntimeError::name_err(format!("undefined name: {name}"))),
             };
         }
@@ -2346,6 +2455,11 @@ impl Vm {
             return match self.globals.get(name) {
                 Some(Value::Cell(c)) => Ok(c.borrow().clone()),
                 Some(v) => Ok(v),
+                #[cfg(feature = "python")]
+                None if name == "PythonError" => {
+                    exceptions::install_python(self);
+                    Ok(Value::type_ref("PythonError"))
+                }
                 None => Err(RuntimeError::name_err(format!("undefined name: {name}"))),
             };
         }
@@ -2363,6 +2477,11 @@ impl Vm {
         match self.globals.get(name.as_str()) {
             Some(Value::Cell(c)) => Ok(c.borrow().clone()),
             Some(v) => Ok(v),
+            #[cfg(feature = "python")]
+            None if name == "PythonError" => {
+                exceptions::install_python(self);
+                Ok(Value::type_ref("PythonError"))
+            }
             None => Err(RuntimeError::name_err(format!("undefined name: {name}"))),
         }
     }
@@ -2698,7 +2817,8 @@ impl Vm {
         self.op_push(StackVal::Empty);
     }
 
-    #[inline(always)]
+    #[cold]
+    #[inline(never)]
     fn set_hot_error(&mut self, e: RuntimeError) {
         self.hot_error = Some(e);
         self.hot_failed = true;
@@ -2835,6 +2955,90 @@ impl Vm {
         }
     }
 
+    /// Identify destinations that can be overwritten without a heap drop or a
+    /// shared Cell update. Operand reads handle shared captures separately.
+    #[inline(always)]
+    fn plain_slot_int(&self, slot: usize) -> Option<i64> {
+        if self.lw_depth != 0 {
+            return self.lw_slot_int(slot);
+        }
+        match self.locals_stack.last()?.get(slot)? {
+            Value::Num(Num::Small(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Match LoadFast's integer and shared-capture reads without materializing
+    /// an operand stack value. Shared captures retain their ordinary lock.
+    #[inline(always)]
+    fn fused_operand_int(&self, slot: usize) -> Option<i64> {
+        if self.lw_depth != 0 {
+            return self.lw_slot_int(slot);
+        }
+        match self.locals_stack.last()?.get(slot)? {
+            Value::Num(Num::Small(value)) => Some(*value),
+            Value::Cell(cell) => match &*cell.borrow() {
+                Value::Num(Num::Small(value)) => Some(*value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    // Preserve Cell updates and heap drops through the existing store operation;
+    // only already-inline destinations may use the unchecked overwrite below.
+    #[inline(always)]
+    fn store_nonplain_int(&mut self, slot: usize, value: i64) {
+        self.store_fast_sv(slot, StackVal::Int(value));
+    }
+
+    /// # Safety
+    /// Caller proved the existing destination is a plain inline integer and
+    /// has not changed its frame since that check.
+    #[inline(always)]
+    unsafe fn store_plain_int(&mut self, slot: usize, value: i64) {
+        if self.lw_depth != 0 {
+            // SAFETY: the caller checked plain_slot_int, which delegates to
+            // lw_slot_int in this frame, and has not changed the frame.
+            unsafe { self.overwrite_lw_int(slot, value) };
+        } else {
+            self.store_fast_sv(slot, StackVal::Int(value));
+        }
+    }
+
+    // A failed integer guard must still execute the original hot load/push,
+    // rather than entering the general instruction interpreter. In particular,
+    // float and object-heavy code should retain its existing hot execution path.
+    #[inline(always)]
+    fn unfused_local_load(&mut self, pc: usize, slot: usize) -> HotFlow {
+        self.pc = pc + 1;
+        self.op_push(self.load_fast_sv(slot));
+        HotFlow::Cont
+    }
+
+    #[inline(always)]
+    fn unfused_push_small(&mut self, pc: usize, value: i64) -> HotFlow {
+        self.pc = pc + 1;
+        self.op_push_int(value);
+        HotFlow::Cont
+    }
+
+    /// Replace an existing inline integer without entering the generic store,
+    /// whose heap drop/resize paths can affect the fused integer loop's code.
+    ///
+    /// # Safety
+    /// `lw_slot_int(slot)` must have returned Some, and the lightweight frame
+    /// and that slot must not have changed since that read. An Int owns no heap
+    /// allocation, so overwriting it without running Drop is safe.
+    #[inline(always)]
+    unsafe fn overwrite_lw_int(&mut self, slot: usize, value: i64) {
+        debug_assert!(self.lw_slot_int(slot).is_some());
+        self.lw_slots
+            .as_mut_ptr()
+            .add(self.lw_base + slot)
+            .write(StackVal::Int(value));
+    }
+
     /// Complete a lightweight return sourced from a local slot. Keeping this
     /// out of the opcode dispatcher avoids inflating its instruction-cache
     /// footprint while preserving the inline integer representation.
@@ -2861,6 +3065,7 @@ impl Vm {
         &mut self,
         slot: usize,
         imm: i64,
+        method: &str,
         pred: impl Fn(std::cmp::Ordering) -> bool,
     ) -> Result<()> {
         let sv = self.load_fast_sv(slot);
@@ -2871,7 +3076,19 @@ impl Vm {
         let a = sv.into_value();
         let ord = match &a {
             Value::Num(n) => n.cmp_num(&Num::Small(imm)),
+            #[cfg(feature = "python")]
+            Value::Python(_) => {
+                let b = Value::Num(Num::Small(imm));
+                let result = if method == "__eq__" {
+                    self.dispatch_eq(&a, &b)?
+                } else {
+                    self.dispatch_compare(&a, &b, method, |a, b| Ok(pred(compare_values(a, b)?)))?
+                };
+                self.op_push_bool(result);
+                return Ok(());
+            }
             _ => {
+                let _ = method;
                 return Err(RuntimeError::type_err(format!(
                     "cannot compare {} with number",
                     a.type_name()
@@ -3142,19 +3359,146 @@ impl Vm {
         Ok(())
     }
 
+    // Keep the additional fused handlers outside the existing always-inline
+    // dispatcher, so unrelated bytecodes retain its small instruction footprint.
+    /// # Safety
+    /// The caller owns the validated hot arrays for the entire call. `pc` is
+    /// in bounds, and each fused opcode has its full encoded span available.
+    #[inline(never)]
+    unsafe fn dispatch_integer_fusion(
+        &mut self,
+        ops: *const u8,
+        hot_args: *const i64,
+        pc: usize,
+    ) -> HotFlow {
+        use crate::hot_code::{
+            H_EQ, H_GE, H_GOTO_IF, H_GT, H_LE, H_LOCAL_ARITH, H_LOCAL_ARITH_IMM,
+            H_LOCAL_ARITH_IMM_STORE, H_LOCAL_ARITH_STORE, H_LOCAL_CMP_BRANCH, H_LT, H_NE,
+            H_STACK_ARITH_IMM, H_STACK_ARITH_IMM_STORE,
+        };
+        // Read operands here so the ordinary dispatcher does not pass two
+        // fat slices plus redundant decoded operands across this call.
+        let op = unsafe { *ops.add(pc) };
+        let arg = unsafe { *hot_args.add(pc) };
+        match op {
+            H_LOCAL_CMP_BRANCH => {
+                let (lhs, rhs) = crate::hot_code::decode_two_slots(arg);
+                let (Some(a), Some(b)) = (self.fused_operand_int(lhs), self.fused_operand_int(rhs))
+                else {
+                    return self.unfused_local_load(pc, lhs);
+                };
+                // Encoding and validation prove the complete four-slot span.
+                let condition = match unsafe { *ops.add(pc + 2) } {
+                    H_LT => a < b,
+                    H_LE => a <= b,
+                    H_GT => a > b,
+                    H_GE => a >= b,
+                    H_EQ => a == b,
+                    H_NE => a != b,
+                    _ => unreachable!("validated fused comparison"),
+                };
+                let jump_when_true = unsafe { *ops.add(pc + 3) == H_GOTO_IF };
+                self.pc = if condition == jump_when_true {
+                    unsafe { *hot_args.add(pc + 3) as usize }
+                } else {
+                    pc + 4
+                };
+                HotFlow::Cont
+            }
+            H_LOCAL_ARITH | H_LOCAL_ARITH_IMM | H_LOCAL_ARITH_STORE | H_LOCAL_ARITH_IMM_STORE => {
+                let immediate = matches!(op, H_LOCAL_ARITH_IMM | H_LOCAL_ARITH_IMM_STORE);
+                let store = matches!(op, H_LOCAL_ARITH_STORE | H_LOCAL_ARITH_IMM_STORE);
+                let (lhs, rhs) = crate::hot_code::decode_slot_imm(arg);
+                let Some(a) = self.fused_operand_int(lhs) else {
+                    return self.unfused_local_load(pc, lhs);
+                };
+                let b = if immediate {
+                    rhs
+                } else {
+                    let Some(value) = self.fused_operand_int(rhs as u32 as usize) else {
+                        return self.unfused_local_load(pc, lhs);
+                    };
+                    value
+                };
+                let Some(result) = fused_integer_arithmetic(unsafe { *ops.add(pc + 2) }, a, b)
+                else {
+                    return self.unfused_local_load(pc, lhs);
+                };
+                if store {
+                    let dst = unsafe { *hot_args.add(pc + 3) as usize };
+                    if self.reject_const_fast_store(dst).is_err() {
+                        return self.unfused_local_load(pc, lhs);
+                    }
+                    // Match StoreFast's continuation before a heap value can
+                    // be dropped by the normal store (including foreign drops).
+                    self.pc = pc + 4;
+                    if self.plain_slot_int(dst).is_some() {
+                        // SAFETY: the destination is still an inline integer.
+                        unsafe { self.store_plain_int(dst, result) };
+                    } else {
+                        self.store_nonplain_int(dst, result);
+                    }
+                } else {
+                    self.op_push_int(result);
+                    self.pc = pc + 3;
+                }
+                HotFlow::Cont
+            }
+            H_STACK_ARITH_IMM | H_STACK_ARITH_IMM_STORE => {
+                let Some(top) = self.stack_sp.checked_sub(1) else {
+                    return self.unfused_push_small(pc, arg);
+                };
+                let StackVal::Int(a) = (unsafe { self.stack.get_unchecked(top) }) else {
+                    return self.unfused_push_small(pc, arg);
+                };
+                let Some(result) = fused_integer_arithmetic(unsafe { *ops.add(pc + 1) }, *a, arg)
+                else {
+                    return self.unfused_push_small(pc, arg);
+                };
+                if op == H_STACK_ARITH_IMM_STORE {
+                    let dst = unsafe { *hot_args.add(pc + 2) as usize };
+                    if self.reject_const_fast_store(dst).is_err() {
+                        return self.unfused_push_small(pc, arg);
+                    }
+                    // Pop the consumed Int and advance before the ordinary
+                    // store, exactly as the original StoreFast operation does.
+                    self.stack_sp = top;
+                    self.pc = pc + 3;
+                    if self.plain_slot_int(dst).is_some() {
+                        // SAFETY: the destination is still an inline integer.
+                        unsafe { self.store_plain_int(dst, result) };
+                    } else {
+                        self.store_nonplain_int(dst, result);
+                    }
+                } else {
+                    // SAFETY: top < stack_sp, and the old value was an Int.
+                    unsafe {
+                        self.stack
+                            .as_mut_ptr()
+                            .add(top)
+                            .write(StackVal::Int(result))
+                    };
+                    self.pc = pc + 2;
+                }
+                HotFlow::Cont
+            }
+            _ => HotFlow::Cold,
+        }
+    }
+
     /// 紧凑 u8 热分派。Int 热路径就地改栈，轻量 Ret 不搬返回值。
     /// 必须 `inline(always)`：每指令一次调用的开销在空循环上远大于 I-cache 压力。
     #[inline(always)]
     fn dispatch_hot_u8(&mut self, ops: &[u8], hot_args: &[i64], pc: usize) -> HotFlow {
         use crate::hot_code::{
             H_ADD_LIST, H_ADD_NUM, H_ADD_NUM_RET, H_ADD_TEXT, H_CALL, H_CALL_GLOBAL, H_CALL_SELF,
-            H_CALL_SELF_FAST_SUB_IMM, H_DIV_NUM, H_EQ, H_GE, H_GOTO, H_GOTO_IF, H_GOTO_IF_NOT,
-            H_GOTO_IF_NOT_FAST_LT_IMM, H_GT, H_LABEL, H_LE, H_LOAD_FAST, H_LOAD_FAST_ADD_IMM_STORE,
-            H_LOAD_FAST_ADD_STORE, H_LOAD_FAST_EQ_IMM, H_LOAD_FAST_GT_IMM, H_LOAD_FAST_LE_IMM,
-            H_LOAD_FAST_LT_IMM, H_LOAD_FAST_MOD_EQ0, H_LOAD_FAST_SQR_GT, H_LOAD_FAST_SUB_IMM,
-            H_LOAD_GLOBAL, H_LOOP_COUNTDOWN, H_LT, H_MOD_NUM, H_MUL_NUM, H_NE, H_PUSH_BOOL,
-            H_PUSH_SMALL, H_RET, H_RET_FAST, H_RET_FAST_IF_LT_IMM, H_RET_LEAVE, H_STORE_FAST,
-            H_STORE_GLOBAL, H_SUB_NUM,
+            H_CALL_SELF_FAST_SUB_IMM, H_COLD, H_DIV_NUM, H_EQ, H_GE, H_GOTO, H_GOTO_IF,
+            H_GOTO_IF_NOT, H_GOTO_IF_NOT_FAST_LT_IMM, H_GT, H_LABEL, H_LE, H_LOAD_FAST,
+            H_LOAD_FAST_ADD_IMM_STORE, H_LOAD_FAST_ADD_STORE, H_LOAD_FAST_EQ_IMM,
+            H_LOAD_FAST_GT_IMM, H_LOAD_FAST_LE_IMM, H_LOAD_FAST_LT_IMM, H_LOAD_FAST_MOD_EQ0,
+            H_LOAD_FAST_SQR_GT, H_LOAD_FAST_SUB_IMM, H_LOAD_GLOBAL, H_LOOP_COUNTDOWN, H_LT,
+            H_MOD_NUM, H_MUL_NUM, H_NE, H_PUSH_BOOL, H_PUSH_SMALL, H_RET, H_RET_FAST,
+            H_RET_FAST_IF_LT_IMM, H_RET_LEAVE, H_STORE_FAST, H_STORE_GLOBAL, H_SUB_NUM,
         };
         // SAFETY（已由外层 `'hot` 循环 `if pc >= code_len { break }` 保证）：
         // 进入本函数时 `pc < ops.len()`，且 `HotCode::encode` 保证 `ops.len() == hot_args.len()`。
@@ -3295,7 +3639,9 @@ impl Vm {
                             return HotFlow::Fail;
                         }
                         self.pc = pc + 1;
-                        self.store_fast_sv(slot, StackVal::Int(r));
+                        // SAFETY: lw_slot_int above proved an existing Int;
+                        // the const check and pc update do not change the frame.
+                        unsafe { self.overwrite_lw_int(slot, r) };
                         return HotFlow::Cont;
                     }
                 }
@@ -3311,7 +3657,9 @@ impl Vm {
                             return HotFlow::Fail;
                         }
                         self.pc = pc + 1;
-                        self.store_fast_sv(dst, StackVal::Int(r));
+                        // SAFETY: lw_slot_int(dst) above proved an existing Int;
+                        // the const check and pc update do not change the frame.
+                        unsafe { self.overwrite_lw_int(dst, r) };
                         return HotFlow::Cont;
                     }
                 }
@@ -3339,7 +3687,7 @@ impl Vm {
                         return HotFlow::Fail;
                     }
                     self.pc = pc + 1;
-                    self.op_push_bool(a % b == 0);
+                    self.op_push_bool(a.wrapping_rem(b) == 0);
                     HotFlow::Cont
                 } else {
                     HotFlow::Cold
@@ -3564,7 +3912,7 @@ impl Vm {
                 } else {
                     let av = a.to_value();
                     let bv = b.to_value();
-                    self.dispatch_eq(&av, &bv).map(|eq| !eq)
+                    self.dispatch_ne(&av, &bv)
                 };
                 match result {
                     Ok(r) => {
@@ -3602,7 +3950,7 @@ impl Vm {
                 HotFlow::Cold
             }
             H_GOTO_IF_NOT => {
-                if matches!(self.stack.get(self.stack_sp.wrapping_sub(1)), Some(StackVal::Heap(value)) if matches!(value.as_ref(), Value::Struct(_)))
+                if matches!(self.stack.get(self.stack_sp.wrapping_sub(1)), Some(StackVal::Heap(value)) if uses_truth_protocol(value))
                 {
                     return HotFlow::Cold;
                 }
@@ -3630,7 +3978,8 @@ impl Vm {
                     }
                 }
                 let cond = self.pop_hot();
-                if !cond.is_truthy() {
+                let truthy = cond.is_truthy();
+                if !truthy {
                     self.pc = arg as usize;
                 }
                 HotFlow::Cont
@@ -3649,7 +3998,7 @@ impl Vm {
                 HotFlow::Cont
             }
             H_GOTO_IF => {
-                if matches!(self.stack.get(self.stack_sp.wrapping_sub(1)), Some(StackVal::Heap(value)) if matches!(value.as_ref(), Value::Struct(_)))
+                if matches!(self.stack.get(self.stack_sp.wrapping_sub(1)), Some(StackVal::Heap(value)) if uses_truth_protocol(value))
                 {
                     return HotFlow::Cold;
                 }
@@ -3676,7 +4025,8 @@ impl Vm {
                     }
                 }
                 let cond = self.pop_hot();
-                if cond.is_truthy() {
+                let truthy = cond.is_truthy();
+                if truthy {
                     self.pc = arg as usize;
                 }
                 HotFlow::Cont
@@ -3848,7 +4198,18 @@ impl Vm {
                 let (global_idx, argc_i) = crate::hot_code::decode_slot_imm(arg);
                 self.dispatch_hot_call_global(pc, global_idx, argc_i as usize)
             }
-            _ => HotFlow::Cold,
+            // Keep the original 0..=42 dispatch table intact. Extension
+            // instructions enter through its existing out-of-range branch;
+            // ordinary cold instructions still return without an extra call.
+            _ => {
+                if op == H_COLD {
+                    HotFlow::Cold
+                } else {
+                    // SAFETY: the outer loop retains both array owners;
+                    // validated HotCode proves pc and every fused span.
+                    unsafe { self.dispatch_integer_fusion(ops.as_ptr(), hot_args.as_ptr(), pc) }
+                }
+            }
         }
     }
 
@@ -3950,9 +4311,9 @@ impl Vm {
     #[inline(never)]
     fn dispatch_hot_load_global_slow(&mut self, idx: usize) -> HotFlow {
         let aligned = self.user_call_frames.is_empty()
-            || self
-                .active_module_global_env()
-                .is_none_or(|env| env.global_names.get(idx) == self.script_global_names.get(idx));
+            || self.active_module_global_env().is_none_or(|env| {
+                !env.finalized && env.global_names.get(idx) == self.script_global_names.get(idx)
+            });
         if aligned && idx < self.script_globals.len() {
             // SAFETY: idx < len
             let sv = match unsafe { self.script_globals.get_unchecked(idx) } {
@@ -4382,6 +4743,20 @@ impl Vm {
             return Ok(false);
         }
         let exc = exceptions::make_exception_kind(self, e.kind(), message)?;
+        #[cfg(feature = "python")]
+        if let Some(value) = e.foreign_value() {
+            if exceptions::is_exception(self, value) {
+                // Restore a round-tripped exception without cloning its instance
+                // or replacing the traceback recorded at its original throw.
+                self.active_exception = Some(value.clone());
+                return self.dispatch_to_handler();
+            }
+            if let Value::Struct(instance) = &exc {
+                if instance.slots.borrow().len() > 2 {
+                    instance.slots.borrow_mut()[2] = value.clone();
+                }
+            }
+        }
         match self.throw_value(exc) {
             Ok(()) => Ok(true),
             Err(_) => Ok(false),
@@ -4412,7 +4787,10 @@ impl Vm {
             .task_ctx
             .as_ref()
             .map_or(0, |c| c.stop_try)
-            .max(self.sync_call_floors.last().map_or(0, |f| f.0));
+            .max(self.sync_call_floors.last().map_or(0, |f| f.0))
+            // 生成器内的异常必须先穿出生成器，由调用者的 try 处理；
+            // 不能在生成器内直接跳到外层的 catch（那会跳过生成器帧清理）。
+            .max(self.generator_run.last().map_or(0, |g| g.stop_try));
         if self.try_stack.len() <= stop_try {
             return Ok(false);
         }
@@ -4432,7 +4810,11 @@ impl Vm {
             let Some(ucf) = self.user_call_frames.pop() else {
                 break;
             };
-            self.leave_scope();
+            // 只有 heavy 帧压了 `locals_stack` 帧；轻量帧（`pushed_name_frame=false`）
+            // 没有对应局部作用域，这里若无条件 `leave_scope()` 会误弹调用者的帧。
+            if ucf.pushed_name_frame {
+                self.leave_scope();
+            }
             if ucf.func.track_frames() {
                 self.func_frames.pop();
             }
@@ -4455,7 +4837,12 @@ impl Vm {
         if !exceptions::is_exception(self, &exc) {
             return Err(RuntimeError::type_err("can only throw exception"));
         }
-        let tb = traceback::capture_traceback(self);
+        // 重抛（尤其 `await` 失败任务）时保留首次抛出捕获的栈；
+        // 否则任务内 `task` 帧会被主纤程几乎为空的帧列表替换掉。
+        let tb = match traceback::get_exception_traceback(&exc) {
+            Some(tb) if traceback::is_traceback(&tb) => tb,
+            _ => traceback::capture_traceback(self),
+        };
         let exc = traceback::set_exception_traceback(&exc, tb);
         self.active_exception = Some(exc.clone());
         if let Some(dbg) = &self.debug {
@@ -5010,6 +5397,12 @@ impl Vm {
             }
             StepAction::NewVar { name, is_const } => {
                 if self.locals_stack.is_empty() {
+                    // `NewVar` 是一次新的绑定声明。顶层循环体没有独立的
+                    // 词法帧，同一条 `let` 会在每次迭代重新执行；若不清除
+                    // 上一次迭代 finalize 留下的封印，第二次迭代的初始化
+                    // store 会被误判成「给 const 赋值」。
+                    self.const_names.remove(name.as_str());
+                    self.has_const_names = !self.const_names.is_empty();
                     if is_const {
                         self.has_pending_const = true;
                         self.pending_const.insert(name.clone());
@@ -5096,18 +5489,18 @@ impl Vm {
                 self.exec_sub_slow(a, b)?;
             }
             StepAction::LoadFastLeImm { slot, imm } => {
-                self.push_fast_cmp_imm(slot, imm, |c| {
+                self.push_fast_cmp_imm(slot, imm, "__le__", |c| {
                     c == std::cmp::Ordering::Less || c == std::cmp::Ordering::Equal
                 })?;
             }
             StepAction::LoadFastLtImm { slot, imm } => {
-                self.push_fast_cmp_imm(slot, imm, |c| c == std::cmp::Ordering::Less)?;
+                self.push_fast_cmp_imm(slot, imm, "__lt__", |c| c == std::cmp::Ordering::Less)?;
             }
             StepAction::LoadFastGtImm { slot, imm } => {
-                self.push_fast_cmp_imm(slot, imm, |c| c == std::cmp::Ordering::Greater)?;
+                self.push_fast_cmp_imm(slot, imm, "__gt__", |c| c == std::cmp::Ordering::Greater)?;
             }
             StepAction::LoadFastEqImm { slot, imm } => {
-                self.push_fast_cmp_imm(slot, imm, |c| c == std::cmp::Ordering::Equal)?;
+                self.push_fast_cmp_imm(slot, imm, "__eq__", |c| c == std::cmp::Ordering::Equal)?;
             }
             StepAction::LoadFastAddImmStore { slot, imm } => {
                 self.reject_const_fast_store(slot)?;
@@ -5323,11 +5716,17 @@ impl Vm {
                 self.push_value(val);
             }
             StepAction::DictNew(n) => {
-                let mut map = crate::value::DictMap::new();
+                // 栈顶是最后一对 `(k, v)`；从栈顶弹出得到的是反序。
+                // 必须恢复正序再 `insert`，否则字面量里靠前的重复键会覆盖靠后的键。
+                let mut pairs: Vec<(ValueKey, Value)> = Vec::with_capacity(n);
                 for _ in 0..n {
                     let v = self.pop()?;
                     let k = self.pop()?;
-                    map.insert(ValueKey::from_value(&k)?, v);
+                    pairs.push((ValueKey::from_value(&k)?, v));
+                }
+                let mut map = crate::value::DictMap::new();
+                for (k, v) in pairs.into_iter().rev() {
+                    map.insert(k, v);
                 }
                 let val = Value::Dict(Shared::new(map));
                 self.track_value(&val);
@@ -5671,7 +6070,17 @@ impl Vm {
             }
             StepAction::GoValue => {
                 let v = self.pop()?;
-                let task = Self::task_from_value(v);
+                // `go f` 求值结果若仍是可调用值（例如 `go do() { ... }`），
+                // 按零参调用执行；`go f()` 求值的是调用结果，不会走到这里。
+                let callable = matches!(
+                    &v,
+                    Value::Function(_) | Value::Builtin(_) | Value::GenericFunction(_)
+                );
+                let task = if callable {
+                    self.spawn_task(v, Vec::new())
+                } else {
+                    Self::task_from_value(v)
+                };
                 self.push_value(task);
             }
             StepAction::GoCallEx => {
@@ -5710,6 +6119,11 @@ impl Vm {
                 self.push_value(result);
             }
             StepAction::Suspend => {
+                if crate::ffi_extra::inline_callback_active() {
+                    return Err(RuntimeError::io_err(
+                        "inline C callback cannot suspend; use a cross-thread bridge request",
+                    ));
+                }
                 self.fail_if_current_task_cancelled()?;
                 self.budget_left = self.suspend_budget;
                 if self.task_ctx.is_some() {
@@ -5927,6 +6341,11 @@ impl Vm {
         match self.globals.get(name) {
             Some(Value::Cell(c)) => Ok(c.borrow().clone()),
             Some(v) => Ok(v),
+            #[cfg(feature = "python")]
+            None if name == "PythonError" => {
+                exceptions::install_python(self);
+                Ok(Value::type_ref("PythonError"))
+            }
             None => Err(RuntimeError::name_err(format!("undefined name: {name}"))),
         }
     }
@@ -6125,6 +6544,13 @@ impl Vm {
         method: &str,
         args: Vec<Value>,
     ) -> Option<Result<Value>> {
+        #[cfg(feature = "python")]
+        if let Value::Python(object) = obj {
+            if let Err(error) = crate::runtime::python::check_access(self) {
+                return Some(Err(error));
+            }
+            return object.magic(method, args);
+        }
         if self.struct_has_method(obj, method) {
             Some(self.call_struct_method(obj, method, args))
         } else {
@@ -6132,8 +6558,8 @@ impl Vm {
         }
     }
 
-    fn magic_to_bool(result: Result<Value>) -> Result<bool> {
-        Ok(result?.is_truthy())
+    fn magic_to_bool(&mut self, result: Result<Value>) -> Result<bool> {
+        self.value_is_truthy(&result?)
     }
 
     fn dispatch_binary_arith(
@@ -6145,6 +6571,15 @@ impl Vm {
         fallback: impl FnOnce(&Value, &Value) -> Result<Value>,
     ) -> Result<Value> {
         if let Some(r) = self.try_call_magic(a, method, vec![b.clone()]) {
+            #[cfg(feature = "python")]
+            if matches!(b, Value::Python(_))
+                && r.as_ref()
+                    .is_err_and(|e| e.kind() == crate::ExceptionKind::UnsupportedOp)
+            {
+                if let Some(result) = self.try_call_magic(b, rmethod, vec![a.clone()]) {
+                    return result;
+                }
+            }
             return r;
         }
         if let Some(r) = self.try_call_magic(b, rmethod, vec![a.clone()]) {
@@ -6167,20 +6602,43 @@ impl Vm {
         a.invert()
     }
 
+    #[inline(never)]
     fn dispatch_eq(&mut self, a: &Value, b: &Value) -> Result<bool> {
+        #[cfg(feature = "python")]
+        if matches!(b, Value::Python(_))
+            && !matches!(a, Value::Python(_))
+            && !self.struct_has_method(a, "__eq__")
+        {
+            if let Some(result) = self.try_call_magic(b, "__eq__", vec![a.clone()]) {
+                return self.magic_to_bool(result);
+            }
+        }
         if let Some(r) = self.try_call_magic(a, "__eq__", vec![b.clone()]) {
-            return Self::magic_to_bool(r);
+            return self.magic_to_bool(r);
         }
         a.eq(b)
     }
 
+    #[inline(never)]
     fn dispatch_ne(&mut self, a: &Value, b: &Value) -> Result<bool> {
+        #[cfg(feature = "python")]
+        if matches!(b, Value::Python(_))
+            && !matches!(a, Value::Python(_))
+            && !self.struct_has_method(a, "__ne__")
+        {
+            if let Some(result) = self.try_call_magic(b, "__ne__", vec![a.clone()]) {
+                return self.magic_to_bool(result);
+            }
+        }
         if let Some(r) = self.try_call_magic(a, "__ne__", vec![b.clone()]) {
-            return Self::magic_to_bool(r);
+            return self.magic_to_bool(r);
         }
         Ok(!self.dispatch_eq(a, b)?)
     }
 
+    // Keep object protocols, including foreign truth conversion and unwinding,
+    // outside the inlined integer/text bytecode dispatch.
+    #[inline(never)]
     fn dispatch_compare(
         &mut self,
         a: &Value,
@@ -6188,8 +6646,24 @@ impl Vm {
         method: &str,
         fallback: impl FnOnce(&Value, &Value) -> Result<bool>,
     ) -> Result<bool> {
+        #[cfg(feature = "python")]
+        if matches!(b, Value::Python(_))
+            && !matches!(a, Value::Python(_))
+            && !self.struct_has_method(a, method)
+        {
+            let reflected = match method {
+                "__lt__" => "__gt__",
+                "__le__" => "__ge__",
+                "__gt__" => "__lt__",
+                "__ge__" => "__le__",
+                _ => method,
+            };
+            if let Some(result) = self.try_call_magic(b, reflected, vec![a.clone()]) {
+                return self.magic_to_bool(result);
+            }
+        }
         if let Some(r) = self.try_call_magic(a, method, vec![b.clone()]) {
-            return Self::magic_to_bool(r);
+            return self.magic_to_bool(r);
         }
         fallback(a, b)
     }
@@ -6246,6 +6720,8 @@ impl Vm {
         let supports_keywords = supports_keywords
             || matches!(&callee, Value::Dispatch(_))
             || (matches!(&callee, Value::Struct(_)) && self.struct_has_method(&callee, "__call__"));
+        #[cfg(feature = "python")]
+        let supports_keywords = supports_keywords || matches!(&callee, Value::Python(_));
         if !kwargs.is_empty() && !supports_keywords {
             return Err(RuntimeError::type_err(
                 "this callable does not support keyword arguments",
@@ -6253,6 +6729,15 @@ impl Vm {
         }
         let args = positional;
         match callee {
+            #[cfg(feature = "python")]
+            Value::Python(object) => {
+                let out = object.scheduled_call(self, args.clone(), kwargs.clone())?;
+                if self.block_suspend {
+                    self.block_suspend = false;
+                    self.arm_call_retry_with_keywords(Value::Python(object), args, kwargs);
+                }
+                Ok(out)
+            }
             Value::Struct(ref _s) if self.struct_has_method(&callee, "__call__") => {
                 self.call_struct_method_with_keywords(&callee, "__call__", args, kwargs)
             }
@@ -6316,6 +6801,11 @@ impl Vm {
                         .next()
                         .expect("variant arg count checked above (theoretically unreachable)"),
                 )
+            }
+            #[cfg(feature = "python")]
+            Value::TypeRef(ref type_name) if type_name == "PythonError" => {
+                exceptions::install_python(self);
+                make_struct(self, type_name, args, None, kwargs)
             }
             Value::TypeRef(ref type_name) => {
                 let n_args = args.len();
@@ -6435,14 +6925,11 @@ impl Vm {
             } else if let Some(Some(d)) = func.defaults.get(pi) {
                 bound[pi] = Some(d.clone());
             } else if let Some(expr) = &param.default_expr {
-                if let Some(v) = const_default_value_runtime(expr) {
-                    bound[pi] = Some(v);
-                } else {
-                    return Err(RuntimeError::msg(format!(
-                        "{}() missing required argument '{}'",
-                        func.name, param.name
-                    )));
-                }
+                let previous = self.annotation_bind_env.take();
+                self.annotation_bind_env.clone_from(&func.module_env);
+                let evaluated = self.eval_expr(expr);
+                self.annotation_bind_env = previous;
+                bound[pi] = Some(evaluated?);
             } else {
                 return Err(RuntimeError::msg(format!(
                     "{}() missing required argument '{}'",
@@ -6513,92 +7000,25 @@ impl Vm {
             }
         }
 
-        self.macro_eval_scopes.push(self.snapshot_for_eval());
-        let result = self.run_macro_body(mac, resolved)?;
-        let expanded = match result {
-            Value::RuntimeAst(ast) => runtime_ast::eval_ast_value(self, &ast)?,
-            other => {
-                return Err(RuntimeError::msg(format!(
+        self.flush_script_fast_locals();
+        self.flush_script_globals_to_map();
+        let scope = MacroEvalScope {
+            bindings: self.eval_local_bindings(None),
+            environment: self.eval_environment(),
+        };
+        self.macro_eval_scopes.push(scope);
+        let result = (|| {
+            let syntax = self.call_user_function(mac.function.clone(), resolved)?;
+            match syntax {
+                Value::RuntimeAst(ast) => runtime_ast::eval_ast_value(self, &ast),
+                other => Err(RuntimeError::type_err(format!(
                     "macro must return AST, got {}",
                     other.type_name()
-                )));
+                ))),
             }
-        };
+        })();
         self.macro_eval_scopes.pop();
-        Ok(expanded)
-    }
-
-    fn run_macro_body(&mut self, mac: Arc<MacroObject>, args: Vec<Value>) -> Result<Value> {
-        self.enter_scope();
-        for (i, param) in mac.params.iter().enumerate() {
-            let val = args.get(i).cloned().unwrap_or(Value::None);
-            if let Some(locals) = self.locals_stack.last_mut() {
-                locals.insert(i, val);
-            }
-            if !self.name_to_slot.is_empty() {
-                let frame = self.locals_stack.len() - 1;
-                self.scope_name_map_mut(frame).insert(param.name.clone(), i);
-            }
-        }
-
-        let saved_code = self.code.clone();
-        let saved_hot_ops = self.hot_ops.clone();
-        let saved_hot_args = self.hot_args.clone();
-        let saved_pc = self.pc;
-        self.code = mac.body.clone();
-        let mac_hot = crate::hot_code::HotCode::encode(&mac.body);
-        self.hot_ops = mac_hot.ops;
-        self.hot_args = mac_hot.args;
-        self.pc = 0;
-
-        let result = match self.run_interpreter(None) {
-            Ok(InterpreterResult::Value(v)) => v.unwrap_or_else(|| self.stack_top()),
-            Ok(InterpreterResult::Suspended) => {
-                self.leave_scope();
-                self.code = saved_code;
-                self.hot_ops = saved_hot_ops;
-                self.hot_args = saved_hot_args;
-                self.pc = saved_pc;
-                return Err(RuntimeError::msg(
-                    "internal error: task suspended inside macro expansion",
-                ));
-            }
-            Ok(InterpreterResult::DebugBreak) => {
-                self.leave_scope();
-                self.code = saved_code;
-                self.hot_ops = saved_hot_ops;
-                self.hot_args = saved_hot_args;
-                self.pc = saved_pc;
-                return Err(RuntimeError::msg(
-                    "internal error: debug break inside macro expansion",
-                ));
-            }
-            Ok(InterpreterResult::Yielded(_)) => {
-                self.leave_scope();
-                self.code = saved_code;
-                self.hot_ops = saved_hot_ops;
-                self.hot_args = saved_hot_args;
-                self.pc = saved_pc;
-                return Err(RuntimeError::msg(
-                    "internal error: generator yield inside macro expansion",
-                ));
-            }
-            Err(e) => {
-                self.leave_scope();
-                self.code = saved_code;
-                self.hot_ops = saved_hot_ops;
-                self.hot_args = saved_hot_args;
-                self.pc = saved_pc;
-                return Err(e);
-            }
-        };
-
-        self.leave_scope();
-        self.code = saved_code;
-        self.hot_ops = saved_hot_ops;
-        self.hot_args = saved_hot_args;
-        self.pc = saved_pc;
-        Ok(result)
+        result
     }
 
     pub(crate) fn value_is_truthy(&mut self, val: &Value) -> Result<bool> {
@@ -6681,6 +7101,16 @@ impl Vm {
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn to_iterator_shared(&mut self, v: &Value) -> Result<Shared<IteratorState>> {
         match v {
+            #[cfg(feature = "python")]
+            Value::Python(object) => {
+                crate::runtime::python::check_access(self)?;
+                let iterator = object.invoke(optive_python_abi::ITER, &[])?;
+                let state = Shared::new(IteratorState {
+                    kind: IteratorKind::User { obj: iterator },
+                });
+                self.gc.track_iter(&state);
+                Ok(state)
+            }
             Value::Iterator(it) => Ok(it.clone()),
             Value::Stream(_) => crate::value::value_to_iterator_shared(v),
             other => {
@@ -6872,10 +7302,6 @@ impl Vm {
         self.call_dispatch(&table, args)
     }
 
-    pub(crate) fn macro_eval_scope(&self) -> Option<&EvalSnapshot> {
-        self.macro_eval_scopes.last()
-    }
-
     pub(crate) fn snapshot_for_eval(&self) -> EvalSnapshot {
         EvalSnapshot {
             globals: self.globals.clone(),
@@ -6937,66 +7363,6 @@ impl Vm {
         self.lw_depth = snap.lw_depth;
     }
 
-    pub(crate) fn run_snippet(&mut self, program: CompiledProgram) -> Result<()> {
-        let saved = self.snapshot_for_eval();
-        if let Err(e) = self.run_snippet_keep(program) {
-            self.restore_eval_snapshot(saved);
-            return Err(e);
-        }
-        Ok(())
-    }
-
-    /// 加载并跑一段程序；不恢复快照（由调用方负责）。
-    pub(crate) fn run_snippet_keep(&mut self, program: CompiledProgram) -> Result<()> {
-        self.functions.extend(program.functions);
-        self.macros.extend(program.macros);
-        self.struct_defs.extend(program.struct_defs);
-        self.enum_defs.extend(program.enum_defs);
-        self.variant_defs.extend(program.variant_defs);
-        // 顶层热 Store 可能只写平行槽；snippet 按 SharedMap 重建槽前必须先刷，
-        // 否则 `eval(quote { a })` / 宏展开会读到 NewVar 的 none 或 NameError。
-        self.flush_script_globals_to_map();
-        self.script_frame_slots = program.script_frame_slots;
-        self.script_local_to_global = program.script_local_to_global;
-        self.init_script_globals(program.global_names);
-        self.prepare_script_fast_frame();
-        self.code = Arc::new(program.code);
-        self.hot_ops = program.hot.ops.clone();
-        self.hot_args = program.hot.args.clone();
-        self.active_line_map = Arc::new(program.line_map);
-        self.active_column_map = Arc::new(program.column_map);
-        self.pc = 0;
-        self.op_clear();
-        self.run_interpreter(None)?;
-        Ok(())
-    }
-
-    pub(crate) fn push_quote_binding_scope(&mut self, quote: &RuntimeAstNode) -> Result<()> {
-        if quote.binding_names.is_empty() {
-            return Ok(());
-        }
-        self.enter_scope();
-        for (i, name) in quote.binding_names.iter().enumerate() {
-            let val = quote
-                .bindings
-                .get(i)
-                .map(runtime_ast::quote_binding_to_value)
-                .transpose()?
-                .unwrap_or(Value::None);
-            if let Some(locals) = self.locals_stack.last_mut() {
-                if i >= locals.len() {
-                    locals.resize(i + 1, Value::None);
-                }
-                locals[i] = val;
-            }
-            if !self.name_to_slot.is_empty() {
-                let frame = self.locals_stack.len() - 1;
-                self.scope_name_map_mut(frame).insert(name.clone(), i);
-            }
-        }
-        Ok(())
-    }
-
     fn value_is_truthy_fast(&mut self, val: &Value) -> Result<bool> {
         Ok(match val {
             Value::None => false,
@@ -7038,6 +7404,74 @@ impl Vm {
                 }
             }
         }
+    }
+
+    /// A C stack frame cannot migrate with a suspended fiber. Keep this call
+    /// synchronous and restore every interpreter boundary on error or panic.
+    pub(crate) fn call_foreign_inline(
+        &mut self,
+        callable: Value,
+        args: Vec<Value>,
+    ) -> Result<Value> {
+        let _guard = crate::ffi_extra::InlineCallbackGuard::enter();
+        let task = self
+            .task_ctx
+            .as_ref()
+            .map(|ctx| ctx.task.clone())
+            .unwrap_or_else(|| Shared::new(TaskInner::done(Value::None)));
+        let snapshot = Self::snapshot_task_ctx(task, self);
+        let saved_exception = self.active_exception.take();
+        if let Some(exception) = &saved_exception {
+            self.scheduler_exception_roots.push(exception.clone());
+        }
+        let saved_flags = (
+            self.pending_suspend,
+            self.block_suspend,
+            self.call_retry_armed,
+            self.user_call_deferred,
+            self.nested_user_call_suspended,
+            self.pending_main_yield,
+        );
+        let saved_sync = self.sync_wait_resume.take();
+        let saved_native = self.native_wait.take();
+        let saved_ffi = self.ffi_wait.take();
+        let saved_retry = self.pending_poll_retry.take();
+        self.sync_call_floors.push((
+            self.try_stack.len(),
+            self.user_call_frames.len(),
+            self.fast_ret_sp,
+            self.iterators.len(),
+        ));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.call_value_poll(callable, args, DictMap::new())
+        }))
+        .map_err(|_| RuntimeError::io_err("inline callback panicked"))
+        .and_then(|result| result)
+        .and_then(|result| match result {
+            InterpreterResult::Value(value) => Ok(value.unwrap_or(Value::None)),
+            _ => Err(RuntimeError::io_err(
+                "inline C callback cannot suspend or yield",
+            )),
+        });
+        self.sync_call_floors.pop();
+        let _discarded = self.capture_fiber(&snapshot);
+        self.active_exception = saved_exception;
+        if self.active_exception.is_some() {
+            self.scheduler_exception_roots.pop();
+        }
+        (
+            self.pending_suspend,
+            self.block_suspend,
+            self.call_retry_armed,
+            self.user_call_deferred,
+            self.nested_user_call_suspended,
+            self.pending_main_yield,
+        ) = saved_flags;
+        self.sync_wait_resume = saved_sync;
+        self.native_wait = saved_native;
+        self.ffi_wait = saved_ffi;
+        self.pending_poll_retry = saved_retry;
+        result
     }
 
     /// 若尚未在定义处绑定类型注解，立即求值并缓存（方法等未走 `ResolveFuncTypes` 的路径）。
@@ -7240,6 +7674,7 @@ impl Vm {
         }
         let stack_base = self.stack_sp;
         let stop_depth = self.user_call_frames.len();
+        let saved_deferred = self.user_call_deferred;
         self.sync_call_floors.push((
             self.try_stack.len(),
             stop_depth,
@@ -7251,6 +7686,7 @@ impl Vm {
             self.run_interpreter(Some(stop_depth))
         })();
         self.sync_call_floors.pop();
+        self.user_call_deferred = saved_deferred;
         match result? {
             InterpreterResult::Value(v) => {
                 self.op_truncate(stack_base);
@@ -7576,6 +8012,11 @@ impl Vm {
         if self.task_ctx.is_some() {
             return Ok(());
         }
+        // 生成器 resume 内的异常由 `resume_generator` 展开到生成器边界；
+        // 这里若提前展开，会把调用者帧一起弹掉，catch 将落在错误的作用域。
+        if !self.generator_run.is_empty() {
+            return Ok(());
+        }
         let (stop_try, stop_depth, stop_fast, stop_iters) = self
             .sync_call_floors
             .last()
@@ -7612,7 +8053,16 @@ impl Vm {
 
     /// 在 unwind 前快照调用栈，供诊断展示。
     fn record_error_stack(&mut self) {
+        // `await` 失败任务时已有任务内栈，别用主纤程的 `<module>` 单帧覆盖。
+        if self.keep_task_error_stack {
+            self.keep_task_error_stack = false;
+            return;
+        }
         let mut frames = Vec::new();
+        // 轻量调用不交换 heavy 组件 Arc（saved_line_map 为 None）。此时
+        // active_line_map 仍是调用方的表；兜底绝不能用被调函数自己的
+        // line_map，否则调用方的 pc 会被映到被调函数的行号上（调用者帧
+        // 显示成被调函数体里的语句，且只在「叶子函数内抛错」时出现）。
         for (i, ucf) in self.user_call_frames.iter().enumerate() {
             let (func, file, source) = if i == 0 {
                 (
@@ -7628,22 +8078,19 @@ impl Vm {
                     caller.source.clone(),
                 )
             };
+            let caller_line_map: &Vec<usize> = ucf
+                .saved_line_map
+                .as_deref()
+                .unwrap_or(self.active_line_map.as_ref());
+            let caller_column_map: &Vec<usize> = ucf
+                .saved_column_map
+                .as_deref()
+                .unwrap_or(self.active_column_map.as_ref());
             frames.push(ErrorStackFrame {
                 func,
                 file,
-                line: Self::line_from_map(
-                    ucf.saved_line_map
-                        .as_deref()
-                        .unwrap_or(ucf.func.line_map.as_ref()),
-                    ucf.saved_pc,
-                ),
-                column: Self::line_from_map(
-                    ucf.saved_column_map
-                        .as_deref()
-                        .unwrap_or(ucf.func.column_map.as_ref()),
-                    ucf.saved_pc,
-                )
-                .max(1),
+                line: Self::line_from_map(caller_line_map, ucf.saved_pc),
+                column: Self::line_from_map(caller_column_map, ucf.saved_pc).max(1),
                 source,
             });
         }
@@ -7873,83 +8320,126 @@ impl Vm {
         self.load_name(name)
     }
 
-    /// 求值表达式（类型注解等）：走与字节码相同的 `load_name` / getattr / Index / Call。
-    pub fn eval_expr(&mut self, expr: &crate::ast::Expr) -> Result<Value> {
-        use crate::ast::ExprKind;
-        match &expr.kind {
-            ExprKind::Var(name) => {
-                if let Some(env) = &self.annotation_bind_env {
-                    if let Some(v) = env.globals.borrow().get(name.as_str()) {
-                        return Ok(match v {
-                            Value::Cell(c) => c.borrow().clone(),
-                            other => other.clone(),
-                        });
-                    }
-                }
-                if let Some(v) = self.load_script_global_by_name(name) {
-                    return Ok(v);
-                }
-                self.load_name(name)
+    /// Read a binding without stripping its shared lexical cell.
+    fn eval_binding(&self, name: &str) -> Result<Value> {
+        if let Some(func) = self.func_stack.last() {
+            let slot = func.params.iter().position(|p| p.name == name).or_else(|| {
+                func.body.iter().find_map(|ins| match ins {
+                    Instruction::BindFast {
+                        slot, name: bound, ..
+                    } if bound == name => Some(*slot),
+                    _ => None,
+                })
+            });
+            if let Some(value) =
+                slot.and_then(|slot| self.locals_stack.last().and_then(|locals| locals.get(slot)))
+            {
+                return Ok(value.clone());
             }
-            ExprKind::Member { object, field } => {
-                let obj = self.eval_expr(object)?;
-                get_attr(self, &obj, field)
-            }
-            ExprKind::Index { object, index } => {
-                let obj = self.eval_expr(object)?;
-                let idx = self.eval_expr(index)?;
-                index_value(self, &obj, &idx)
-            }
-            ExprKind::Call { callee, args } => {
-                let f = self.eval_expr(callee)?;
-                let mut argv = Vec::with_capacity(args.len());
-                for a in args {
-                    if a.is_splat || a.is_kwsplat || a.name.is_some() {
-                        return Err(RuntimeError::msg(
-                            "type annotation call does not support named/splat args",
-                        ));
-                    }
-                    argv.push(self.eval_expr(&a.value)?);
-                }
-                self.call_value(f, argv)
-            }
-            ExprKind::List(items) => {
-                let mut out = Vec::with_capacity(items.len());
-                for it in items {
-                    out.push(self.eval_expr(it)?);
-                }
-                let v = Value::List(Shared::new(out));
-                self.track_value(&v);
-                Ok(v)
-            }
-            ExprKind::DoFunc {
-                params,
-                return_type,
-                return_strong,
-                return_wrapper,
-                body,
-            } => {
-                // 经正式 codegen 编成函数对象（与表达式位 `do` 一致），不替换当前脚本全局。
-                let mut gen = crate::codegen::Generator::new();
-                let name = format!("<annot-do@{}:{}>", expr.loc.line, expr.loc.column);
-                let func = gen.compile_annot_do(
-                    &name,
-                    params,
-                    return_type.as_deref(),
-                    *return_strong,
-                    return_wrapper.as_deref(),
-                    body,
-                )?;
-                Ok(Value::Function(func))
-            }
-            ExprKind::None => Ok(Value::None),
-            ExprKind::Bool(b) => Ok(Value::Bool(*b)),
-            ExprKind::Number(n) => Ok(Value::Num(Num::from_literal(n)?)),
-            ExprKind::String(s) => Ok(Value::Text(s.clone())),
-            other => Err(RuntimeError::type_err(format!(
-                "unsupported expression in type annotation: {other:?}"
-            ))),
         }
+        self.get_binding(name).or_else(|_| self.load_name(name))
+    }
+
+    fn eval_environment(&self) -> Option<Arc<crate::opcode::ModuleGlobalEnv>> {
+        self.annotation_bind_env.clone().or_else(|| {
+            self.user_call_frames
+                .iter()
+                .rev()
+                .find_map(|frame| frame.func.module_env.clone())
+        })
+    }
+
+    fn eval_local_bindings(
+        &mut self,
+        required: Option<&std::collections::HashSet<String>>,
+    ) -> HashMap<String, Value> {
+        let mut captured = HashMap::new();
+        for name in self.debug_visible_local_names() {
+            if required.is_some_and(|names| !names.contains(&name)) {
+                continue;
+            }
+            let slot = self.func_stack.last().and_then(|func| {
+                func.params.iter().position(|p| p.name == name).or_else(|| {
+                    func.body.iter().find_map(|ins| match ins {
+                        Instruction::BindFast {
+                            slot, name: bound, ..
+                        } if *bound == name => Some(*slot),
+                        _ => None,
+                    })
+                })
+            });
+            if let Some(slot) = slot {
+                if let Some(value) = self
+                    .locals_stack
+                    .last()
+                    .and_then(|frame| frame.get(slot))
+                    .cloned()
+                {
+                    let shared = if matches!(value, Value::Cell(_)) {
+                        value
+                    } else {
+                        let cell = Shared::new(value);
+                        self.gc.track_cell(&cell);
+                        Value::Cell(cell)
+                    };
+                    if let Some(frame) = self.locals_stack.last_mut() {
+                        frame[slot] = shared.clone();
+                    }
+                    captured.insert(name, shared);
+                    continue;
+                }
+            }
+            if let Ok(value) = self.eval_binding(&name) {
+                captured.insert(name, value);
+            }
+        }
+        captured
+    }
+
+    /// Compile and synchronously execute in an ordinary user-function frame.
+    /// Macro parameters override caller bindings only when explicitly supplied
+    /// by quote-with, while normal globals retain their module lookup rules.
+    pub(crate) fn eval_runtime_block(
+        &mut self,
+        body: &crate::ast::Block,
+        bindings: HashMap<String, Value>,
+    ) -> Result<Value> {
+        self.flush_script_fast_locals();
+        self.flush_script_globals_to_map();
+        let (mut captured, environment) = if let Some(scope) = self.macro_eval_scopes.last() {
+            (scope.bindings.clone(), scope.environment.clone())
+        } else {
+            let names = crate::free_vars::free_vars_in_block(body, &Default::default())
+                .into_iter()
+                .collect();
+            (
+                self.eval_local_bindings(Some(&names)),
+                self.eval_environment(),
+            )
+        };
+        captured.extend(bindings);
+        let (mut func, definitions) =
+            crate::codegen::Generator::compile_runtime_block(body, captured, environment.as_ref())?;
+        func.source = self.current_source.clone();
+        func.source_file.clone_from(&self.source_file);
+        self.functions.extend(definitions.functions);
+        self.macros.extend(definitions.macros);
+        self.struct_defs.extend(definitions.struct_defs);
+        self.enum_defs.extend(definitions.enum_defs);
+        self.variant_defs.extend(definitions.variant_defs);
+        self.protocols.extend(definitions.protocols);
+        self.overload_tables.extend(definitions.overload_tables);
+        self.call_user_function(Arc::new(func), Vec::new())
+    }
+
+    /// Evaluate using the full language compiler; there is no AST interpreter.
+    pub fn eval_expr(&mut self, expr: &crate::ast::Expr) -> Result<Value> {
+        let body = vec![crate::ast::LocatedStmt {
+            line: expr.loc.line,
+            column: expr.loc.column,
+            stmt: crate::ast::Stmt::Return(Some(expr.clone())),
+        }];
+        self.eval_runtime_block(&body, HashMap::new())
     }
 
     /// 调试器求值：把 `bindings` 作为词法局部注入，跑 snippet，再恢复。
@@ -8128,7 +8618,8 @@ impl Vm {
             return self.resume_generator(state);
         }
         loop {
-            match &mut state.borrow_mut().kind {
+            let mut borrowed = state.borrow_mut();
+            match &mut borrowed.kind {
                 IteratorKind::Range {
                     current,
                     stop,
@@ -8290,6 +8781,18 @@ impl Vm {
                 }
                 IteratorKind::User { obj } => {
                     let obj = obj.clone();
+                    drop(borrowed);
+                    #[cfg(feature = "python")]
+                    if let Value::Python(object) = &obj {
+                        crate::runtime::python::check_access(self)?;
+                        return match object.invoke(optive_python_abi::NEXT, &[]) {
+                            Ok(value) => Ok(Some(value)),
+                            Err(error) if error.kind() == crate::ExceptionKind::StopIteration => {
+                                Ok(None)
+                            }
+                            Err(error) => Err(error),
+                        };
+                    }
                     match self.try_call_magic(&obj, "__next__", vec![]) {
                         Some(Ok(v)) => return Ok(Some(v)),
                         Some(Err(e)) if e.kind() == crate::error::ExceptionKind::StopIteration => {
@@ -8493,6 +8996,25 @@ impl Vm {
                         if self.fast_ret_sp > ctx.stop_fast_ret {
                             self.fast_ret_sp = ctx.stop_fast_ret;
                         }
+                    }
+                    // resume 时压入了生成器帧；异常穿出生成器时必须自行展开，
+                    // 否则 locals/name/func 栈仍停在生成器帧，调用者执行会错位。
+                    if let Some(frame) = self.user_call_frames.pop() {
+                        self.leave_scope();
+                        if frame.pushed_func_stack {
+                            self.func_stack.pop();
+                        }
+                        if frame.func.track_frames() {
+                            self.func_frames.pop();
+                        }
+                        self.restore_user_call_frame(frame);
+                    }
+                    self.op_truncate(stack_base);
+                    // 生成器出错后视为终止，后续 resume 直接返回 None。
+                    if let IteratorKind::Generator { exhausted, .. } =
+                        &mut state.borrow_mut().kind
+                    {
+                        *exhausted = true;
                     }
                     return Err(e);
                 }
@@ -8785,10 +9307,139 @@ impl Vm {
         }
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn clear_python_context(&mut self) {
+        self.globals.clear();
+        self.functions.clear();
+        self.module_cache.clear();
+        self.script_globals.clear();
+        self.script_local_to_global.clear();
+        self.script_global_names.clear();
+        self.reset_execution();
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn fork_python_context(&self) -> Self {
+        let mut vm = self.fork_worker_inner(false);
+        vm.mn = MnScheduler::new(1);
+        vm.mn.register_stealer(vm.local_worker.stealer());
+        vm.mn_parallel = false;
+        vm.mn_primary = true;
+        vm.ffi_cfg = self.ffi_cfg.detached();
+        vm
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn python_host_operation(
+        &mut self,
+        op: u32,
+        value: Value,
+        args: Vec<Value>,
+    ) -> Result<Value> {
+        use optive_python_abi as abi;
+        match op {
+            abi::EVAL => match args.first() {
+                Some(Value::Text(code)) => crate::run_source_in_vm(self, code, "<python>"),
+                _ => Err(RuntimeError::type_err("eval expects source text")),
+            },
+            abi::LOAD => match args.first() {
+                Some(Value::Text(path)) => crate::module::load_string_module(self, path),
+                _ => Err(RuntimeError::type_err("load expects a path")),
+            },
+            abi::GET => match args.first() {
+                Some(Value::Text(name)) => get_attr(self, &value, name),
+                _ => Err(RuntimeError::type_err("attribute name must be text")),
+            },
+            abi::SET => match args.as_slice() {
+                [Value::Text(name), val] => {
+                    set_field(self, &value, name, val.clone()).map(|_| Value::None)
+                }
+                _ => Err(RuntimeError::type_err("invalid attribute assignment")),
+            },
+            abi::CALL => {
+                let count = args
+                    .first()
+                    .and_then(|v| match v {
+                        Value::Num(n) => n.to_i64(),
+                        _ => None,
+                    })
+                    .ok_or_else(|| RuntimeError::type_err("invalid bridge argument count"))?
+                    as usize;
+                if args.len() < count + 1 || !(args.len() - count - 1).is_multiple_of(2) {
+                    return Err(RuntimeError::type_err("invalid bridge arguments"));
+                }
+                let positional = args[1..count + 1].to_vec();
+                let mut kwargs = DictMap::new();
+                for pair in args[count + 1..].chunks_exact(2) {
+                    kwargs.insert(ValueKey::from_value(&pair[0])?, pair[1].clone());
+                }
+                match self.call_value_poll(value, positional, kwargs)? {
+                    InterpreterResult::Value(value) => Ok(value.unwrap_or(Value::None)),
+                    _ => Err(RuntimeError::msg(
+                        "bridge call suspended without a continuation",
+                    )),
+                }
+            }
+            abi::MAGIC => {
+                let Some(Value::Text(method)) = args.first() else {
+                    return Err(RuntimeError::type_err("invalid magic method"));
+                };
+                let rest = args[1..].to_vec();
+                match self.try_call_magic(&value, method, rest) {
+                    Some(result) => result,
+                    None => Err(RuntimeError::unsupported("protocol not implemented")),
+                }
+            }
+            abi::SLICE_GET => slice_get(self, &value, &args[0], &args[1], &args[2]),
+            abi::SLICE_SET => {
+                slice_set(self, &value, &args[0], &args[1], &args[2], args[3].clone())
+                    .map(|_| Value::None)
+            }
+            abi::DEL_ATTR => match args.first() {
+                Some(Value::Text(name)) => del_attr(self, &value, name).map(|_| Value::None),
+                _ => Err(RuntimeError::type_err("attribute name must be text")),
+            },
+            abi::DELETE => del_index(self, &value, &args[0]).map(|_| Value::None),
+            abi::INDEX => index_value(self, &value, &args[0]),
+            abi::INDEX_SET => {
+                index_set(self, &value, &args[0], args[1].clone()).map(|_| Value::None)
+            }
+            abi::ITER => self.to_iterator_shared(&value).map(Value::Iterator),
+            abi::NEXT => {
+                let iterator = self.to_iterator_shared(&value)?;
+                self.advance_iterator(&iterator)?
+                    .ok_or_else(|| RuntimeError::stop_iteration("iterator exhausted"))
+            }
+            abi::TRUTH => self.value_is_truthy(&value).map(Value::Bool),
+            abi::REPR | abi::STR => {
+                let method = if op == abi::STR {
+                    "__str__"
+                } else {
+                    "__repr__"
+                };
+                if self.struct_has_method(&value, method) {
+                    return self.call_struct_method(&value, method, vec![]);
+                }
+                Ok(Value::Text(crate::runtime::python::proxy_repr(&value)))
+            }
+            abi::LENGTH => match self.try_call_magic(&value, "__len__", vec![]) {
+                Some(result) => result,
+                None => Err(RuntimeError::type_err("object has no length")),
+            },
+            _ => Err(RuntimeError::msg("unsupported bridge operation")),
+        }
+    }
+
     /// 为 M:N 辅助线程复制一份可共享 globals/注册表的 Vm。
     fn fork_worker(&self) -> Self {
+        self.fork_worker_inner(true)
+    }
+
+    fn fork_worker_inner(&self, register: bool) -> Self {
         let local_worker = scheduler::new_local_worker();
-        self.mn.register_stealer(local_worker.stealer());
+        if register {
+            self.mn.register_stealer(local_worker.stealer());
+        }
         Self {
             code: Arc::new(Vec::new()),
             hot_ops: Arc::from([]),
@@ -8826,6 +9477,7 @@ impl Vm {
             source_file: self.source_file.clone(),
             current_source: self.current_source.clone(),
             last_error_stack: Vec::new(),
+            keep_task_error_stack: false,
             import_base: self.import_base.clone(),
             dep_map: self.dep_map.clone(),
             current_package_id: self.current_package_id.clone(),
@@ -8888,6 +9540,7 @@ impl Vm {
             sync_wait_resume: None,
             native_wait_deadline: None,
             task_ctx: None,
+            in_ffi_callback: false,
             suspend_budget: clamp_suspend_budget(self.suspend_budget),
             budget_left: clamp_suspend_budget(self.suspend_budget),
             pending_suspend: false,
@@ -9014,6 +9667,12 @@ impl Vm {
         self.native_wait.is_some()
     }
 
+    pub(crate) fn finish_cooperative_poll(&mut self) {
+        if matches!(self.sync_wait_resume, Some(SyncWaitResume::Sleep { .. })) {
+            self.sync_wait_resume = None;
+        }
+    }
+
     /// Resume an already prepared native operation without rebuilding its resources.
     pub(crate) fn resume_blocking<T: Send + 'static>(&mut self) -> Result<Option<T>> {
         let pending = self
@@ -9047,6 +9706,33 @@ impl Vm {
         &mut self,
         job: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<Option<T>> {
+        self.run_native_wait(None, false, false, job)
+    }
+
+    pub(crate) fn run_http_blocking<T: Send + 'static>(
+        &mut self,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<Option<T>> {
+        self.run_native_wait(None, false, true, job)
+    }
+
+    pub(crate) fn run_serial_blocking<T: Send + 'static>(
+        &mut self,
+        queue: &Arc<crate::runtime::io_pool::SerialQueue>,
+        closing: bool,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<Option<T>> {
+        self.run_native_wait(Some(queue), closing, false, job)
+    }
+
+    fn run_native_wait<T: Send + 'static>(
+        &mut self,
+        queue: Option<&Arc<crate::runtime::io_pool::SerialQueue>>,
+        closing: bool,
+        server: bool,
+        job: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<Option<T>> {
+        self.fail_if_current_task_cancelled()?;
         let in_task = self.sched_depth > 0 && self.task_ctx.is_some();
         let pending = if in_task {
             self.native_wait.take()
@@ -9057,11 +9743,16 @@ impl Vm {
             Some(pending) => pending,
             None => {
                 let scheduler = Arc::downgrade(&self.mn);
-                crate::runtime::io_pool::submit(job, move || {
+                let wake = move || {
                     if let Some(scheduler) = scheduler.upgrade() {
                         scheduler.notify_all();
                     }
-                })?
+                };
+                match queue {
+                    Some(queue) => queue.submit(closing, job, wake)?,
+                    None if server => crate::runtime::io_pool::submit_http(job, wake)?,
+                    None => crate::runtime::io_pool::submit(job, wake)?,
+                }
             }
         };
         if in_task {
@@ -9156,6 +9847,9 @@ impl Vm {
     /// injector 里的活由空闲 worker 自己去偷，不必打断正在跑的独占 CPU 任务。
     #[inline]
     fn should_timeslice_preempt(&self) -> bool {
+        if crate::ffi_extra::inline_callback_active() {
+            return false;
+        }
         if !self.mn_parallel {
             return true;
         }
@@ -9273,6 +9967,7 @@ impl Vm {
         };
 
         let fiber = TaskFiber {
+            callback_context: self.callback_context(),
             active_exception: self.active_exception.take(),
             code: self.code.clone(),
             hot_ops: self.hot_ops.clone(),
@@ -9405,6 +10100,7 @@ impl Vm {
         self.native_wait = fiber.native_wait.take();
         self.sync_wait_resume = fiber.sync_wait_resume.take();
         self.active_exception = fiber.active_exception.take();
+        self.replace_callback_context(fiber.callback_context.clone());
 
         self.task_ctx = Some(ctx);
         self.budget_left = self.suspend_budget;
@@ -9412,6 +10108,9 @@ impl Vm {
     }
 
     fn complete_task_suspend(&mut self) -> Result<InterpreterResult> {
+        if crate::ffi_extra::inline_callback_active() {
+            return Err(RuntimeError::io_err("inline C callback cannot suspend"));
+        }
         self.pending_suspend = false;
         let Some(ctx) = self.task_ctx.take() else {
             return Err(RuntimeError::msg(
@@ -9515,6 +10214,7 @@ impl Vm {
         }
 
         let saved_ctx = self.task_ctx.take();
+        let saved_callback_context = self.callback_context();
         let saved_exception = self.active_exception.take();
         if let Some(exc) = &saved_exception {
             self.scheduler_exception_roots.push(exc.clone());
@@ -9662,6 +10362,7 @@ impl Vm {
         self.call_retry_armed = saved_call_retry;
         self.user_call_deferred = saved_ucd;
         self.nested_user_call_suspended = saved_nested_suspend;
+        self.replace_callback_context(saved_callback_context);
         self.mn.notify_all();
         Ok(true)
     }
@@ -9717,6 +10418,9 @@ impl Vm {
     }
 
     fn coop_sleep_duration(&mut self, total: std::time::Duration) -> Result<Value> {
+        if crate::ffi_extra::inline_callback_active() && !total.is_zero() {
+            return Err(RuntimeError::io_err("inline C callback cannot sleep"));
+        }
         if total.is_zero() {
             return Ok(Value::None);
         }
@@ -9786,7 +10490,15 @@ impl Vm {
             match state {
                 TaskState::Done(v) => return Ok(v),
                 TaskState::Failed(e) => {
+                    // 任务失败时主循环已把任务内的完整调用栈（含 `task` 帧）
+                    // 快照进 last_error_stack。重抛发生在主纤程，若照常再
+                    // record 一次，就只剩 `<module>` 单帧、任务内的出错点消失。
+                    if !self.last_error_stack.is_empty() {
+                        self.keep_task_error_stack = true;
+                    }
                     self.throw_value(e)?;
+                    // 走到这里说明异常被 try/catch 接住，没有进入 uncaught 路径。
+                    self.keep_task_error_stack = false;
                     return Ok(Value::None);
                 }
                 TaskState::Pending { .. } | TaskState::Suspended => {
@@ -9831,6 +10543,16 @@ impl Vm {
         kwargs: DictMap,
     ) -> Result<InterpreterResult> {
         match callee {
+            #[cfg(feature = "python")]
+            Value::Python(object) => {
+                let out = object.scheduled_call(self, args.clone(), kwargs.clone())?;
+                if self.block_suspend {
+                    self.block_suspend = false;
+                    self.pending_poll_retry = Some((Value::Python(object), args, kwargs));
+                    return self.complete_task_suspend();
+                }
+                Ok(InterpreterResult::Value(Some(out)))
+            }
             Value::Function(f) => self.call_user_function_poll(f, args, kwargs),
             Value::Builtin(b) => {
                 let out = b.call_with_keywords(self, &args, &kwargs)?;
@@ -10163,6 +10885,12 @@ impl Vm {
             )
         };
         if abort_sleep {
+            let children = self.services().close_owner(Self::task_ptr_key(task));
+            for child in children {
+                if !Shared::ptr_eq(&child, task) {
+                    self.cancel_task(&child);
+                }
+            }
             self.mn.remove_sleep(task);
         }
         if should_enqueue {
@@ -10183,6 +10911,45 @@ impl Vm {
             },
         );
         Value::Sync(Shared::new(crate::value::SyncInner::CancelFlag { signal }))
+    }
+
+    pub(crate) fn current_task_key(&self) -> usize {
+        self.task_ctx
+            .as_ref()
+            .map_or(0, |ctx| Self::task_ptr_key(&ctx.task))
+    }
+
+    pub(crate) fn services(&self) -> &Arc<crate::runtime::services::Services> {
+        &self.mn.services
+    }
+
+    pub(crate) fn callback_context(&self) -> crate::runtime::services::CallbackContext {
+        crate::runtime::services::CallbackContext {
+            in_ffi_callback: self.in_ffi_callback,
+            caps: self.caps.clone(),
+            package_id: self.current_package_id.clone(),
+            package_root: self.package_root.clone(),
+            import_base: self.import_base.clone(),
+        }
+    }
+
+    pub(crate) fn replace_callback_context(
+        &mut self,
+        context: crate::runtime::services::CallbackContext,
+    ) -> crate::runtime::services::CallbackContext {
+        let saved = self.callback_context();
+        self.in_ffi_callback = context.in_ffi_callback;
+        self.caps = context.caps;
+        self.current_package_id = context.package_id;
+        self.package_root = context.package_root;
+        self.import_base = context.import_base;
+        saved
+    }
+
+    pub(crate) fn close_service(&mut self, service: &crate::runtime::services::Service) {
+        for task in service.close() {
+            self.cancel_task(&task);
+        }
     }
 
     /// 若当前任务已取消，返回 `Cancelled` 宿主错误。
@@ -10551,6 +11318,9 @@ impl Vm {
 
 impl Drop for Vm {
     fn drop(&mut self) {
+        if self.mn_primary {
+            self.services().close_all();
+        }
         if self.mn_primary && self.mn_parallel {
             self.mn.shutdown();
         }
@@ -10599,6 +11369,27 @@ fn unpack_genexpr_args_vm(item: Value, arity: usize) -> Result<Vec<Value>> {
     }
 }
 
+/// Failure leaves the fused span unexecuted so the original instructions can
+/// perform BigInt promotion, object protocols, or precise exception reporting.
+#[inline(always)]
+fn fused_integer_arithmetic(op: u8, a: i64, b: i64) -> Option<i64> {
+    use crate::hot_code::{H_ADD_NUM, H_MOD_NUM, H_MUL_NUM, H_SUB_NUM};
+    match op {
+        H_ADD_NUM => a.checked_add(b),
+        H_SUB_NUM => a.checked_sub(b),
+        H_MUL_NUM => a.checked_mul(b),
+        H_MOD_NUM if b != 0 => {
+            let r = a.wrapping_rem(b);
+            Some(if r != 0 && (r < 0) != (b < 0) {
+                r + b
+            } else {
+                r
+            })
+        }
+        _ => None,
+    }
+}
+
 fn compare_num(a: &Value, b: &Value) -> Result<i32> {
     match compare_values(a, b)? {
         std::cmp::Ordering::Less => Ok(-1),
@@ -10619,6 +11410,11 @@ fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering> {
 
 fn index_value(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<Value> {
     match (obj, idx) {
+        #[cfg(feature = "python")]
+        (Value::Python(object), index) => {
+            crate::runtime::python::check_access(vm)?;
+            object.invoke(optive_python_abi::INDEX, std::slice::from_ref(index))
+        }
         (Value::TypeRef(ref type_name), idx)
             if types::is_generic_type_formable(vm, type_name)
                 || crate::type_registry::is_type_form(type_name)
@@ -10731,6 +11527,13 @@ fn index_value(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<Value> {
 
 fn index_set(vm: &mut Vm, obj: &Value, idx: &Value, val: Value) -> Result<()> {
     match (obj, idx) {
+        #[cfg(feature = "python")]
+        (Value::Python(object), index) => {
+            crate::runtime::python::check_access(vm)?;
+            object
+                .invoke(optive_python_abi::INDEX_SET, &[index.clone(), val])
+                .map(|_| ())
+        }
         (Value::Ptr(addr), Value::Num(n)) => {
             let i = n
                 .to_i64()
@@ -10764,6 +11567,14 @@ fn index_set(vm: &mut Vm, obj: &Value, idx: &Value, val: Value) -> Result<()> {
 
 fn slice_get(vm: &mut Vm, obj: &Value, start: &Value, end: &Value, step: &Value) -> Result<Value> {
     match obj {
+        #[cfg(feature = "python")]
+        Value::Python(object) => {
+            crate::runtime::python::check_access(vm)?;
+            object.invoke(
+                optive_python_abi::SLICE_GET,
+                &[start.clone(), end.clone(), step.clone()],
+            )
+        }
         Value::List(v) => {
             let len = v.borrow().len() as isize;
             let indices = compute_slice_indices(len, start, end, step)?;
@@ -10814,6 +11625,16 @@ fn slice_set(
     step: &Value,
     val: Value,
 ) -> Result<()> {
+    #[cfg(feature = "python")]
+    if let Value::Python(object) = obj {
+        crate::runtime::python::check_access(vm)?;
+        return object
+            .invoke(
+                optive_python_abi::SLICE_SET,
+                &[start.clone(), end.clone(), step.clone(), val],
+            )
+            .map(|_| ());
+    }
     match obj {
         Value::List(v) => {
             let len = v.borrow().len() as isize;
@@ -10848,6 +11669,13 @@ fn slice_set(
 
 fn del_index(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<()> {
     match (obj, idx) {
+        #[cfg(feature = "python")]
+        (Value::Python(object), index) => {
+            crate::runtime::python::check_access(vm)?;
+            object
+                .invoke(optive_python_abi::DELETE, std::slice::from_ref(index))
+                .map(|_| ())
+        }
         (Value::List(v), Value::Num(n)) => {
             let i = num_to_isize(n)?;
             let len = v.borrow().len() as isize;
@@ -10874,6 +11702,13 @@ fn del_index(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<()> {
 }
 
 fn del_attr(vm: &mut Vm, obj: &Value, field: &str) -> Result<()> {
+    #[cfg(feature = "python")]
+    if let Value::Python(object) = obj {
+        crate::runtime::python::check_access(vm)?;
+        return object
+            .invoke(optive_python_abi::DEL_ATTR, &[Value::Text(field.into())])
+            .map(|_| ());
+    }
     if let Value::Struct(s) = obj {
         if s.def.fields.iter().any(|f| f == field) {
             return Err(RuntimeError::msg(format!(
@@ -10937,6 +11772,12 @@ fn compute_slice_indices(
         }
         Ok(out)
     } else {
+        if is_slice_omitted(start) {
+            start_val = len - 1;
+        }
+        if is_slice_omitted(end) {
+            end_val = -1;
+        }
         start_val = start_val.clamp(-1, len - 1);
         end_val = end_val.clamp(-1, len - 1);
         if start_val <= end_val {
@@ -11117,10 +11958,23 @@ fn get_attr(vm: &mut Vm, obj: &Value, field: &str) -> Result<Value> {
         return Ok(v);
     }
     match obj {
-        Value::Module(m) => m
-            .borrow()
-            .get_attr(field)
-            .ok_or_else(|| RuntimeError::attr_err(format!("module has no export '{field}'"))),
+        #[cfg(feature = "python")]
+        Value::Python(object) => {
+            crate::runtime::python::check_access(vm)?;
+            if field == "__exit__" {
+                let object = object.clone();
+                return Ok(Value::builtin("Python.__exit__", move |vm, args| {
+                    object.context_exit(vm, args)
+                }));
+            }
+            object.get(field)
+        }
+        Value::Module(m) => {
+            let module = m.borrow();
+            module
+                .get_attr(field)
+                .ok_or_else(|| RuntimeError::attr_err(format!("module has no export '{field}'")))
+        }
         Value::Dispatch(table) if field == "__dispatch__" => {
             Ok(Value::List(table.borrow().handlers.clone()))
         }
@@ -11213,6 +12067,13 @@ fn get_attr(vm: &mut Vm, obj: &Value, field: &str) -> Result<Value> {
 }
 
 fn set_field(vm: &mut Vm, obj: &Value, field: &str, val: Value) -> Result<()> {
+    #[cfg(feature = "python")]
+    if let Value::Python(object) = obj {
+        crate::runtime::python::check_access(vm)?;
+        return object
+            .invoke(optive_python_abi::SET, &[Value::Text(field.into()), val])
+            .map(|_| ());
+    }
     if let Value::Struct(s) = obj {
         let idx = s
             .def
@@ -11606,17 +12467,8 @@ fn value_key_to_display(k: &ValueKey) -> String {
     match k {
         ValueKey::Bool(b) => b.to_string(),
         ValueKey::NumInt(n) => n.to_string(),
+        ValueKey::NumRat(n, d) => format!("{n}/{d}"),
         ValueKey::Text(s) => s.clone(),
-    }
-}
-
-fn const_default_value_runtime(expr: &crate::ast::Expr) -> Option<Value> {
-    match &expr.kind {
-        crate::ast::ExprKind::None => Some(Value::None),
-        crate::ast::ExprKind::Bool(b) => Some(Value::Bool(*b)),
-        crate::ast::ExprKind::String(s) => Some(Value::Text(s.clone())),
-        crate::ast::ExprKind::Number(s) => Num::from_literal(s).ok().map(Value::Num),
-        _ => None,
     }
 }
 
@@ -11742,5 +12594,51 @@ mod bytecode_validation_tests {
 
         let error = Vm::new().load_program(program).unwrap_err();
         assert!(error.to_string().contains("exceeds frame size"));
+    }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod python_layout_guards {
+    use super::*;
+    #[cfg(feature = "python")]
+    #[test]
+    fn dropping_independent_python_context_keeps_parent_services_open() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let closed = Arc::new(AtomicBool::new(false));
+        let signal = closed.clone();
+        let service = crate::runtime::services::Service::new(move || {
+            signal.store(true, Ordering::Release);
+        });
+        let vm = Vm::with_workers(1);
+        vm.services().register(&service);
+        drop(vm.fork_python_context());
+        assert!(!closed.load(Ordering::Acquire));
+        drop(vm);
+        assert!(closed.load(Ordering::Acquire));
+    }
+    #[test]
+    fn ordinary_value_and_call_layouts_match_the_pre_bridge_baseline() {
+        assert_eq!(std::mem::size_of::<Value>(), 32);
+        assert_eq!(std::mem::align_of::<Value>(), 8);
+        assert_eq!(std::mem::size_of::<StackVal>(), 16);
+        assert_eq!(std::mem::align_of::<StackVal>(), 8);
+        assert_eq!(std::mem::size_of::<FunctionObject>(), 576);
+        assert_eq!(std::mem::align_of::<FunctionObject>(), 8);
+        assert_eq!(std::mem::size_of::<RuntimeError>(), 40);
+        assert_eq!(std::mem::size_of::<crate::ffi::FfiRuntimeConfig>(), 16);
+        assert_eq!(std::mem::align_of::<crate::ffi::FfiRuntimeConfig>(), 8);
+        #[cfg(all(target_os = "windows", feature = "mn"))]
+        assert_eq!(std::mem::size_of::<Vm>(), 2344);
+    }
+}
+
+// Keep foreign truth protocols in the existing cold path used by user structs.
+#[inline(always)]
+fn uses_truth_protocol(value: &Value) -> bool {
+    match value {
+        Value::Struct(_) => true,
+        #[cfg(feature = "python")]
+        Value::Python(_) => true,
+        _ => false,
     }
 }

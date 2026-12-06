@@ -163,11 +163,11 @@ fn convert_type_error_message_has_no_kind_prefix() {
         r#"
 try {
     num.("a")
-} catch (e: TypeError) {
+} catch (e: ValueError) {
     e.message
 }
 "#,
-        "invalid num literal",
+        "invalid number literal: a",
     );
 }
 

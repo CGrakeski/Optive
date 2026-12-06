@@ -1250,8 +1250,12 @@ fn walk_expr_calls(
         }
         ExprKind::FString(parts) => {
             for p in parts {
-                if let crate::ast::FStringPart::Expr(e) = p {
-                    walk_expr_calls(e, uri, docs, idx, out);
+                match p {
+                    crate::ast::FStringPart::Expr(e) => walk_expr_calls(e, uri, docs, idx, out),
+                    crate::ast::FStringPart::Formatted { expr, .. } => {
+                        walk_expr_calls(expr, uri, docs, idx, out)
+                    }
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }

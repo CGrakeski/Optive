@@ -44,6 +44,23 @@ pub fn free_vars_in_function(params: &[FuncParam], body: &Block) -> Vec<String> 
     free
 }
 
+#[must_use]
+pub fn free_vars_with_return_wrapper(
+    params: &[FuncParam],
+    body: &Block,
+    wrapper: Option<&Expr>,
+) -> Vec<String> {
+    let mut free = free_vars_in_function(params, body);
+    if let Some(wrapper) = wrapper {
+        let mut bound: HashSet<String> = params.iter().flat_map(FuncParam::bound_names).collect();
+        bound.insert(crate::ast::RET_WRAPPER_VAL.into());
+        free.extend(free_vars_in_expr(wrapper, &bound));
+        free.sort();
+        free.dedup();
+    }
+    free
+}
+
 fn collect_block(body: &Block, locals: &mut HashMap<String, ()>, free: &mut HashSet<String>) {
     let mut scoped = locals.clone();
     for located in body {
@@ -95,6 +112,7 @@ fn collect_stmt_scoped(stmt: &Stmt, locals: &mut HashMap<String, ()>, free: &mut
             params,
             body,
             return_type,
+            return_wrapper,
             descriptors,
             ..
         } => {
@@ -125,6 +143,10 @@ fn collect_stmt_scoped(stmt: &Stmt, locals: &mut HashMap<String, ()>, free: &mut
                 collect_expr(rt, locals, free);
             }
             collect_block(body, &mut scoped, free);
+            if let Some(wrapper) = return_wrapper {
+                scoped.insert(crate::ast::RET_WRAPPER_VAL.into(), ());
+                collect_expr(wrapper, &scoped, free);
+            }
         }
         Stmt::MacroDecl { params, body, .. } => {
             let mut scoped = locals.clone();
@@ -403,8 +425,12 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
         | ExprKind::Placeholder => {}
         ExprKind::FString(parts) => {
             for part in parts {
-                if let crate::ast::FStringPart::Expr(e) = part {
-                    collect_expr(e, locals, free);
+                match part {
+                    crate::ast::FStringPart::Expr(e) => collect_expr(e, locals, free),
+                    crate::ast::FStringPart::Formatted { expr, .. } => {
+                        collect_expr(expr, locals, free)
+                    }
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }
@@ -501,6 +527,7 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
             params,
             body,
             return_type,
+            return_wrapper,
             ..
         } => {
             let mut scoped = locals.clone();
@@ -522,6 +549,10 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
                 collect_expr(rt, locals, free);
             }
             collect_block(body, &mut scoped, free);
+            if let Some(wrapper) = return_wrapper {
+                scoped.insert(crate::ast::RET_WRAPPER_VAL.into(), ());
+                collect_expr(wrapper, &scoped, free);
+            }
         }
         ExprKind::Pipeline {
             left,
@@ -556,9 +587,10 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
         }
         ExprKind::MacroCall { callee, args } => {
             collect_expr(callee, locals, free);
-            for a in args {
-                if a.node.kind == crate::runtime_ast::AstNodeKind::VarRef {
-                    note_var(&a.node.text, locals, free);
+            for arg in args {
+                if let Ok(body) = crate::runtime_ast::ast_to_block(&arg.node) {
+                    let bound = locals.keys().cloned().collect();
+                    free.extend(free_vars_in_block(&body, &bound));
                 }
             }
         }
@@ -681,7 +713,10 @@ fn collect_top_level_var_names(stmt: &Stmt, out: &mut Vec<String>, seen: &mut Ha
     }
 }
 
-fn nested_callable_free_names(program: &Program) -> HashSet<String> {
+/// 所有嵌套可调用（`func`/`do`/`gen` 等）引用到的自由名字。
+/// 脚本顶层若把这类名字编成块内局部，闭包只能按全局读取，故需提升为脚本全局。
+#[must_use]
+pub fn nested_callable_free_names(program: &Program) -> HashSet<String> {
     let mut free = HashSet::new();
     for located in &program.stmts {
         walk_stmt_callables(&located.stmt, &mut free);
@@ -1010,8 +1045,12 @@ fn walk_expr_callables(expr: &Expr, free: &mut HashSet<String>) {
         | ExprKind::Suspend => {}
         ExprKind::FString(parts) => {
             for part in parts {
-                if let crate::ast::FStringPart::Expr(e) = part {
-                    walk_expr_callables(e, free);
+                match part {
+                    crate::ast::FStringPart::Expr(e) => walk_expr_callables(e, free),
+                    crate::ast::FStringPart::Formatted { expr, .. } => {
+                        walk_expr_callables(expr, free)
+                    }
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }
@@ -1034,7 +1073,15 @@ fn walk_expr_callables(expr: &Expr, free: &mut HashSet<String>) {
                 walk_expr_callables(&a.value, free);
             }
         }
-        ExprKind::MacroCall { callee, .. } => walk_expr_callables(callee, free),
+        ExprKind::MacroCall { callee, args } => {
+            walk_expr_callables(callee, free);
+            for arg in args {
+                if let Ok(body) = crate::runtime_ast::ast_to_block(&arg.node) {
+                    free.extend(free_vars_in_block(&body, &HashSet::new()));
+                    walk_block_callables(&body, free);
+                }
+            }
+        }
         ExprKind::Index { object, index } => {
             walk_expr_callables(object, free);
             walk_expr_callables(index, free);

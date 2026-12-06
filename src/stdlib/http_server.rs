@@ -1,7 +1,16 @@
-//! `std.http.serve` / `serve_tls`：阻塞 HTTP/1.1（无 HTTP/2 / chunked 上传）。
+//! Managed HTTP/1.1 listeners. Native threads handle bytes; handlers run as VM fibers.
 
+use crate::runtime::services::Service;
+use crate::shared::Shared;
+use crate::value::ModuleObject;
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Weak,
+};
 use std::time::Duration;
 
 use crate::error::RuntimeError;
@@ -9,12 +18,462 @@ use crate::value::{DictMap, Value, ValueKey};
 use crate::vm::{OutputStream, Vm};
 use crate::Result;
 
-use super::net::{accept_tls, load_server_config};
+use super::net::load_server_config;
 use super::{expect_int, expect_text, io_map};
 
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+struct ServerState {
+    listener: Option<TcpListener>,
+    connections: HashMap<usize, Arc<Connection>>,
+    serving: bool,
+    closed: bool,
+}
+
+struct Server {
+    state: Mutex<ServerState>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+}
+
+struct Connection {
+    id: usize,
+    server: Weak<Server>,
+    shutdown: TcpStream,
+    stream: Mutex<Option<super::net::ConnInner>>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+}
+
+struct DeadlineIo<'a, S> {
+    stream: &'a mut S,
+    socket: &'a TcpStream,
+    until: std::time::Instant,
+}
+
+impl<S> DeadlineIo<'_, S> {
+    fn remaining(&self) -> std::io::Result<Duration> {
+        self.until
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "HTTP operation deadline exceeded",
+                )
+            })
+    }
+}
+
+impl<S: Read> Read for DeadlineIo<'_, S> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        self.socket.set_read_timeout(Some(self.remaining()?))?;
+        self.stream.read(bytes)
+    }
+}
+
+impl<S: Write> Write for DeadlineIo<'_, S> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.set_write_timeout(Some(self.remaining()?))?;
+        self.stream.flush()
+    }
+}
+
+fn handshake(
+    mut tcp: TcpStream,
+    config: &Arc<rustls::ServerConfig>,
+    socket: &TcpStream,
+) -> Result<super::net::ConnInner> {
+    let mut conn =
+        rustls::ServerConnection::new(config.clone()).map_err(|e| io_map("TLS handshake", e))?;
+    let mut io = DeadlineIo {
+        stream: &mut tcp,
+        socket,
+        until: std::time::Instant::now() + READ_TIMEOUT,
+    };
+    while conn.is_handshaking() {
+        conn.complete_io(&mut io)
+            .map_err(|e| io_map("TLS handshake", e))?;
+    }
+    Ok(super::net::ConnInner::TlsServer(Box::new(
+        rustls::StreamOwned::new(conn, tcp),
+    )))
+}
+
+impl Connection {
+    fn finish(&self) {
+        let _ = self.shutdown.shutdown(Shutdown::Both);
+        if let Some(server) = self.server.upgrade() {
+            server.state.lock().connections.remove(&self.id);
+        }
+    }
+}
+
+impl Server {
+    fn close(&self) {
+        let connections = {
+            let mut state = self.state.lock();
+            state.closed = true;
+            state.listener.take();
+            state.connections.values().cloned().collect::<Vec<_>>()
+        };
+        for conn in connections {
+            conn.finish();
+        }
+    }
+}
+
+pub(super) fn http_listen(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    listen(vm, args, false)
+}
+
+pub(super) fn http_listen_tls(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    listen(vm, args, true)
+}
+
+fn listen(vm: &mut Vm, args: &[Value], tls: bool) -> Result<Value> {
+    let name = if tls { "listen_tls" } else { "listen" };
+    vm.caps.check_network(name)?;
+    let base = if tls { 3 } else { 1 };
+    if args.len() != base && args.len() != base + 1 {
+        return Err(RuntimeError::type_err(format!(
+            "{name}: invalid number of arguments"
+        )));
+    }
+    let explicit_host = usize::from(args.len() == base + 1);
+    let host = if explicit_host == 1 {
+        expect_text(name, args, 0)?
+    } else {
+        "127.0.0.1".to_string()
+    };
+    let port = expect_int(name, args, explicit_host)?;
+    if !(0..=65535).contains(&port) {
+        return Err(RuntimeError::value_err("HTTP port out of range"));
+    }
+    let config = if tls {
+        let cert = expect_text(name, args, explicit_host + 1)?;
+        let key = expect_text(name, args, explicit_host + 2)?;
+        Some(load_server_config(
+            vm.caps.open_read("listen_tls certificate", cert)?,
+            vm.caps.open_read("listen_tls private key", key)?,
+        )?)
+    } else {
+        None
+    };
+    let listener = TcpListener::bind((host.as_str(), port as u16)).map_err(|e| io_map(name, e))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| io_map(name, e))?;
+    let address = listener
+        .local_addr()
+        .map_err(|e| io_map(name, e))?
+        .to_string();
+    let server = Arc::new(Server {
+        state: Mutex::new(ServerState {
+            listener: Some(listener),
+            connections: HashMap::new(),
+            serving: false,
+            closed: false,
+        }),
+        tls: config,
+    });
+    let state = server.clone();
+    let service = Service::new(move || state.close());
+    vm.services().register(&service);
+    let state = server.clone();
+    let control = service.clone();
+    let start = Value::builtin("http_start", move |vm, args| {
+        super::expect_arity("serve", args, 1)?;
+        if !matches!(
+            args[0],
+            Value::Function(_) | Value::Builtin(_) | Value::GenericFunction(_)
+        ) {
+            return Err(RuntimeError::type_err("serve: handler must be a function"));
+        }
+        let mut state = state.state.lock();
+        if state.closed {
+            return Err(RuntimeError::io_err("HTTP service is closed"));
+        }
+        if state.serving {
+            return Err(RuntimeError::io_err(
+                "HTTP service already has an active serve",
+            ));
+        }
+        state.serving = true;
+        control
+            .owner
+            .store(vm.current_task_key(), Ordering::Release);
+        Ok(Value::None)
+    });
+    let state = server.clone();
+    let accept = Value::builtin("http_accept", move |vm, _| {
+        vm.fail_if_current_task_cancelled()?;
+        let accepted = {
+            let state_guard = state.state.lock();
+            if state_guard.closed {
+                return Ok(Value::None);
+            }
+            if state_guard.connections.len() >= 128 {
+                None
+            } else {
+                match state_guard
+                    .listener
+                    .as_ref()
+                    .expect("open listener")
+                    .accept()
+                {
+                    Ok((stream, _)) => Some(stream),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => None,
+                    Err(e) => return Err(io_map("serve accept", e)),
+                }
+            }
+        };
+        let Some(stream) = accepted else {
+            vm.coop_sleep_ms(2)?;
+            return Ok(Value::None);
+        };
+        vm.finish_cooperative_poll();
+        stream
+            .set_nonblocking(false)
+            .map_err(|e| io_map("serve", e))?;
+        stream
+            .set_read_timeout(Some(READ_TIMEOUT))
+            .map_err(|e| io_map("serve", e))?;
+        stream
+            .set_write_timeout(Some(READ_TIMEOUT))
+            .map_err(|e| io_map("serve", e))?;
+        let _ = stream.set_nodelay(true);
+        static IDS: AtomicUsize = AtomicUsize::new(1);
+        let conn = Arc::new(Connection {
+            id: IDS.fetch_add(1, Ordering::Relaxed),
+            server: Arc::downgrade(&state),
+            shutdown: stream.try_clone().map_err(|e| io_map("serve", e))?,
+            stream: Mutex::new(Some(super::net::ConnInner::Plain(stream))),
+            tls: state.tls.clone(),
+        });
+        {
+            let mut guard = state.state.lock();
+            if guard.closed {
+                drop(guard);
+                conn.finish();
+                return Ok(Value::None);
+            }
+            guard.connections.insert(conn.id, conn.clone());
+        }
+        Ok(connection_module(conn))
+    });
+    let state = server.clone();
+    let closed = Value::builtin("http_closed", move |_, _| {
+        Ok(Value::Bool(state.state.lock().closed))
+    });
+    let control = service.clone();
+    let stop = Value::builtin("close", move |vm, args| {
+        super::expect_arity("close", args, 0)?;
+        vm.close_service(&control);
+        Ok(Value::None)
+    });
+    let control = service.clone();
+    let state = server.clone();
+    let remember = Value::builtin("http_remember", move |vm, args| {
+        if let Some(Value::Task(task)) = args.first() {
+            if state.state.lock().closed {
+                vm.cancel_task(task);
+                return Ok(Value::None);
+            }
+            let mut tasks = control.children.lock();
+            tasks.retain(|t| {
+                t.upgrade().is_some_and(|t| {
+                    !matches!(
+                        t.borrow().state,
+                        crate::value::TaskState::Done(_) | crate::value::TaskState::Failed(_)
+                    )
+                })
+            });
+            tasks.push(task.downgrade());
+        }
+        Ok(Value::None)
+    });
+    let control = service;
+    let drained = Value::builtin("http_drained", move |_, _| {
+        Ok(Value::Bool(
+            control
+                .children
+                .lock()
+                .iter()
+                .filter_map(crate::shared::WeakShared::upgrade)
+                .all(|t| {
+                    matches!(
+                        t.borrow().state,
+                        crate::value::TaskState::Done(_) | crate::value::TaskState::Failed(_)
+                    )
+                }),
+        ))
+    });
+    let report = Value::builtin("http_report", |vm, args| {
+        if let Some(e) = args.first() {
+            diagnose_text(vm, "handler", &e.display_string());
+        }
+        Ok(Value::None)
+    });
+    let mut helper_vm = Vm::with_workers(1);
+    let factory = crate::run_source_in_vm(
+        &mut helper_vm,
+        include_str!("http_service.tive"),
+        "<http-service>",
+    )?;
+    let Value::Function(factory) = factory else {
+        return Err(RuntimeError::msg("invalid HTTP service factory"));
+    };
+    let serve = vm.call_user_function(
+        factory,
+        vec![
+            start,
+            accept,
+            closed,
+            stop.clone(),
+            remember,
+            drained,
+            report,
+        ],
+    )?;
+    Ok(Value::Module(Shared::new(ModuleObject {
+        name: "HttpServer".into(),
+        exports: super::exports(&[
+            (
+                "address",
+                Value::builtin("address", move |_, args| {
+                    super::expect_arity("address", args, 0)?;
+                    Ok(Value::Text(address.clone()))
+                }),
+            ),
+            ("serve", serve),
+            ("close", stop),
+        ]),
+        ..Default::default()
+    })))
+}
+
+fn connection_module(conn: Arc<Connection>) -> Value {
+    let read_conn = conn.clone();
+    let read = Value::builtin("http_read", move |vm, _| {
+        let conn = read_conn.clone();
+        let Some(request) = vm.run_http_blocking(move || {
+            let mut guard = conn.stream.lock();
+            let mut stream = guard
+                .take()
+                .ok_or_else(|| RuntimeError::io_err("HTTP connection is closed"))?;
+            if let Some(config) = &conn.tls {
+                if let super::net::ConnInner::Plain(tcp) = stream {
+                    stream = handshake(tcp, config, &conn.shutdown)?;
+                }
+            }
+            let request = read_request_native(&mut DeadlineIo {
+                stream: &mut stream,
+                socket: &conn.shutdown,
+                until: std::time::Instant::now() + READ_TIMEOUT,
+            });
+            if let Err(err) = &request {
+                let (status, reason, body) = err.response();
+                write_simple_response(&mut stream, status, reason, body)?;
+            }
+            *guard = Some(stream);
+            Ok(request)
+        })?
+        else {
+            return Ok(Value::None);
+        };
+        match request {
+            Ok(request) => Ok(request.into_value()),
+            Err(error) => {
+                diagnose_text(vm, "request", error.detail());
+                Ok(Value::None)
+            }
+        }
+    });
+    let write_conn = conn.clone();
+    let write = Value::builtin("http_write", move |vm, args| {
+        super::expect_arity("http_write", args, 1)?;
+        let mut bytes = Vec::new();
+        if let Err(error) = write_response(&mut bytes, &args[0]) {
+            diagnose(vm, "response", &error);
+            bytes.clear();
+            write_simple_response(
+                &mut bytes,
+                500,
+                "Internal Server Error",
+                b"Internal Server Error",
+            )?;
+        }
+        let conn = write_conn.clone();
+        vm.run_http_blocking(move || {
+            let mut guard = conn.stream.lock();
+            let stream = guard
+                .as_mut()
+                .ok_or_else(|| RuntimeError::io_err("HTTP connection is closed"))?;
+            let mut io = DeadlineIo {
+                stream,
+                socket: &conn.shutdown,
+                until: std::time::Instant::now() + READ_TIMEOUT,
+            };
+            io.write_all(&bytes)
+                .and_then(|()| io.flush())
+                .map_err(|e| io_map("serve write", e))
+        })?;
+        Ok(Value::None)
+    });
+    let finish = Value::builtin("http_finish", move |_, _| {
+        conn.finish();
+        Ok(Value::None)
+    });
+    Value::Module(Shared::new(ModuleObject {
+        name: "HttpConnection".into(),
+        exports: super::exports(&[("read", read), ("write", write), ("finish", finish)]),
+        ..Default::default()
+    }))
+}
+
+pub(super) fn http_serve(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    let (listen_args, handler) = match args {
+        [port, handler] => (vec![port.clone()], handler.clone()),
+        [host, port, handler] => (vec![host.clone(), port.clone()], handler.clone()),
+        _ => {
+            return Err(RuntimeError::type_err(
+                "serve requires (port, handler) or (host, port, handler)",
+            ))
+        }
+    };
+    serve_wrapper(vm, &listen_args, handler, false)
+}
+
+pub(super) fn http_serve_tls(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    let (listen_args, handler) =
+        match args {
+            [port, handler, cert, key] => (
+                vec![port.clone(), cert.clone(), key.clone()],
+                handler.clone(),
+            ),
+            [host, port, handler, cert, key] => (
+                vec![host.clone(), port.clone(), cert.clone(), key.clone()],
+                handler.clone(),
+            ),
+            _ => return Err(RuntimeError::type_err(
+                "serve_tls requires (port, handler, cert, key) or (host, port, handler, cert, key)",
+            )),
+        };
+    serve_wrapper(vm, &listen_args, handler, true)
+}
+
+fn serve_wrapper(vm: &mut Vm, args: &[Value], handler: Value, tls: bool) -> Result<Value> {
+    let Value::Module(server) = listen(vm, args, tls)? else {
+        unreachable!()
+    };
+    let serve = server.borrow().exports["serve"].clone();
+    vm.call_value(serve, vec![handler])
+}
 
 #[derive(Debug)]
 enum RequestError {
@@ -37,120 +496,7 @@ impl RequestError {
     }
 }
 
-pub(super) fn http_serve(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    vm.caps.check_network("serve")?;
-    let (host, port, handler) = match args.len() {
-        2 => (
-            "127.0.0.1".to_string(),
-            expect_int("serve", args, 0)?,
-            args[1].clone(),
-        ),
-        3 => (
-            expect_text("serve", args, 0)?,
-            expect_int("serve", args, 1)?,
-            args[2].clone(),
-        ),
-        _ => {
-            return Err(RuntimeError::type_err(
-                "serve requires (port, handler) or (host, port, handler)",
-            ));
-        }
-    };
-    if !(0..=65535).contains(&port) {
-        return Err(RuntimeError::value_err(format!(
-            "serve: port {port} out of range"
-        )));
-    }
-    match &handler {
-        Value::Function(_) | Value::Builtin(_) => {}
-        _ => {
-            return Err(RuntimeError::type_err("serve: handler must be a function"));
-        }
-    }
-    let bind = format!("{host}:{port}");
-    let listener = TcpListener::bind(&bind).map_err(|e| io_map(&format!("serve {bind}"), e))?;
-    loop {
-        let (mut stream, _) = match listener.accept() {
-            Ok(conn) => conn,
-            Err(e) => {
-                diagnose(vm, "accept", &io_map("serve accept", e));
-                vm.request_cooperative_yield();
-                continue;
-            }
-        };
-        let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-        if let Err(conn) = handle_one(vm, handler.clone(), &mut stream) {
-            diagnose(vm, "connection", &conn);
-        }
-        vm.request_cooperative_yield();
-    }
-}
-
-pub(super) fn http_serve_tls(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    vm.caps.check_network("serve_tls")?;
-    let (host, port, handler, cert, key) = match args.len() {
-        4 => (
-            "127.0.0.1".to_string(),
-            expect_int("serve_tls", args, 0)?,
-            args[1].clone(),
-            expect_text("serve_tls", args, 2)?,
-            expect_text("serve_tls", args, 3)?,
-        ),
-        5 => (
-            expect_text("serve_tls", args, 0)?,
-            expect_int("serve_tls", args, 1)?,
-            args[2].clone(),
-            expect_text("serve_tls", args, 3)?,
-            expect_text("serve_tls", args, 4)?,
-        ),
-        _ => {
-            return Err(RuntimeError::type_err(
-                "serve_tls requires (port, handler, cert, key) or (host, port, handler, cert, key)",
-            ));
-        }
-    };
-    if !(0..=65535).contains(&port) {
-        return Err(RuntimeError::value_err(format!(
-            "serve_tls: port {port} out of range"
-        )));
-    }
-    match &handler {
-        Value::Function(_) | Value::Builtin(_) => {}
-        _ => {
-            return Err(RuntimeError::type_err(
-                "serve_tls: handler must be a function",
-            ));
-        }
-    }
-    let cert = vm.caps.open_read("serve_tls certificate", &cert)?;
-    let key = vm.caps.open_read("serve_tls private key", &key)?;
-    let config = load_server_config(cert, key)?;
-    let bind = format!("{host}:{port}");
-    let listener = TcpListener::bind(&bind).map_err(|e| io_map(&format!("serve_tls {bind}"), e))?;
-    loop {
-        let (tcp, _) = match listener.accept() {
-            Ok(conn) => conn,
-            Err(e) => {
-                diagnose(vm, "accept", &io_map("serve_tls accept", e));
-                vm.request_cooperative_yield();
-                continue;
-            }
-        };
-        let _ = tcp.set_read_timeout(Some(READ_TIMEOUT));
-        match accept_tls(tcp, &config) {
-            Ok(mut stream) => {
-                if let Err(conn) = handle_one(vm, handler.clone(), &mut stream) {
-                    diagnose(vm, "TLS connection", &conn);
-                }
-                stream.shutdown_tls();
-            }
-            Err(err) => diagnose(vm, "TLS handshake", &err),
-        }
-        vm.request_cooperative_yield();
-    }
-}
-
+#[cfg(test)]
 fn handle_one<S: Read + Write>(vm: &mut Vm, handler: Value, stream: &mut S) -> Result<()> {
     let req = match read_request(stream) {
         Ok(req) => req,
@@ -195,6 +541,7 @@ fn diagnose_text(vm: &Vm, stage: &str, detail: &str) {
     );
 }
 
+#[cfg(test)]
 fn invoke_handler(vm: &mut Vm, handler: Value, req: Value) -> Result<Value> {
     match handler {
         Value::Function(f) => vm.call_user_function(f, vec![req]),
@@ -206,7 +553,42 @@ fn invoke_handler(vm: &mut Vm, handler: Value, req: Value) -> Result<Value> {
     }
 }
 
+#[cfg(test)]
 fn read_request<S: Read>(stream: &mut S) -> std::result::Result<Value, RequestError> {
+    read_request_native(stream).map(RequestData::into_value)
+}
+
+struct RequestData {
+    method: String,
+    path: String,
+    query: String,
+    headers: std::collections::BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+impl RequestData {
+    fn into_value(self) -> Value {
+        let mut headers = DictMap::new();
+        for (k, v) in self.headers {
+            headers.insert(ValueKey::Text(k), Value::Text(v));
+        }
+        let mut req = DictMap::new();
+        for (k, v) in [
+            ("method", self.method),
+            ("path", self.path),
+            ("query", self.query),
+            ("body", String::from_utf8_lossy(&self.body).into_owned()),
+        ] {
+            req.insert(ValueKey::Text(k.into()), Value::Text(v));
+        }
+        req.insert(
+            ValueKey::Text("headers".into()),
+            Value::Dict(crate::shared::Shared::new(headers)),
+        );
+        Value::Dict(crate::shared::Shared::new(req))
+    }
+}
+
+fn read_request_native<S: Read>(stream: &mut S) -> std::result::Result<RequestData, RequestError> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
     loop {
@@ -239,7 +621,7 @@ fn parse_http<S: Read>(
     stream: &mut S,
     header: &[u8],
     already: Vec<u8>,
-) -> std::result::Result<Value, RequestError> {
+) -> std::result::Result<RequestData, RequestError> {
     let text = std::str::from_utf8(header)
         .map_err(|_| RequestError::BadRequest("headers are not valid UTF-8"))?;
     let mut lines = text.split("\r\n");
@@ -264,7 +646,7 @@ fn parse_http<S: Read>(
         Some((p, q)) => (p.to_string(), q.to_string()),
         None => (raw_path, String::new()),
     };
-    let mut headers = DictMap::new();
+    let mut headers = std::collections::BTreeMap::new();
     let mut content_len = None;
     for line in lines {
         if line.is_empty() || line.starts_with(' ') || line.starts_with('\t') {
@@ -303,7 +685,7 @@ fn parse_http<S: Read>(
                     .map_err(|_| RequestError::BadRequest("invalid content-length"))?,
             );
         }
-        headers.insert(ValueKey::Text(key), Value::Text(val));
+        headers.insert(key, val);
     }
     let content_len = content_len.unwrap_or(0);
     if content_len > MAX_BODY {
@@ -323,19 +705,13 @@ fn parse_http<S: Read>(
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(content_len);
-    let mut req = DictMap::new();
-    req.insert(ValueKey::Text("method".into()), Value::Text(method));
-    req.insert(ValueKey::Text("path".into()), Value::Text(path));
-    req.insert(ValueKey::Text("query".into()), Value::Text(query));
-    req.insert(
-        ValueKey::Text("headers".into()),
-        Value::Dict(crate::shared::Shared::new(headers)),
-    );
-    req.insert(
-        ValueKey::Text("body".into()),
-        Value::Text(String::from_utf8_lossy(&body).into_owned()),
-    );
-    Ok(Value::Dict(crate::shared::Shared::new(req)))
+    Ok(RequestData {
+        method,
+        path,
+        query,
+        headers,
+        body,
+    })
 }
 
 fn is_token(text: &str) -> bool {

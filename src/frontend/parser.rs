@@ -50,9 +50,16 @@ impl Parser {
         Ok(Program { stmts })
     }
 
-    /// 解析单个表达式（供 f-string `{...}` 片段）。
+    /// 解析单个表达式，行列从 `1:1` 起算（独立源码片段的兼容入口）。
+    /// f-string 插值必须使用 [`Self::parse_expr_at_source`] 传入绝对起点。
     pub fn parse_expr_from_source(source: &str) -> Result<Expr, ParseError> {
-        let tokens = Self::lex(source)?;
+        Self::parse_expr_at_source(source, SourceLoc::new(1, 1))
+    }
+
+    /// 从指定的绝对源码位置解析单个表达式。词法器 token 与 AST 节点 `loc`
+    /// 从源头即绝对坐标，ParseError 亦无需事后重映射。
+    pub fn parse_expr_at_source(source: &str, start: SourceLoc) -> Result<Expr, ParseError> {
+        let tokens = Self::lex_at(source, start)?;
         let mut p = Self {
             tokens,
             pos: 0,
@@ -75,17 +82,23 @@ impl Parser {
     }
 
     fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
-        Lexer::new(source).tokenize().map_err(|e| match e {
-            crate::error::LexError::Message {
-                line,
-                column,
-                message,
-            } => ParseError::Message {
-                line,
-                column,
-                message: format!("lex error: {message}"),
-            },
-        })
+        Self::lex_at(source, SourceLoc::new(1, 1))
+    }
+
+    fn lex_at(source: &str, start: SourceLoc) -> Result<Vec<Token>, ParseError> {
+        Lexer::new_at(source, start.line, start.column)
+            .tokenize()
+            .map_err(|e| match e {
+                crate::error::LexError::Message {
+                    line,
+                    column,
+                    message,
+                } => ParseError::Message {
+                    line,
+                    column,
+                    message: format!("lex error: {message}"),
+                },
+            })
     }
 
     fn current(&self) -> &Token {
@@ -1338,6 +1351,8 @@ impl Parser {
             self.allow_placeholder = true;
             let wrapper = self.parse_postfix_no_macro()?;
             self.allow_placeholder = prev;
+            // 有意的占位符：该节点只用于 fill_placeholders 的内部替换，
+            // 不会进入 AST/诊断，因此 0:1 不违反「用户可见节点带绝对 loc」。
             let repl = Expr::at(0, 1, ExprKind::Var(RET_WRAPPER_VAL.into()));
             Some(fill_placeholders(&wrapper, &repl))
         } else {
@@ -2210,9 +2225,28 @@ impl Parser {
         Ok(UseItem { name, alias })
     }
 
-    fn parse_fstring(loc: SourceLoc, raw: &str) -> Result<Expr, ParseError> {
+    /// 沿文本前进一个绝对位置（处理换行）；用于跳过子源码的前导空白，
+    /// 让词法器从子源码首字符的绝对位置起算。
+    fn advance_loc(mut loc: SourceLoc, text: &str) -> SourceLoc {
+        for ch in text.chars() {
+            if ch == '\n' {
+                loc.line += 1;
+                loc.column = 1;
+            } else {
+                loc.column += 1;
+            }
+        }
+        loc
+    }
+
+    fn parse_fstring(
+        loc: SourceLoc,
+        raw: &str,
+        interp_locs: Vec<(usize, usize)>,
+    ) -> Result<Expr, ParseError> {
         let mut parts = Vec::new();
         let mut literal = String::new();
+        let mut interp_idx = 0usize;
         let mut i = 0;
         while i < raw.len() {
             let ch = raw[i..].chars().next().unwrap_or('\0');
@@ -2223,17 +2257,53 @@ impl Parser {
                 if !literal.is_empty() {
                     parts.push(FStringPart::Text(std::mem::take(&mut literal)));
                 }
+                // 本插值 `{` 的绝对位置；词法器未记录时（不应发生）退回 f-string 起点。
+                let open = interp_locs
+                    .get(interp_idx)
+                    .copied()
+                    .unwrap_or((loc.line, loc.column));
+                interp_idx += 1;
                 let start = i + 1;
                 let end =
                     super::string_literals::interpolation_end(raw, start).map_err(|message| {
                         ParseError::Message {
-                            line: loc.line,
-                            column: loc.column,
+                            line: open.0,
+                            column: open.1,
                             message,
                         }
                     })?;
-                let expr = Self::parse_expr_from_source(raw[start..end].trim())?;
-                parts.push(FStringPart::Expr(Box::new(expr)));
+                let inner = &raw[start..end];
+                if let Some((expr_src, spec_src)) =
+                    super::string_literals::split_format_spec(inner)
+                {
+                    if expr_src.trim().is_empty() {
+                        return Err(ParseError::Message {
+                            line: open.0,
+                            column: open.1,
+                            message: "empty expression before ':' in f-string".into(),
+                        });
+                    }
+                    // 词法器直接从子源码首字符的绝对位置起算，
+                    // 于是 AST 节点 loc 与 ParseError 都无需事后映射。
+                    let trimmed = expr_src.trim_start();
+                    let base = Self::advance_loc(
+                        SourceLoc::new(open.0, open.1 + 1),
+                        &expr_src[..expr_src.len() - trimmed.len()],
+                    );
+                    let expr = Self::parse_expr_at_source(trimmed, base)?;
+                    parts.push(FStringPart::Formatted {
+                        expr: Box::new(expr),
+                        spec: spec_src.trim().to_string(),
+                    });
+                } else {
+                    let trimmed = inner.trim_start();
+                    let base = Self::advance_loc(
+                        SourceLoc::new(open.0, open.1 + 1),
+                        &inner[..inner.len() - trimmed.len()],
+                    );
+                    let expr = Self::parse_expr_at_source(trimmed, base)?;
+                    parts.push(FStringPart::Expr(Box::new(expr)));
+                }
                 i = end + 1;
             } else if raw[i..].starts_with("}}") {
                 literal.push('}');
@@ -2352,7 +2422,8 @@ impl Parser {
             self.allow_placeholder = prev;
             let pipe_name = format!("__pipe_{}", self.next_pipe_id);
             self.next_pipe_id += 1;
-            let repl = Expr::at(0, 1, ExprKind::Var(pipe_name.clone()));
+            // 脱糖出的变量引用沿用右操作数的位置，避免诊断永远落在 0:1。
+            let repl = Expr::new(right.loc, ExprKind::Var(pipe_name.clone()));
             let right = fill_placeholders(&right, &repl);
             let __loc = expr.loc;
             expr = Expr::new(
@@ -3041,8 +3112,8 @@ impl Parser {
             }
             TokenKind::FStringLiteral => {
                 let loc = self.loc_here();
-                let v = self.advance().value;
-                Self::parse_fstring(loc, &v)
+                let tok = self.advance();
+                Self::parse_fstring(loc, &tok.value, tok.fstring_interp_locs)
             }
             TokenKind::BytesLiteral => {
                 let loc = self.loc_here();

@@ -807,8 +807,12 @@ fn check_variant_expr(
         }
         ExprKind::FString(parts) => {
             for part in parts {
-                if let crate::ast::FStringPart::Expr(part_expr) = part {
-                    check_variant_expr(part_expr, variants, values, diags);
+                match part {
+                    crate::ast::FStringPart::Expr(part_expr)
+                    | crate::ast::FStringPart::Formatted {
+                        expr: part_expr, ..
+                    } => check_variant_expr(part_expr, variants, values, diags),
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }
@@ -1663,8 +1667,12 @@ fn check_try_expr(
         }
         ExprKind::FString(parts) => {
             for part in parts {
-                if let crate::ast::FStringPart::Expr(value) = part {
-                    check_try_expr(value, return_channel, generator, diags);
+                match part {
+                    crate::ast::FStringPart::Expr(value)
+                    | crate::ast::FStringPart::Formatted { expr: value, .. } => {
+                        check_try_expr(value, return_channel, generator, diags);
+                    }
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }
@@ -2229,8 +2237,10 @@ fn walk_expr_uses(expr: &Expr, used: &mut HashSet<String>) {
         ExprKind::NamedAssign { value, .. } => walk_expr_uses(value, used),
         ExprKind::FString(parts) => {
             for p in parts {
-                if let crate::ast::FStringPart::Expr(e) = p {
-                    walk_expr_uses(e, used);
+                match p {
+                    crate::ast::FStringPart::Expr(e)
+                    | crate::ast::FStringPart::Formatted { expr: e, .. } => walk_expr_uses(e, used),
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }
@@ -3421,8 +3431,12 @@ fn walk_expr_extra(
         }
         ExprKind::FString(parts) => {
             for part in parts {
-                if let crate::ast::FStringPart::Expr(value) = part {
-                    walk_expr_extra(value, scope, types, diags);
+                match part {
+                    crate::ast::FStringPart::Expr(value)
+                    | crate::ast::FStringPart::Formatted { expr: value, .. } => {
+                        walk_expr_extra(value, scope, types, diags);
+                    }
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }

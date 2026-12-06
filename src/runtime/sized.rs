@@ -22,6 +22,45 @@ pub enum SizedNum {
 }
 
 impl SizedNum {
+    pub(crate) fn storage_bits(self) -> (u8, u64) {
+        match self {
+            Self::I8(n) => (0, n as u64),
+            Self::U8(n) => (1, u64::from(n)),
+            Self::I16(n) => (2, n as u64),
+            Self::U16(n) => (3, u64::from(n)),
+            Self::I32(n) => (4, n as u64),
+            Self::U32(n) => (5, u64::from(n)),
+            Self::I64(n) => (6, n as u64),
+            Self::U64(n) => (7, n),
+            Self::Isize(n) => (8, n as u64),
+            Self::Usize(n) => (9, n as u64),
+            Self::F32(n) => (10, u64::from(n.to_bits())),
+            Self::F64(n) => (11, n.to_bits()),
+        }
+    }
+
+    pub(crate) fn from_storage_bits(tag: u8, bits: u64) -> Result<Self> {
+        let value = match tag {
+            0 => Self::I8(bits as i8),
+            1 => Self::U8(bits as u8),
+            2 => Self::I16(bits as i16),
+            3 => Self::U16(bits as u16),
+            4 => Self::I32(bits as i32),
+            5 => Self::U32(bits as u32),
+            6 => Self::I64(bits as i64),
+            7 => Self::U64(bits),
+            8 => Self::Isize(bits as isize),
+            9 => Self::Usize(bits as usize),
+            10 => Self::F32(f32::from_bits(bits as u32)),
+            11 => Self::F64(f64::from_bits(bits)),
+            _ => return Err(RuntimeError::value_err("invalid sized number tag")),
+        };
+        if value.storage_bits().1 != bits {
+            return Err(RuntimeError::value_err("invalid sized number bit pattern"));
+        }
+        Ok(value)
+    }
+
     #[must_use]
     pub const fn type_name(self) -> &'static str {
         match self {

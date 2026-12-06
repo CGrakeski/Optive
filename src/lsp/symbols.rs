@@ -1020,6 +1020,9 @@ fn walk_import(st: &LocatedStmt, lo: usize, hi: usize, idx: &mut FileIndex) {
     );
     if let Some(s) = last_sym(idx) {
         s.ty = Ty::Module;
+        if path == "std.language.C" {
+            s.ty = Ty::Struct("C".to_string());
+        }
         s.module_spec = Some(path.clone());
     }
 }
@@ -1049,6 +1052,10 @@ fn walk_use(st: &LocatedStmt, lo: usize, hi: usize, idx: &mut FileIndex) {
         if let Some(s) = last_sym(idx) {
             s.imported_from = Some((mod_s.clone(), it.name.clone()));
             s.ty = Ty::Func;
+            if mod_s == "std.language" && it.name == "C" {
+                s.ty = Ty::Struct("C".to_string());
+                s.kind = KIND_MODULE;
+            }
         }
     }
 }
@@ -1321,8 +1328,10 @@ fn walk_expr(expr: &Expr, idx: &mut FileIndex) {
         }
         ExprKind::FString(parts) => {
             for p in parts {
-                if let crate::ast::FStringPart::Expr(e) = p {
-                    walk_expr(e, idx);
+                match p {
+                    crate::ast::FStringPart::Expr(e) => walk_expr(e, idx),
+                    crate::ast::FStringPart::Formatted { expr, .. } => walk_expr(expr, idx),
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }

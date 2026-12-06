@@ -6,13 +6,24 @@ use crate::vm::Vm;
 use std::sync::Arc;
 
 fn exc_def(name: &str, base: Option<&str>) -> Arc<StructDef> {
+    let fields = vec!["message".to_string(), "traceback".to_string()];
+    #[cfg(feature = "python")]
+    let fields = {
+        let mut fields = fields;
+        if name == "PythonError" {
+            fields.push("value".into());
+        }
+        fields
+    };
+    let count = fields.len();
     Arc::new(StructDef {
+        display_name: crate::value::struct_display_name(name),
         name: name.to_string(),
         base: base.map(str::to_string),
-        fields: vec!["message".to_string(), "traceback".to_string()],
-        mutable_fields: vec![true, true],
+        fields,
+        mutable_fields: vec![true; count],
         typed: false,
-        field_types: vec![FieldTypeInfo::default(), FieldTypeInfo::default()],
+        field_types: vec![FieldTypeInfo::default(); count],
         field_defaults: Vec::new(),
         type_params: Vec::new(),
         native_layout: None,
@@ -25,12 +36,26 @@ fn exc_def(name: &str, base: Option<&str>) -> Arc<StructDef> {
 pub fn install(vm: &mut Vm) {
     for kind in ExceptionKind::ALL {
         let name = kind.type_name();
+        #[cfg(feature = "python")]
+        if *kind == ExceptionKind::PythonError {
+            continue;
+        }
         let base = kind.parent().map(|p| p.type_name().to_string());
         vm.struct_defs
             .entry_or_insert_with(name.to_string(), || exc_def(name, base.as_deref()));
         vm.globals
             .or_insert_with(name.to_string(), || Value::type_ref(name));
     }
+}
+
+#[cfg(feature = "python")]
+pub(crate) fn install_python(vm: &Vm) {
+    vm.globals
+        .or_insert_with("PythonError".into(), || Value::type_ref("PythonError"));
+    vm.struct_defs
+        .entry_or_insert_with("PythonError".into(), || {
+            exc_def("PythonError", Some("Exception"))
+        });
 }
 
 pub fn is_exception(vm: &Vm, val: &Value) -> bool {
@@ -88,12 +113,20 @@ pub fn make_exception(
     type_name: &str,
     message: impl Into<String>,
 ) -> crate::Result<Value> {
+    #[cfg(feature = "python")]
+    if type_name == "PythonError" {
+        install_python(vm);
+    }
     let def = vm.struct_defs.get(type_name).ok_or_else(|| {
         crate::error::RuntimeError::msg(format!("unknown exception: {type_name}"))
     })?;
     Ok(Value::Struct(Arc::new(crate::value::StructInstance {
-        def,
-        slots: crate::shared::SyncCell::new(vec![Value::Text(message.into()), Value::None]),
+        def: def.clone(),
+        slots: crate::shared::SyncCell::new({
+            let mut slots = vec![Value::None; def.fields.len()];
+            slots[0] = Value::Text(message.into());
+            slots
+        }),
         generic_args: Vec::new(),
     })))
 }

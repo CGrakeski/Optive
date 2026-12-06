@@ -263,7 +263,7 @@ impl ConstContext {
     ) -> Result<Option<ConstValue>> {
         state.tick(expr.loc, "expression")?;
         let value = match &expr.kind {
-            ExprKind::Number(text) => Value::Num(Num::from_literal(text)?),
+            ExprKind::Number(text) => crate::value::number_literal(text)?,
             ExprKind::String(text) => {
                 state.charge(text.len(), 1, expr.loc)?;
                 Value::Text(text.clone())

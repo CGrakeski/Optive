@@ -39,6 +39,12 @@ pub fn parse_caps(
     while i < args.len() {
         let a = &args[i];
         match a.as_str() {
+            "--python" => {
+                let executable = args.get(i + 1).ok_or("--python requires an executable")?;
+                std::env::set_var("OPTIVE_PYTHON", executable);
+                i += 1;
+            }
+            flag if flag.starts_with("--python=") => std::env::set_var("OPTIVE_PYTHON", &flag[9..]),
             "--no-network" => no_network = true,
             "--no-ffi" => {
                 saw_no_ffi = true;

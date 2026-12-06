@@ -9,6 +9,9 @@ pub mod debug;
 pub mod enum_variant;
 pub mod exceptions;
 pub mod ffi;
+pub mod format_spec;
+#[cfg(not(target_os = "android"))]
+pub(crate) mod ffi_bridge;
 pub mod ffi_extra;
 pub mod ffi_pool;
 pub mod gc;
@@ -16,8 +19,11 @@ pub(crate) mod io_pool;
 pub mod metrics;
 pub mod module;
 pub mod ptr_registry;
+#[cfg(feature = "python")]
+pub mod python;
 pub mod runtime_ast;
 pub mod scheduler;
+pub(crate) mod services;
 pub mod shared;
 pub mod sized;
 pub mod traceback;

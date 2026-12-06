@@ -177,8 +177,28 @@ fn main() {
     }
     let (color_choice, args) = color::take_color_args(&raw_args);
     color::init(color_choice);
-    let (quiet, args) = color::take_quiet_arg(&args);
+    let (quiet, mut args) = color::take_quiet_arg(&args);
     color::set_quiet(quiet);
+    let mut python_executable = false;
+    args.retain(|argument| {
+        if python_executable {
+            env::set_var("OPTIVE_PYTHON", argument);
+            python_executable = false;
+            false
+        } else if argument == "--python" {
+            python_executable = true;
+            false
+        } else if let Some(executable) = argument.strip_prefix("--python=") {
+            env::set_var("OPTIVE_PYTHON", executable);
+            false
+        } else {
+            true
+        }
+    });
+    if python_executable {
+        eprintln!("--python requires an executable");
+        process::exit(2);
+    }
     let (custom_override, args) = take_custom_arg(&args);
     init_custom(custom_override.as_deref());
 
@@ -570,6 +590,7 @@ fn cmd_run_bundle_bytes(
     script_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let image = optive::bundle::BundleImage::decode(bytes)?;
+    image.validate()?;
     let entry = image
         .get(&image.entry_package, &image.entry_module)
         .ok_or_else(|| {
@@ -987,6 +1008,8 @@ fn print_help() {
     println!("{}", t_cli(CliMsg::HelpSandbox));
     println!("{}", t_cli(CliMsg::HelpNoNetwork));
     println!("{}", t_cli(CliMsg::HelpNoFfi));
+    #[cfg(feature = "python")]
+    println!("  --python PATH                  Select CPython for Python interoperability");
     println!("{}", t_cli(CliMsg::HelpAllowFfi));
     println!("{}", t_cli(CliMsg::HelpAllowPath));
     println!("{}", t_cli(CliMsg::HelpTrustDeps));

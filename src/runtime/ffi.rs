@@ -88,7 +88,10 @@ pub fn configured_ffi_threads() -> usize {
 
 /// 每棵 Vm 树（主实例 + helper）共享的 FFI 开关。
 pub struct FfiRuntimeConfig {
-    serial: AtomicBool,
+    // The original bool occupied an aligned word. Its low bit remains the
+    // serial flag; the other bits optionally own an aligned Python Port Arc.
+    // This keeps both FfiRuntimeConfig and Vm at their pre-bridge sizes.
+    serial_and_runtime: AtomicUsize,
     threads: AtomicUsize,
 }
 
@@ -96,17 +99,63 @@ impl FfiRuntimeConfig {
     #[must_use]
     pub fn from_env() -> Arc<Self> {
         Arc::new(Self {
-            serial: AtomicBool::new(configured_ffi_serial()),
+            serial_and_runtime: AtomicUsize::new(usize::from(configured_ffi_serial())),
             threads: AtomicUsize::new(configured_ffi_threads()),
         })
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn detached(&self) -> Arc<Self> {
+        Arc::new(Self {
+            serial_and_runtime: AtomicUsize::new(usize::from(self.serial())),
+            threads: AtomicUsize::new(self.threads()),
+        })
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn python_runtime(&self) -> Option<Arc<crate::runtime::python::Port>> {
+        let pointer = self.serial_and_runtime.load(Ordering::Acquire) & !1;
+        if pointer == 0 {
+            return None;
+        }
+        // The slot is immutable after publication except for the independent
+        // flag bit. Borrowing this config keeps its owned strong Arc alive.
+        let pointer = pointer as *const crate::runtime::python::Port;
+        unsafe {
+            Arc::increment_strong_count(pointer);
+            Some(Arc::from_raw(pointer))
+        }
+    }
+
+    #[cfg(feature = "python")]
+    pub(crate) fn attach_python_runtime(&self, port: Arc<crate::runtime::python::Port>) {
+        let pointer = Arc::into_raw(port) as usize;
+        debug_assert_eq!(pointer & 1, 0);
+        if self
+            .serial_and_runtime
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+                (old & !1 == 0).then_some(pointer | (old & 1))
+            })
+            .is_err()
+        {
+            unsafe {
+                drop(Arc::from_raw(
+                    pointer as *const crate::runtime::python::Port,
+                ));
+            }
+        }
+    }
+
     pub fn serial(&self) -> bool {
-        self.serial.load(Ordering::Acquire)
+        self.serial_and_runtime.load(Ordering::Acquire) & 1 != 0
     }
 
     pub fn set_serial(&self, serial: bool) {
-        self.serial.store(serial, Ordering::Release);
+        if serial {
+            self.serial_and_runtime.fetch_or(1, Ordering::AcqRel);
+        } else {
+            self.serial_and_runtime.fetch_and(!1, Ordering::AcqRel);
+        }
     }
 
     pub fn threads(&self) -> usize {
@@ -119,6 +168,20 @@ impl FfiRuntimeConfig {
             // 预热失败仅告警；真正提交调用时 submit_call 会重试并向上报错。
             if let Err(e) = crate::ffi_pool::resize_pool(n) {
                 eprintln!("optive: FFI 线程池预热失败：{}", e.message());
+            }
+        }
+    }
+}
+
+#[cfg(feature = "python")]
+impl Drop for FfiRuntimeConfig {
+    fn drop(&mut self) {
+        let pointer = *self.serial_and_runtime.get_mut() & !1;
+        if pointer != 0 {
+            unsafe {
+                drop(Arc::from_raw(
+                    pointer as *const crate::runtime::python::Port,
+                ));
             }
         }
     }
@@ -167,20 +230,9 @@ pub enum AbiType {
 }
 
 impl AbiType {
-    pub fn from_type_annotation(vm: &Vm, ty: &Expr) -> Result<Self> {
-        if let Some(val) = crate::types::static_type_value_from_expr(ty) {
-            return Self::from_type_value(vm, &val);
-        }
-        let name = crate::types::resolve_type_name_from_expr(vm, ty)?;
-        if crate::ptr_registry::is_ptr_type_name(&name) {
-            return Ok(Self::Pointer);
-        }
-        if let Some(def) = vm.struct_defs.get(&name) {
-            if let Some(layout) = &def.native_layout {
-                return Ok(Self::from_c_layout(&name, layout));
-            }
-        }
-        Self::from_type_name(&name)
+    pub fn from_type_annotation(vm: &mut Vm, ty: &Expr) -> Result<Self> {
+        let value = crate::types::eval_type_annotation(vm, ty)?;
+        Self::from_type_value(vm, &value)
     }
 
     fn from_type_value(vm: &Vm, val: &Value) -> Result<Self> {
@@ -276,10 +328,6 @@ pub fn abi_size_align(abi: &AbiType) -> (usize, usize) {
         }
         AbiType::CStruct { size, align, .. } => (*size, *align),
     }
-}
-
-fn type_annotation_name(vm: &Vm, ty: &Expr) -> Result<String> {
-    crate::types::resolve_type_name_from_expr(vm, ty)
 }
 
 pub fn load_library(vm: &mut Vm, path: &str) -> Result<Value> {
@@ -417,7 +465,8 @@ fn bind_extern_function(
     };
 
     let mut arg_abis = Vec::new();
-    for p in &func.params {
+    let mut param_types = Vec::new();
+    for (index, p) in func.params.iter().enumerate() {
         if p.is_variadic || p.is_kwvariadic {
             return Err(RuntimeError::type_err(
                 "extern functions cannot use *args/**kwargs",
@@ -429,10 +478,20 @@ fn bind_extern_function(
                 p.name
             )));
         };
-        arg_abis.push(AbiType::from_type_annotation(vm, ty)?);
+        let resolved = match func.param_types.get(index).and_then(|ty| ty.as_ref()) {
+            Some(value) => value.clone(),
+            None => crate::types::eval_type_annotation(vm, ty)?,
+        };
+        arg_abis.push(AbiType::from_type_value(vm, &resolved)?);
+        param_types.push(resolved);
     }
-    let ret_abi = match &func.return_type {
-        Some(ty) => AbiType::from_type_annotation(vm, ty)?,
+    let return_type = match (&func.return_type_value, &func.return_type) {
+        (Some(value), _) => Some(value.clone()),
+        (_, Some(expr)) => Some(crate::types::eval_type_annotation(vm, expr)?),
+        _ => None,
+    };
+    let ret_abi = match &return_type {
+        Some(value) => AbiType::from_type_value(vm, value)?,
         None => AbiType::Void,
     };
 
@@ -446,9 +505,9 @@ fn bind_extern_function(
     });
 
     let params = func.params.clone();
-    let return_wrapper = func.return_wrapper.clone();
-    let return_type = func.return_type.clone();
-    let return_strong = func.return_strong();
+    // Wrapped returns are checked by the ordinary compiled function after
+    // applying its return expression. Unwrapped native calls stay direct.
+    let return_strong = func.return_strong() && func.return_wrapper.is_none();
     let func_name = func.name.clone();
     // 绑定后保留库句柄：调用性与用户侧句柄变量解耦，但库本身不得被卸载。
     let keep_lib = handle;
@@ -467,23 +526,17 @@ fn bind_extern_function(
         let mut converted = Vec::with_capacity(call_args.len());
         for (i, param) in params.iter().enumerate() {
             let mut arg = call_args[i].clone();
-            if param.implicit {
-                if let Some(ty_expr) = &param.type_expr {
-                    let ty_val = crate::types::eval_type_annotation(vm, ty_expr)?;
-                    if !crate::types::value_accepts(vm, &arg, &ty_val) {
-                        let type_name = type_annotation_name(vm, ty_expr)?;
-                        arg = vm.convert_type(Value::type_ref(type_name), arg)?;
-                    }
-                }
-            } else if let Some(ty_expr) = &param.type_expr {
-                let ty_val = crate::types::eval_type_annotation(vm, ty_expr)?;
-                // 非 implicit 的类型参数：须已匹配（不自动转换）
-                if !crate::types::value_accepts(vm, &arg, &ty_val) {
-                    let expected = type_annotation_name(vm, ty_expr)?;
+            let ty_val = &param_types[i];
+            let type_name = crate::types::type_value_base(ty_val)
+                .ok_or_else(|| RuntimeError::type_err("extern parameter requires an ABI type"))?;
+            if !crate::types::value_accepts(vm, &arg, ty_val) {
+                if param.implicit {
+                    arg = vm.convert_type(Value::type_ref(type_name), arg)?;
+                } else {
                     let msg = format!(
                         "parameter '{}': expected {}, got {} (use implicit to convert)",
                         param.name,
-                        expected,
+                        type_name,
                         arg.type_name()
                     );
                     let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
@@ -492,14 +545,11 @@ fn bind_extern_function(
                 }
             }
             if param.type_strong {
-                if let Some(ty_expr) = &param.type_expr {
-                    let ty_val = crate::types::eval_type_annotation(vm, ty_expr)?;
-                    if let Some(detail) = crate::types::type_check_error(vm, &arg, &ty_val) {
-                        let msg = format!("parameter '{}': {detail}", param.name);
-                        let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
-                        vm.throw_value(exc)?;
-                        return Ok(Value::None);
-                    }
+                if let Some(detail) = crate::types::type_check_error(vm, &arg, ty_val) {
+                    let msg = format!("parameter '{}': {detail}", param.name);
+                    let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
+                    vm.throw_value(exc)?;
+                    return Ok(Value::None);
                 }
             }
             converted.push(arg);
@@ -516,15 +566,10 @@ fn bind_extern_function(
             match pending {
                 Ok((raw, errno)) => {
                     super::ffi_extra::set_last_errno(errno);
-                    let mut out = abi_to_value(vm, raw, &ret_abi)?;
-                    if let Some(ref wrapper_expr) = return_wrapper {
-                        out = eval_wrapper_expr(vm, wrapper_expr, out)?;
-                    }
+                    let out = abi_to_value(vm, raw, &ret_abi)?;
                     if return_strong {
-                        if let Some(ref ty_expr) = return_type {
-                            let ty_val = crate::types::eval_type_annotation(vm, ty_expr)?;
-                            if let Some(detail) = crate::types::type_check_error(vm, &out, &ty_val)
-                            {
+                        if let Some(ref ty_val) = return_type {
+                            if let Some(detail) = crate::types::type_check_error(vm, &out, ty_val) {
                                 let msg = format!("return value: {detail}");
                                 let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
                                 vm.throw_value(exc)?;
@@ -543,6 +588,18 @@ fn bind_extern_function(
         }
 
         let use_serial = vm.ffi_serial();
+        if vm.in_ffi_callback {
+            let available = if use_serial {
+                FFI_CALL_LOCK.try_lock().is_some()
+            } else {
+                ffi.lock.try_lock().is_some()
+            };
+            if !available {
+                return Err(RuntimeError::io_err(
+                    "callback FFI call would wait for a lock held by the outer native call",
+                ));
+            }
+        }
         let offload = vm.ffi_threads() > 0 && vm.can_offload_ffi();
 
         let pin_addrs: Vec<usize> = storage
@@ -552,14 +609,7 @@ fn bind_extern_function(
                 _ => None,
             })
             .collect();
-        for p in &pin_addrs {
-            vm.gc.ffi_pin(Value::Ptr(*p));
-        }
-        let gc_pins = pin_addrs.len();
         let raw = if offload {
-            for p in &pin_addrs {
-                crate::ptr_registry::pin(*p);
-            }
             let pending = match crate::ffi_pool::submit_call(
                 ffi.clone(),
                 storage,
@@ -570,38 +620,30 @@ fn bind_extern_function(
                 pin_addrs.clone(),
             ) {
                 Ok(p) => p,
-                Err(e) => {
-                    for p in &pin_addrs {
-                        crate::ptr_registry::unpin(*p);
-                    }
-                    for _ in 0..gc_pins {
-                        vm.gc.ffi_unpin_last();
-                    }
-                    return Err(e);
-                }
+                Err(e) => return Err(e),
             };
             vm.set_ffi_wait(pending);
             vm.block_suspend = true;
             return Ok(Value::None);
         } else {
+            for p in &pin_addrs {
+                vm.gc.ffi_pin(Value::Ptr(*p));
+            }
+            let root_addrs = pin_addrs.clone();
             let _ptr_pins = crate::ptr_registry::PtrPinGuard::pin_addrs(pin_addrs);
             let result = super::ffi_extra::with_active_vm(vm, || {
                 invoke_native_call(&ffi, &mut storage, ret_abi.clone(), use_serial)
             });
-            for _ in 0..gc_pins {
-                vm.gc.ffi_unpin_last();
+            for address in root_addrs {
+                vm.gc.ffi_unpin_pointer(address);
             }
             result?
         };
 
-        let mut out = abi_to_value(vm, raw, &ret_abi)?;
-        if let Some(ref wrapper_expr) = return_wrapper {
-            out = eval_wrapper_expr(vm, wrapper_expr, out)?;
-        }
+        let out = abi_to_value(vm, raw, &ret_abi)?;
         if return_strong {
-            if let Some(ref ty_expr) = return_type {
-                let ty_val = crate::types::eval_type_annotation(vm, ty_expr)?;
-                if let Some(detail) = crate::types::type_check_error(vm, &out, &ty_val) {
+            if let Some(ref ty_val) = return_type {
+                if let Some(detail) = crate::types::type_check_error(vm, &out, ty_val) {
                     let msg = format!("return value: {detail}");
                     let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
                     vm.throw_value(exc)?;
@@ -612,9 +654,13 @@ fn bind_extern_function(
         Ok(out)
     });
 
-    Ok(Value::Builtin(crate::value::BuiltinObject::new(
-        "extern", wrapper,
-    )))
+    let native = Value::Builtin(crate::value::BuiltinObject::new("extern", wrapper));
+    if func.return_wrapper.is_some() {
+        let wrapped = crate::codegen::Generator::compile_native_return_wrapper(&func, native)?;
+        Ok(Value::Function(Arc::new(wrapped)))
+    } else {
+        Ok(native)
+    }
 }
 
 #[cfg(not(target_os = "android"))]
@@ -687,7 +733,9 @@ pub(crate) fn invoke_native_call_sampled(
     ret_abi: AbiType,
     use_serial: bool,
 ) -> Result<(RetStorage, i32)> {
-    let _guard = crate::gc::NativeCallGuard::enter();
+    // This offloaded call owns native storage and pins its pointer arguments.
+    // It cannot access language Values. A queued callback must be able to run
+    // GC while the native caller waits for that callback's reply.
     let result = (|| {
         let ffi_args: Vec<Arg<'_>> = storage.iter_mut().map(ArgStorage::as_arg).collect();
         let raw = if use_serial {
@@ -1008,65 +1056,6 @@ fn as_f64(v: &Value) -> Result<f64> {
     }
 }
 
-fn eval_wrapper_expr(vm: &mut Vm, expr: &crate::ast::Expr, raw: Value) -> Result<Value> {
-    use crate::ast::ExprKind;
-    match &expr.kind {
-        ExprKind::Var(name) if name == crate::ast::RET_WRAPPER_VAL => Ok(raw),
-        ExprKind::TypeConvert { type_expr, value } => {
-            let inner = eval_wrapper_expr(vm, value, raw)?;
-            let ty_val = eval_type_operand(type_expr)?;
-            vm.convert_type(ty_val, inner)
-        }
-        ExprKind::Call { callee, args } => {
-            let c = eval_wrapper_expr(vm, callee, raw.clone())?;
-            let mut call_args = Vec::new();
-            for a in args {
-                call_args.push(eval_wrapper_expr(vm, &a.value, raw.clone())?);
-            }
-            vm.call_value(c, call_args)
-        }
-        ExprKind::Member { object, field } => {
-            let base = eval_wrapper_expr(vm, object, raw)?;
-            match base {
-                Value::Module(m) => m.borrow().get_attr(field).ok_or_else(|| {
-                    RuntimeError::attr_err(format!("module has no export '{field}'"))
-                }),
-                other => vm.get_attr_value(&other, field),
-            }
-        }
-        other => Err(RuntimeError::type_err(format!(
-            "unsupported extern return wrapper expression: {other:?}"
-        ))),
-    }
-}
-
-fn eval_type_operand(expr: &crate::ast::Expr) -> Result<Value> {
-    use crate::ast::ExprKind;
-    match &expr.kind {
-        ExprKind::Var(name) => Ok(Value::type_ref(name.clone())),
-        ExprKind::Member { object, field } => {
-            let base = eval_type_operand(object)?;
-            match base {
-                Value::Module(m) => m
-                    .borrow()
-                    .get_attr(field)
-                    .ok_or_else(|| RuntimeError::attr_err(format!("no export '{field}'"))),
-                Value::TypeRef(n) => Err(RuntimeError::type_err(format!(
-                    "cannot resolve type member '{field}' on TypeRef '{n}' without getattr \
-                     (do not invent dotted type identities)"
-                ))),
-                other => Err(RuntimeError::type_err(format!(
-                    "cannot resolve type member on {}",
-                    other.type_name()
-                ))),
-            }
-        }
-        _ => Err(RuntimeError::type_err(
-            "return wrapper type must be a type name",
-        )),
-    }
-}
-
 fn export_builtin(
     exports: &mut HashMap<String, Value>,
     name: &str,
@@ -1131,6 +1120,14 @@ pub fn build_c_language_module() -> Shared<ModuleObject> {
     export_builtin(&mut exports, "errno", x::builtin_errno);
     export_builtin(&mut exports, "last_error", x::builtin_last_error);
     export_builtin(&mut exports, "callback", x::builtin_callback);
+    #[cfg(not(target_os = "android"))]
+    export_builtin(
+        &mut exports,
+        "callback_bridge",
+        crate::runtime::ffi_bridge::create,
+    );
+    #[cfg(target_os = "android")]
+    export_builtin(&mut exports, "callback_bridge", x::builtin_callback);
     export_builtin(&mut exports, "callback_free", x::builtin_callback_free);
     Shared::new(ModuleObject {
         name: "C".into(),

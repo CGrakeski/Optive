@@ -13,7 +13,7 @@ use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
 use crate::Result;
 
-use super::{expect_arity, expect_text, exports, named_builtin, submodule};
+use super::{expect_arity, expect_text, named_builtin, submodule};
 
 pub(super) fn build_sqlite_module() -> Shared<ModuleObject> {
     submodule("sqlite", &[("open", named_builtin("open", sqlite_open))])
@@ -32,12 +32,19 @@ fn sqlite_open(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     } else {
         std::path::PathBuf::from(&path)
     };
-    let conn = Connection::open(&checked)
-        .map_err(|e| RuntimeError::io_err(format!("sqlite.open {}: {e}", checked.display())))?;
-    if vm.caps.fs_restricted() {
-        let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-        install_sandbox_authorizer(&conn);
-    }
+    let restricted = vm.caps.fs_restricted();
+    let Some(conn) = vm.run_blocking(move || {
+        let conn = Connection::open(&checked)
+            .map_err(|e| RuntimeError::io_err(format!("sqlite.open {}: {e}", checked.display())))?;
+        if restricted {
+            let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
+            install_sandbox_authorizer(&conn);
+        }
+        Ok(conn)
+    })?
+    else {
+        return Ok(Value::None);
+    };
     Ok(wrap_db(conn))
 }
 
@@ -78,162 +85,155 @@ fn sandbox_pragma_auth(pragma_name: &str, pragma_value: Option<&str>) -> Authori
     }
 }
 
-fn wrap_db(conn: Connection) -> Value {
-    let inner = Arc::new(Mutex::new(Some(conn)));
-    let exec_h = inner.clone();
-    let query_h = inner.clone();
-    let batch_h = inner.clone();
-    let begin_h = inner.clone();
-    let commit_h = inner.clone();
-    let rollback_h = inner.clone();
-    let state_h = inner.clone();
-    let close_h = inner;
-    Value::Module(Shared::new(ModuleObject {
-        name: "SqliteDb".into(),
-        exports: exports(&[
-            (
-                "execute",
-                Value::builtin("execute", move |_vm, args| {
-                    if args.is_empty() || args.len() > 2 {
-                        return Err(RuntimeError::type_err(
-                            "execute requires (sql) or (sql, params)",
-                        ));
-                    }
-                    let sql = expect_text("execute", args, 0)?;
-                    let binds = if args.len() == 2 {
-                        sql_params(&args[1])?
-                    } else {
-                        Vec::new()
-                    };
-                    let mut guard = exec_h.lock();
-                    let db = guard
-                        .as_mut()
-                        .ok_or_else(|| RuntimeError::io_err("execute: database is closed"))?;
-                    let n = db
-                        .execute(&sql, params_from_iter(binds.iter()))
-                        .map_err(|e| RuntimeError::io_err(format!("execute: {e}")))?;
-                    Ok(Value::Num(Num::Small(n as i64)))
-                }),
-            ),
-            (
-                "query",
-                Value::builtin("query", move |_vm, args| {
-                    if args.is_empty() || args.len() > 2 {
-                        return Err(RuntimeError::type_err(
-                            "query requires (sql) or (sql, params)",
-                        ));
-                    }
-                    let sql = expect_text("query", args, 0)?;
-                    let binds = if args.len() == 2 {
-                        sql_params(&args[1])?
-                    } else {
-                        Vec::new()
-                    };
-                    let mut guard = query_h.lock();
-                    let db = guard
-                        .as_mut()
-                        .ok_or_else(|| RuntimeError::io_err("query: database is closed"))?;
-                    let mut stmt = db
-                        .prepare(&sql)
-                        .map_err(|e| RuntimeError::io_err(format!("query: {e}")))?;
-                    let names: Vec<String> = stmt
-                        .column_names()
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect();
-                    let mut rows_out = Vec::new();
-                    let mut rows = stmt
-                        .query(params_from_iter(binds.iter()))
-                        .map_err(|e| RuntimeError::io_err(format!("query: {e}")))?;
-                    while let Some(row) = rows
-                        .next()
-                        .map_err(|e| RuntimeError::io_err(format!("query: {e}")))?
-                    {
-                        let mut d = DictMap::new();
-                        for (i, name) in names.iter().enumerate() {
-                            let v = row
-                                .get_ref(i)
-                                .map_err(|e| RuntimeError::io_err(format!("query: {e}")))?;
-                            d.insert(ValueKey::Text(name.clone()), sql_value(v));
-                        }
-                        rows_out.push(Value::Dict(Shared::new(d)));
-                    }
-                    Ok(Value::List(Shared::new(rows_out)))
-                }),
-            ),
-            (
-                "execute_batch",
-                Value::builtin("execute_batch", move |_vm, args| {
-                    expect_arity("execute_batch", args, 1)?;
-                    let sql = expect_text("execute_batch", args, 0)?;
-                    let mut guard = batch_h.lock();
-                    guard
-                        .as_mut()
-                        .ok_or_else(|| RuntimeError::io_err("execute_batch: database is closed"))?
-                        .execute_batch(&sql)
-                        .map_err(|e| RuntimeError::io_err(format!("execute_batch: {e}")))?;
-                    Ok(Value::None)
-                }),
-            ),
-            (
-                "begin",
-                Value::builtin("begin", move |_vm, args| {
-                    expect_arity("begin", args, 0)?;
-                    sqlite_control(&begin_h, "BEGIN", "begin")
-                }),
-            ),
-            (
-                "commit",
-                Value::builtin("commit", move |_vm, args| {
-                    expect_arity("commit", args, 0)?;
-                    sqlite_control(&commit_h, "COMMIT", "commit")
-                }),
-            ),
-            (
-                "rollback",
-                Value::builtin("rollback", move |_vm, args| {
-                    expect_arity("rollback", args, 0)?;
-                    sqlite_control(&rollback_h, "ROLLBACK", "rollback")
-                }),
-            ),
-            (
-                "in_transaction",
-                Value::builtin("in_transaction", move |_vm, args| {
-                    expect_arity("in_transaction", args, 0)?;
-                    let guard = state_h.lock();
-                    let db = guard.as_ref().ok_or_else(|| {
-                        RuntimeError::io_err("in_transaction: database is closed")
-                    })?;
-                    Ok(Value::Bool(!db.is_autocommit()))
-                }),
-            ),
-            (
-                "close",
-                Value::builtin("close", move |_vm, _| {
-                    let _ = close_h.lock().take();
-                    Ok(Value::None)
-                }),
-            ),
-        ]),
-        children: HashMap::new(),
-        is_user: false,
-        live_globals: None,
-        ..Default::default()
-    }))
+enum DbResult {
+    Unit,
+    Count(usize),
+    State(bool),
+    Rows(Vec<String>, Vec<Vec<rusqlite::types::Value>>),
 }
 
-fn sqlite_control(
-    handle: &Arc<Mutex<Option<Connection>>>,
-    sql: &str,
-    operation: &str,
-) -> Result<Value> {
-    let mut guard = handle.lock();
-    guard
-        .as_mut()
-        .ok_or_else(|| RuntimeError::io_err(format!("{operation}: database is closed")))?
-        .execute_batch(sql)
-        .map_err(|e| RuntimeError::io_err(format!("{operation}: {e}")))?;
-    Ok(Value::None)
+fn wrap_db(conn: Connection) -> Value {
+    let inner = Arc::new(Mutex::new(Some(conn)));
+    let queue = Arc::new(crate::runtime::io_pool::SerialQueue::default());
+    let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut api = HashMap::new();
+    for name in [
+        "execute",
+        "query",
+        "execute_batch",
+        "begin",
+        "commit",
+        "rollback",
+        "in_transaction",
+        "close",
+    ] {
+        let handle = inner.clone();
+        let queue = queue.clone();
+        let closed = closed.clone();
+        api.insert(
+            name.to_string(),
+            Value::builtin(name, move |vm, args| {
+                let (sql, binds) = match name {
+                    "execute" | "query" => {
+                        if args.is_empty() || args.len() > 2 {
+                            return Err(RuntimeError::type_err(format!(
+                                "{name} requires (sql) or (sql, params)"
+                            )));
+                        }
+                        (
+                            expect_text(name, args, 0)?,
+                            if args.len() == 2 {
+                                sql_params(&args[1])?
+                            } else {
+                                Vec::new()
+                            },
+                        )
+                    }
+                    "execute_batch" => {
+                        expect_arity(name, args, 1)?;
+                        (expect_text(name, args, 0)?, Vec::new())
+                    }
+                    _ => {
+                        expect_arity(name, args, 0)?;
+                        (String::new(), Vec::new())
+                    }
+                };
+                if name == "close" && !vm.has_native_wait() && queue.is_closing() {
+                    loop {
+                        vm.finish_cooperative_poll();
+                        if closed.load(std::sync::atomic::Ordering::Acquire) {
+                            return Ok(Value::None);
+                        }
+                        vm.coop_sleep_ms(2)?;
+                        if vm.block_suspend {
+                            return Ok(Value::None);
+                        }
+                    }
+                }
+                let handle = handle.clone();
+                let closed = closed.clone();
+                let Some(result) = vm.run_serial_blocking(&queue, name == "close", move || {
+                    let mut guard = handle.lock();
+                    if name == "close" {
+                        guard.take();
+                        closed.store(true, std::sync::atomic::Ordering::Release);
+                        return Ok(DbResult::Unit);
+                    }
+                    let db = guard.as_mut().ok_or_else(|| {
+                        RuntimeError::io_err(format!("{name}: database is closed"))
+                    })?;
+                    let failure = |e| RuntimeError::io_err(format!("{name}: {e}"));
+                    match name {
+                        "execute" => db
+                            .execute(&sql, params_from_iter(binds.iter()))
+                            .map(DbResult::Count)
+                            .map_err(failure),
+                        "query" => {
+                            let mut stmt = db.prepare(&sql).map_err(failure)?;
+                            let names: Vec<String> = stmt
+                                .column_names()
+                                .into_iter()
+                                .map(str::to_string)
+                                .collect();
+                            let mut rows = stmt
+                                .query(params_from_iter(binds.iter()))
+                                .map_err(failure)?;
+                            let mut output = Vec::new();
+                            while let Some(row) = rows.next().map_err(failure)? {
+                                let mut values = Vec::with_capacity(names.len());
+                                for index in 0..names.len() {
+                                    values.push(
+                                        row.get::<_, rusqlite::types::Value>(index)
+                                            .map_err(failure)?,
+                                    );
+                                }
+                                output.push(values);
+                            }
+                            Ok(DbResult::Rows(names, output))
+                        }
+                        "in_transaction" => Ok(DbResult::State(!db.is_autocommit())),
+                        _ => {
+                            let statement = match name {
+                                "begin" => "BEGIN",
+                                "commit" => "COMMIT",
+                                "rollback" => "ROLLBACK",
+                                _ => &sql,
+                            };
+                            db.execute_batch(statement).map_err(failure)?;
+                            Ok(DbResult::Unit)
+                        }
+                    }
+                })?
+                else {
+                    return Ok(Value::None);
+                };
+                Ok(match result {
+                    DbResult::Unit => Value::None,
+                    DbResult::Count(n) => Value::Num(Num::Small(n as i64)),
+                    DbResult::State(state) => Value::Bool(state),
+                    DbResult::Rows(names, rows) => Value::List(Shared::new(
+                        rows.into_iter()
+                            .map(|row| {
+                                let mut dict = DictMap::new();
+                                for (name, value) in names.iter().zip(row) {
+                                    dict.insert(
+                                        ValueKey::Text(name.clone()),
+                                        sql_value((&value).into()),
+                                    );
+                                }
+                                Value::Dict(Shared::new(dict))
+                            })
+                            .collect(),
+                    )),
+                })
+            }),
+        );
+    }
+    Value::Module(Shared::new(ModuleObject {
+        name: "SqliteDb".into(),
+        exports: api,
+        ..Default::default()
+    }))
 }
 
 fn sql_params(v: &Value) -> Result<Vec<rusqlite::types::Value>> {

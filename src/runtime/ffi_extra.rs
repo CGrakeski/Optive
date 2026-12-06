@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[cfg(not(target_os = "android"))]
-use libffi::low::{self as ffi_low, CallbackMut};
+use libffi::low::{self as ffi_low, Callback};
 #[cfg(not(target_os = "android"))]
 use libffi::middle::{Cif, Closure, Type as FfiType};
 use parking_lot::Mutex;
@@ -27,6 +27,26 @@ use crate::Result;
 thread_local! {
     static LAST_ERRNO: Cell<i32> = const { Cell::new(0) };
     static FFI_ACTIVE_VM: Cell<*mut Vm> = const { Cell::new(std::ptr::null_mut()) };
+    static INLINE_CALLBACK_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn inline_callback_active() -> bool {
+    INLINE_CALLBACK_DEPTH.with(|depth| depth.get() > 0)
+}
+
+pub(crate) struct InlineCallbackGuard;
+impl InlineCallbackGuard {
+    pub fn enter() -> Self {
+        INLINE_CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        crate::gc::ffi_leave();
+        Self
+    }
+}
+impl Drop for InlineCallbackGuard {
+    fn drop(&mut self) {
+        crate::gc::ffi_enter();
+        INLINE_CALLBACK_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
 }
 
 pub fn sample_error_codes() {
@@ -62,7 +82,7 @@ pub fn with_active_vm<R>(vm: &mut Vm, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-fn active_vm<'a>() -> Result<&'a mut Vm> {
+pub(crate) fn active_vm<'a>() -> Result<&'a mut Vm> {
     let ptr = FFI_ACTIVE_VM.with(std::cell::Cell::get);
     if ptr.is_null() {
         return Err(RuntimeError::msg(
@@ -1261,6 +1281,7 @@ pub fn builtin_callback_free(_vm: &mut Vm, _args: &[Value]) -> Result<Value> {
 struct CallbackOwned {
     /// Closure must outlive the code pointer; 'static via leak of self-ref bundle.
     _keep: (*mut Closure<'static>, *mut CallbackData),
+    _service: Arc<crate::runtime::services::Service>,
 }
 
 // SAFETY: 仅通过 CALLBACKS 互斥访问；裸指针指向堆上唯一所有者。
@@ -1271,6 +1292,7 @@ unsafe impl Sync for CallbackOwned {}
 
 #[cfg(not(target_os = "android"))]
 struct CallbackData {
+    owner: usize,
     /// `callback_free` drops this payload while retaining only the tiny native
     /// trampoline tombstone.  The tombstone must remain because C may still
     /// hold the function pointer after the Optive handle is disabled.
@@ -1292,7 +1314,17 @@ static CALLBACKS: std::sync::LazyLock<Mutex<HashMap<usize, CallbackOwned>>> =
 static CALLBACK_IDS: AtomicUsize = AtomicUsize::new(1);
 
 #[cfg(not(target_os = "android"))]
-pub fn builtin_callback(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
+pub(crate) fn reserve_callback_id() -> Result<usize> {
+    CALLBACK_IDS
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| {
+            (id <= 4096).then_some(id + 1)
+        })
+        .map_err(|_| RuntimeError::io_err("callback registration limit (4096) reached"))
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn builtin_callback(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    vm.caps.check_ffi("callback")?;
     if args.len() != 3 {
         return Err(RuntimeError::type_err(format!(
             "{}(callable, arg_types, ret_type) requires 3 arguments",
@@ -1343,10 +1375,16 @@ pub fn builtin_callback(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         }
     }
 
+    let id = reserve_callback_id()?;
+    vm.services().roots.borrow_mut().insert(
+        crate::value::ValueKey::Text(format!("ffi-sync-callback-{id}")),
+        callable.clone(),
+    );
     let arg_ffi: Vec<FfiType> = arg_abis.iter().map(AbiType::ffi_type).collect();
     let cif = Cif::new(arg_ffi, ret_abi.ffi_type());
 
     let data = Box::new(CallbackData {
+        owner: Arc::as_ptr(vm.services()) as usize,
         payload: Mutex::new(Some(CallbackPayload {
             callable,
             arg_abis,
@@ -1359,16 +1397,19 @@ pub fn builtin_callback(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _cif: &ffi_low::ffi_cif,
         ret: &mut u64,
         args: *const *const c_void,
-        userdata: &mut CallbackData,
+        userdata: &CallbackData,
     ) {
-        let Some(payload) = userdata.payload.lock().clone() else {
-            eprintln!("optive FFI callback: invoked after callback_free; returning 0");
+        let Ok(vm) = active_vm() else {
+            eprintln!("optive FFI callback: no active VM; returning 0");
             *ret = 0;
             return;
         };
-        let Ok(vm) = active_vm() else {
-            // 无活动 VM：无法安全回调；返回零并尽量不静默到不可观测。
-            eprintln!("optive FFI callback: no active VM; returning 0");
+        if userdata.owner != Arc::as_ptr(vm.services()) as usize {
+            *ret = 0;
+            return;
+        }
+        let Some(payload) = userdata.payload.lock().clone() else {
+            eprintln!("optive FFI callback: invoked after callback_free; returning 0");
             *ret = 0;
             return;
         };
@@ -1377,7 +1418,7 @@ pub fn builtin_callback(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
             let p = unsafe { *args.add(i) };
             call_args.push(unsafe { decode_cb_arg(p.cast_mut(), abi.clone()) });
         }
-        let result = vm.call_value(payload.callable, call_args);
+        let result = vm.call_foreign_inline(payload.callable, call_args);
         let val = result.unwrap_or_else(|e| {
             eprintln!("optive FFI callback error: {}", e.message());
             Value::None
@@ -1385,9 +1426,9 @@ pub fn builtin_callback(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         *ret = encode_cb_ret_u64(&val, payload.ret_abi);
     }
 
-    let callback: CallbackMut<CallbackData, u64> = trampoline;
-    let data_ref: &'static mut CallbackData = unsafe { &mut *data_ptr };
-    let closure = Closure::new_mut(cif, callback, data_ref);
+    let callback: Callback<CallbackData, u64> = trampoline;
+    let data_ref: &'static CallbackData = unsafe { &*data_ptr };
+    let closure = Closure::new(cif, callback, data_ref);
     let code = {
         let f: &unsafe extern "C" fn() = closure.code_ptr();
         (*f) as *mut c_void as usize
@@ -1399,11 +1440,29 @@ pub fn builtin_callback(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     // SAFETY: Closure<'a> with 'a tied to leaked CallbackData — both leaked until free.
     let static_closure: *mut Closure<'static> = closure_ptr;
 
-    let id = CALLBACK_IDS.fetch_add(1, Ordering::Relaxed);
+    let address = data_ptr as usize;
+    let roots = vm.services().roots.downgrade();
+    let service = crate::runtime::services::Service::new(move || {
+        unsafe {
+            (*(address as *const CallbackData)).payload.lock().take();
+        }
+        if let Some(roots) = roots.upgrade() {
+            let removed = {
+                roots
+                    .borrow_mut()
+                    .remove(&crate::value::ValueKey::Text(format!(
+                        "ffi-sync-callback-{id}"
+                    )))
+            };
+            drop(removed);
+        }
+    });
+    vm.services().register(&service);
     CALLBACKS.lock().insert(
         id,
         CallbackOwned {
             _keep: (static_closure, data_ptr),
+            _service: service,
         },
     );
 
@@ -1423,11 +1482,18 @@ pub fn builtin_callback_free(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         )));
     }
     let id = expect_usize("callback_free", &args[0])?;
+    crate::runtime::ffi_bridge::free(_vm, id);
     if let Some(owned) = CALLBACKS.lock().get(&id) {
         // 释放捕获的 Optive 对象图；只保留防止悬空函数指针的最小 trampoline。
         unsafe {
             (*owned._keep.1).payload.lock().take();
         }
+        _vm.services()
+            .roots
+            .borrow_mut()
+            .remove(&crate::value::ValueKey::Text(format!(
+                "ffi-sync-callback-{id}"
+            )));
     }
     Ok(Value::None)
 }
@@ -1468,8 +1534,10 @@ unsafe fn decode_cb_arg(p: *mut c_void, abi: AbiType) -> Value {
 fn encode_cb_ret_u64(v: &Value, abi: AbiType) -> u64 {
     match abi {
         AbiType::Void => 0,
-        AbiType::Bool | AbiType::I8 | AbiType::U8 => u64::from(v.is_truthy()),
-        AbiType::I16
+        AbiType::Bool => u64::from(v.is_truthy()),
+        AbiType::I8
+        | AbiType::U8
+        | AbiType::I16
         | AbiType::U16
         | AbiType::I32
         | AbiType::U32
@@ -1582,6 +1650,7 @@ mod callback_tests {
     fn disabling_callback_drops_captured_optive_graph() {
         let captured = Shared::new(vec![Value::Num(Num::from_i64(1))]);
         let data = CallbackData {
+            owner: 0,
             payload: Mutex::new(Some(CallbackPayload {
                 callable: Value::List(captured.clone()),
                 arg_abis: Vec::new(),

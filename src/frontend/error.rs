@@ -6,6 +6,8 @@ pub enum ExceptionKind {
     BaseException,
     Exception,
     StopIteration,
+    #[cfg(feature = "python")]
+    PythonError,
     ArithmeticError,
     LookupError,
     Runtime,
@@ -34,6 +36,8 @@ impl ExceptionKind {
         Self::BaseException,
         Self::Exception,
         Self::StopIteration,
+        #[cfg(feature = "python")]
+        Self::PythonError,
         Self::ArithmeticError,
         Self::LookupError,
         Self::Runtime,
@@ -59,6 +63,8 @@ impl ExceptionKind {
             Self::BaseException => "BaseException",
             Self::Exception => "Exception",
             Self::StopIteration => "StopIteration",
+            #[cfg(feature = "python")]
+            Self::PythonError => "PythonError",
             Self::ArithmeticError => "ArithmeticError",
             Self::LookupError => "LookupError",
             Self::Runtime => "RuntimeError",
@@ -84,6 +90,8 @@ impl ExceptionKind {
         match self {
             Self::BaseException => None,
             Self::Exception => Some(Self::BaseException),
+            #[cfg(feature = "python")]
+            Self::PythonError => Some(Self::Exception),
             Self::StopIteration
             | Self::ArithmeticError
             | Self::LookupError
@@ -130,8 +138,25 @@ pub enum ParseError {
     },
 }
 
+#[cfg(feature = "python")]
+#[derive(Debug)]
+pub struct ForeignFailure {
+    pub kind: ExceptionKind,
+    pub message: String,
+    pub value: crate::value::Value,
+}
+#[cfg(feature = "python")]
+impl std::fmt::Display for ForeignFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 #[derive(Debug, Error, Clone)]
 pub enum RuntimeError {
+    #[cfg(feature = "python")]
+    #[error("{0}")]
+    Foreign(std::sync::Arc<ForeignFailure>),
     #[error("{message}")]
     Host {
         kind: ExceptionKind,
@@ -233,17 +258,49 @@ impl RuntimeError {
     }
 
     #[must_use]
-    pub const fn kind(&self) -> ExceptionKind {
+    pub fn kind(&self) -> ExceptionKind {
         match self {
             Self::Host { kind, .. } | Self::AtLine { kind, .. } => *kind,
+            #[cfg(feature = "python")]
+            Self::Foreign(error) => error.kind,
         }
     }
 
     #[must_use]
-    pub const fn message(&self) -> &str {
+    pub fn message(&self) -> &str {
         match self {
             Self::Host { message, .. } | Self::AtLine { message, .. } => message.as_str(),
+            #[cfg(feature = "python")]
+            Self::Foreign(error) => &error.message,
         }
+    }
+
+    #[cfg(feature = "python")]
+    pub fn foreign(
+        kind: ExceptionKind,
+        message: impl Into<String>,
+        value: crate::value::Value,
+    ) -> Self {
+        Self::Foreign(std::sync::Arc::new(ForeignFailure {
+            kind,
+            message: message.into(),
+            value,
+        }))
+    }
+    #[cfg(feature = "python")]
+    pub fn foreign_value(&self) -> Option<&crate::value::Value> {
+        if let Self::Foreign(error) = self {
+            Some(&error.value)
+        } else {
+            None
+        }
+    }
+    pub fn with_message(&self, message: String) -> Self {
+        #[cfg(feature = "python")]
+        if let Self::Foreign(error) = self {
+            return Self::foreign(error.kind, message, error.value.clone());
+        }
+        Self::typed(self.kind(), message)
     }
 
     /// 未捕获时的人读末行：`TypeName: 正文`。`message` 本身不含类型名。
@@ -254,6 +311,10 @@ impl RuntimeError {
 
     #[must_use]
     pub fn with_line(self, line: usize) -> Self {
+        #[cfg(feature = "python")]
+        if matches!(&self, Self::Foreign(_)) {
+            return self;
+        }
         Self::AtLine {
             kind: self.kind(),
             message: self.message().to_string(),

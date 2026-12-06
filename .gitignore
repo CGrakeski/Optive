@@ -1,2 +1,11 @@
 target/
 
+# Local build/scratch artifacts
+/target-fix/
+/.workbuddy/
+
+__pycache__/
+*.py[cod]
+# Generated fuzz corpora and native compiler products.
+/tools/fuzz/corpus/
+/tools/fuzz/target/

@@ -17,6 +17,90 @@ fn list_comp_simple() {
 }
 
 #[test]
+fn top_level_while_body_const_rebinds_each_iteration() {
+    // 顶层循环体没有独立词法帧，第二次迭代不能把 `let` 的初始化
+    // 误判成「给 const 赋值」。
+    assert_num(
+        r"
+var i = 0
+var sum = 0
+while (i < 2) {
+let v = i
+sum = sum + v
+i = i + 1
+}
+sum
+",
+        "1",
+    );
+}
+
+#[test]
+fn top_level_loop_body_const_rebinds_each_iteration() {
+    assert_num(
+        r"
+var sum = 0
+loop (2) {
+let v = 3
+sum = sum + v
+}
+sum
+",
+        "6",
+    );
+}
+
+#[test]
+fn collections_sorted_min_max_accept_key_callback() {
+    // 默认仍是按显示串排序；传入 key 后数字按数值比较。
+    assert_list(
+        r"
+use std.collections.{ sorted }
+func ident(n) { return n }
+sorted([10, 9, 2, 100, 33], ident)
+",
+        "[2, 9, 10, 33, 100]",
+    );
+    assert_list(
+        r#"
+use std.collections.{ sorted }
+sorted([10, 9, 2, 100, 33])
+"#,
+        "[10, 100, 2, 33, 9]",
+    );
+    assert_num(
+        r"
+use std.collections.{ min, max }
+func ident(n) { return n }
+min([10, 9, 2, 100, 33], ident)
+",
+        "2",
+    );
+    assert_num(
+        r"
+use std.collections.{ max }
+func ident(n) { return n }
+max([10, 9, 2, 100, 33], ident)
+",
+        "100",
+    );
+}
+
+#[test]
+fn num_literal_errors_share_one_shape() {
+    // 含 `e` / `.` 的字符串曾走另一条解析分支，报成 TypeError: invalid num literal。
+    for literal in ["x", "nope", "12x", "a.b"] {
+        let source = format!("num.(\"{literal}\")");
+        let err = optive::run_source(&source).expect_err("invalid literal must error");
+        let msg = err.message().to_string();
+        assert!(
+            msg.contains(&format!("invalid number literal: {literal}")),
+            "unexpected message for {literal}: {msg}"
+        );
+    }
+}
+
+#[test]
 fn list_comp_with_guard() {
     assert_list("[x * x for (x in [1, 2, 3]) if (x > 1)]", "[4, 9]");
 }
@@ -156,7 +240,7 @@ fn ctor_and_convert_errors_are_distinct() {
         ("iterator.(1)", "cannot convert num to iterator"),
         ("iterator.()", "cannot convert nonetype to iterator"),
         (r#"num("a")"#, "cannot construct num from text"),
-        (r#"num.("a")"#, "invalid num literal"),
+        (r#"num.("a")"#, "invalid number literal: a"),
         ("text(42)", "cannot construct text from num"),
         ("bool(1)", "cannot construct bool from num"),
         ("bytes([65, 66])", "cannot construct bytes from list"),

@@ -45,6 +45,7 @@ pub fn install_globals(vm: &mut Vm) {
         ("__ensure_dispatch__", builtin_ensure_dispatch),
         ("convert", builtin_convert),
         ("__make_closure__", builtin_make_closure),
+        ("__format_spec__", crate::runtime::format_spec::builtin_format_spec),
         ("__cancel_flag__", builtin_cancel_flag),
         ("__with_exit__", builtin_with_exit),
         ("is_a", builtin_is_a),
@@ -158,7 +159,7 @@ fn builtin_print_keywords(vm: &mut Vm, args: &[Value], kwargs: &DictMap) -> Resu
 }
 
 fn print_with_end(vm: &mut Vm, args: &[Value], end: &str) -> Result<Value> {
-    let out = crate::value::args_join_space(args);
+    let out = crate::value::args_join_space_in_vm(vm, args)?;
     vm.write_output(crate::vm::OutputStream::Stdout, &format!("{out}{end}"));
     Ok(Value::None)
 }
@@ -635,17 +636,19 @@ fn builtin_int(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 return Ok(Value::Num(Num::Int(n.clone())));
             }
             if let Num::Rat(r) = n {
-                if r.denom() == &num_traits::One::one() {
-                    return Ok(Value::Num(Num::from_bigint(r.numer().clone())));
-                }
+                // 向零截断（Python int() 语义）：BigInt 除法本身向零取整，
+                // 分母恒为正，numer/denom 即截断结果。
+                return Ok(Value::Num(Num::from_bigint(r.numer() / r.denom())));
             }
-            Err(crate::error::RuntimeError::msg("int: non-integer num"))
+            unreachable!("Num is exhausted above")
         }
         Value::Text(s) => {
-            let n: num_bigint::BigInt = s
-                .trim()
-                .parse()
-                .map_err(|_| crate::error::RuntimeError::value_err("int: invalid text"))?;
+            let n: num_bigint::BigInt = s.trim().parse().map_err(|_| {
+                crate::error::RuntimeError::value_err(format!(
+                    "int: invalid number text: {}",
+                    s.trim()
+                ))
+            })?;
             Ok(Value::Num(Num::from_bigint(n)))
         }
         Value::Bool(b) => Ok(Value::Num(Num::Small(i64::from(*b)))),

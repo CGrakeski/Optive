@@ -10,6 +10,7 @@ use crate::shared::{Shared, SyncCell};
 pub(crate) use crate::value::value_key_to_value;
 
 mod archive;
+mod bin;
 mod collections;
 mod dict;
 mod encoding;
@@ -221,6 +222,7 @@ pub fn build_std_module() -> Shared<ModuleObject> {
         collections::build_collections_module(),
     );
     std_children.insert("archive".into(), archive::build_archive_module());
+    std_children.insert("bin".into(), bin::build_bin_module());
     std_children.insert("time".into(), build_time_module());
     std_children.insert("sync".into(), build_sync_module());
     std_children.insert("async".into(), build_async_module());

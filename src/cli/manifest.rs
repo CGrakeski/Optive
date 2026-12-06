@@ -34,11 +34,21 @@ impl RevSpec {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<PythonConfig>,
     pub package: Package,
     #[serde(default)]
     pub track_latest: bool,
     #[serde(default)]
     pub dependencies: BTreeMap<String, Dependency>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PythonConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -10,6 +10,7 @@ pub const TRACEBACK_TYPE: &str = "Traceback";
 
 fn frame_def() -> Arc<StructDef> {
     Arc::new(StructDef {
+        display_name: FRAME_TYPE.into(),
         name: FRAME_TYPE.into(),
         base: None,
         fields: vec!["file".into(), "line".into(), "func".into(), "module".into()],
@@ -31,6 +32,7 @@ fn frame_def() -> Arc<StructDef> {
 
 fn traceback_def() -> Arc<StructDef> {
     Arc::new(StructDef {
+        display_name: TRACEBACK_TYPE.into(),
         name: TRACEBACK_TYPE.into(),
         base: None,
         fields: vec!["frames".into()],

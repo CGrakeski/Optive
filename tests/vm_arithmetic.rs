@@ -8,7 +8,7 @@
 )]
 mod common;
 
-use common::assert_num;
+use common::{assert_bool, assert_num, assert_text};
 
 #[test]
 fn add_two_ints() {
@@ -96,6 +96,25 @@ fn mixed_rational_and_int() {
 }
 
 #[test]
+fn rational_modulo_uses_floor_division() {
+    // 有理数不再被「bitwise/modulo require integers」拒绝；余数符号跟随除数。
+    assert_num("(1/3) % 1", "1/3");
+    assert_num("(-1/3) % 1", "2/3");
+    assert_num("(7/2) % 2", "3/2");
+    assert_num("7 % 3", "1");
+}
+
+#[test]
+fn rational_dict_keys_are_normalized() {
+    // 1/3 与 2/6、1 与 1/1 必须映射到同一 key。
+    assert_text(r#"({1 / 3: "x"})[2 / 6]"#, "x");
+    assert_text(r#"({2 / 6: "y"})[1 / 3]"#, "y");
+    // 整数与分母为 1 的有理数必须覆盖同一个键。
+    assert_text(r#"({1: "a", 1 / 1: "b"})[1]"#, "b");
+    assert_bool(r#"len({1: "a", 1 / 1: "b"}) == 1"#, true);
+}
+
+#[test]
 fn zero_add() {
     assert_num("0 + 0", "0");
 }
@@ -113,4 +132,21 @@ fn negative_times_negative() {
 #[test]
 fn subtract_negative() {
     assert_num("5 - -3", "8");
+}
+
+#[test]
+fn int_truncates_rationals_toward_zero() {
+    // / 永远产生有理数后，int() 必须能一步截断，否则每个采样数都要 int(floor(x))。
+    assert_num("int(7 / 2)", "3");
+    assert_num("int(-7 / 2)", "-3");
+    assert_num("int(1 / 3)", "0");
+    assert_num("int(-1 / 3)", "0");
+    assert_num("int(9 / 3)", "3");
+}
+
+#[test]
+fn int_still_accepts_plain_integers_and_text() {
+    assert_num("int(42)", "42");
+    assert_num("int(-42)", "-42");
+    assert_num("int(\"123\")", "123");
 }

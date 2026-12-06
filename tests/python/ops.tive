@@ -1,0 +1,11 @@
+export func transform(values, callback) {
+    [callback(x) for (x in values)]
+}
+export func add(a, b = 1) { a + b }
+export func capture(value) { do() { value } }
+export struct Counter {
+    var value
+    func __init__(self, value = 0) { self.value = value }
+    func increment(self, amount = 1) { self.value = self.value + amount
+self.value }
+}

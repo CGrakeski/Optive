@@ -756,8 +756,10 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
         }
         ExprKind::FString(parts) => {
             for p in parts {
-                if let crate::ast::FStringPart::Expr(e) = p {
-                    walk_expr(e, cx);
+                match p {
+                    crate::ast::FStringPart::Expr(e)
+                    | crate::ast::FStringPart::Formatted { expr: e, .. } => walk_expr(e, cx),
+                    crate::ast::FStringPart::Text(_) => {}
                 }
             }
         }
@@ -841,9 +843,20 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
             cx.pop();
         }
         ExprKind::NamedAssign { value, .. } => walk_expr(value, cx),
-        ExprKind::Pipeline { left, right, .. } => {
+        ExprKind::Pipeline {
+            left,
+            right,
+            pipe_name,
+        } => {
+            // 编译器把管道左值存进 `pipe_name` 这个临时绑定
+            // （`codegen::emit_store_temp`），右侧的 `_` 会展开成对它的引用。
+            // 语义分析必须同步声明该名字，否则 `check` 会对每个管道误报
+            // `undefined name __pipe_N`，而 `run` 却正常。
             walk_expr(left, cx);
+            cx.push();
+            cx.define(pipe_name.clone());
             walk_expr(right, cx);
+            cx.pop();
         }
         ExprKind::Match {
             subject,

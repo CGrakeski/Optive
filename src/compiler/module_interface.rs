@@ -13,7 +13,27 @@ use crate::compiler::const_eval::ConstContext;
 use crate::fmt;
 use crate::value::{value_key_to_value, FrozenValue, Num, Value, ValueKey};
 
-pub const INTERFACE_FORMAT: u32 = 3;
+pub const INTERFACE_FORMAT: u32 = crate::versions::INTERFACE_FORMAT_VERSION;
+
+/// The same bounded decoder is used by incremental builds and fuzz targets.
+pub fn decode_interface(bytes: &[u8]) -> Result<ModuleInterface, String> {
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("module interface exceeds maximum size".into());
+    }
+    let interface: ModuleInterface = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if interface.format != INTERFACE_FORMAT {
+        return Err("invalid module interface format".into());
+    }
+    if interface.exports.len() > 100_000 || interface.imports.len() > 100_000 {
+        return Err("module interface item limit exceeded".into());
+    }
+    let digest = interface_digest_of(&interface.package_id, &interface.module, &interface.exports);
+    if interface.interface_digest != digest {
+        return Err("module interface digest mismatch".into());
+    }
+    compile_time_values(&interface.exports)?;
+    Ok(interface)
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ModuleInterface {
@@ -446,18 +466,30 @@ pub fn const_value_from_json(value: &serde_json::Value) -> Result<Value, String>
                 .and_then(serde_json::Value::as_bool)
                 .ok_or("bad bool const")?,
         ),
-        "int" => Value::Num(
-            Num::from_literal(&payload.ok_or("bad int const")?.to_string())
-                .map_err(|error| error.to_string())?,
-        ),
-        "num" => Value::Num(
-            Num::from_literal(
-                payload
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or("bad num const")?,
+        "int" => Value::Num(Num::Small(
+            payload
+                .and_then(serde_json::Value::as_i64)
+                .ok_or("bad int const")?,
+        )),
+        "num" => Value::Num(decode_number(
+            payload
+                .and_then(serde_json::Value::as_str)
+                .ok_or("bad num const")?,
+        )?),
+        "sized" => {
+            let tag = value
+                .get("tag")
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| u8::try_from(n).ok())
+                .ok_or("bad sized number tag")?;
+            let bits = value
+                .get("bits")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or("bad sized number bits")?;
+            Value::Sized(
+                crate::sized::SizedNum::from_storage_bits(tag, bits).map_err(|e| e.to_string())?,
             )
-            .map_err(|error| error.to_string())?,
-        ),
+        }
         "text" => Value::Text(
             payload
                 .and_then(serde_json::Value::as_str)
@@ -507,6 +539,33 @@ pub fn const_value_from_json(value: &serde_json::Value) -> Result<Value, String>
     })
 }
 
+/// Encoders emit decimal integers or exact fractions, never exponent notation.
+/// Enforce that representation before parsing: a tiny forged `1e2147483647`
+/// otherwise expands into an enormous BigInt during artifact loading.
+pub(crate) fn decode_number(text: &str) -> Result<Num, String> {
+    check_serialized_number(text)?;
+    Num::from_literal(text).map_err(|error| error.to_string())
+}
+
+pub(crate) fn check_serialized_number(text: &str) -> Result<(), String> {
+    if text.len() > 65_536 {
+        return Err("serialized number exceeds digit limit".into());
+    }
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let mut parts = unsigned.split('/');
+    let numerator = parts.next().unwrap_or("");
+    let denominator = parts.next();
+    if numerator.is_empty()
+        || !numerator.bytes().all(|c| c.is_ascii_digit())
+        || denominator
+            .is_some_and(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()))
+        || parts.next().is_some()
+    {
+        return Err("invalid serialized number representation".into());
+    }
+    Ok(())
+}
+
 fn decode_value_array(value: Option<&serde_json::Value>) -> Result<Vec<Value>, String> {
     value
         .and_then(serde_json::Value::as_array)
@@ -521,7 +580,15 @@ pub fn const_value_json(value: &Value) -> Result<serde_json::Value, String> {
         Value::None => serde_json::json!({ "kind": "none" }),
         Value::Bool(value) => serde_json::json!({ "kind": "bool", "value": value }),
         Value::Num(Num::Small(value)) => serde_json::json!({ "kind": "int", "value": value }),
-        Value::Num(value) => serde_json::json!({ "kind": "num", "value": value.to_string() }),
+        Value::Num(value) => {
+            let text = value.to_string();
+            check_serialized_number(&text)?;
+            serde_json::json!({ "kind": "num", "value": text })
+        }
+        Value::Sized(value) => {
+            let (tag, bits) = value.storage_bits();
+            serde_json::json!({"kind":"sized", "tag":tag, "bits":bits})
+        }
         Value::Text(value) => serde_json::json!({ "kind": "text", "value": value }),
         Value::Bytes(value) => {
             serde_json::json!({ "kind": "bytes", "value": hex::encode(value.as_slice()) })
@@ -584,6 +651,7 @@ fn canonical_key(key: &ValueKey) -> (u8, String) {
         ValueKey::Bool(false) => (0, "false".into()),
         ValueKey::Bool(true) => (0, "true".into()),
         ValueKey::NumInt(value) => (1, value.to_string()),
+        ValueKey::NumRat(n, d) => (1, format!("{n}/{d}")),
         ValueKey::Text(value) => (2, value.clone()),
     }
 }

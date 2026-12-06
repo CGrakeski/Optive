@@ -1,0 +1,17 @@
+use std.language.{ Python }
+
+let reduce = Python.from("functools", "reduce")
+
+// All money is stored as integer cents.
+export func subtotal(order) {
+    order["quantity"] * order["unit_price_cents"]
+}
+
+func add(a, b) { a + b }
+
+// Python owns the input list; Optive calls the supplied Python policy.
+// functools.reduce then calls the Optive add function for each line.
+export func checkout(orders, policy) {
+    let amounts = [policy(order, subtotal(order)) for (order in orders)]
+    reduce(add, amounts, 0)
+}

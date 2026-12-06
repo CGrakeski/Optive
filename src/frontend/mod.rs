@@ -9,3 +9,4 @@ pub mod lexer;
 pub mod parser;
 pub(crate) mod string_literals;
 pub mod token;
+pub mod visit;

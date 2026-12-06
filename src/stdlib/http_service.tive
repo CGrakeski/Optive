@@ -1,0 +1,28 @@
+// Factory receives every operation explicitly, so this helper has no ambient
+// module globals and handlers always execute in the caller's VM context.
+func bind_service(start, accept, closed, stop, remember, drained, report) {
+    return do(handler) {
+        start(handler)
+        defer { stop() }
+        while (not closed()) {
+            let conn = accept()
+            if (conn is none) { continue }
+            let task = go do {
+                defer { conn.finish() }
+                try {
+                    let request = conn.read()
+                    if (request is none) { return none }
+                    var response = none
+                    try { response = handler(request) } catch (e) {
+                        report(e)
+                        response = { "status": 500, "body": "Internal Server Error" }
+                    }
+                    conn.write(response)
+                } catch (e) { report(e) }
+            }
+            remember(task)
+        }
+        while (not drained()) { suspend }
+    }
+}
+bind_service

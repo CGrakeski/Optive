@@ -255,6 +255,168 @@ add(10, 20)
 }
 
 #[test]
+fn extern_abi_annotations_use_normal_evaluation_once() {
+    let path = dll_path_literal();
+    let source = format!(
+        r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+var evaluations = 0
+func abi_type() {{
+    evaluations = evaluations + 1
+    return C.types.int32_t
+}}
+extern(h, "add") func wrapped(
+    implicit a: abi_type(), implicit b: abi_type()
+) -> abi_type() : num.(_) ...
+let first = wrapped(1, 2)
+let second = wrapped(3, 4)
+first + second + evaluations * 100
+"#
+    );
+    assert_num(&source, "310");
+}
+
+#[test]
+fn extern_return_wrapper_uses_normal_constructor_diagnostics() {
+    let path = dll_path_literal();
+    for ty in ["num", "text", "bool"] {
+        let source = format!(
+            r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : {ty}(_) ...
+wrapped(10, 20)
+"#
+        );
+        let wrapped_error = run_source(&source).unwrap_err().to_string();
+        let ordinary_error = run_source(&format!("{ty}(30i32)")).unwrap_err().to_string();
+        let diagnostic =
+            format!("cannot construct {ty} from i32; use {ty}.(value) for type conversion");
+        assert!(wrapped_error.contains(&diagnostic), "{wrapped_error}");
+        assert!(ordinary_error.contains(&diagnostic), "{ordinary_error}");
+        assert!(!wrapped_error.contains("Var("), "{wrapped_error}");
+        assert!(
+            !wrapped_error.contains("unsupported extern"),
+            "{wrapped_error}"
+        );
+    }
+}
+
+#[test]
+fn extern_return_wrapper_supports_full_expressions_and_calls() {
+    let path = dll_path_literal();
+    let source = format!(
+        r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+func finish(value, extra) {{ value + extra }}
+let converters = [do (x) {{ num.(x) }}]
+extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : (finish(*[converters[0](_)], **{{"extra": num.(a) + num.(b)}}) * 2) ...
+wrapped(10, 20)
+"#
+    );
+    assert_num(&source, "120");
+}
+
+#[test]
+fn extern_return_wrapper_retains_lexical_captures() {
+    let path = dll_path_literal();
+    let source = format!(
+        r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+func build_wrapper() {{
+    let factor = 3
+    let adapt_value = do (x) {{ num.(x) * factor }}
+    extern(h, "add") func inner_native(implicit a: i32, implicit b: i32) -> i32 : adapt_value(_) ...
+    return inner_native
+}}
+let wrapped = build_wrapper()
+func caller() {{
+    let factor = 100
+    let adapt_value = do (x) {{ 0 }}
+    return wrapped(10, 20)
+}}
+caller()
+"#
+    );
+    assert_num(&source, "90");
+}
+
+#[test]
+fn extern_return_wrapper_runs_after_offloaded_call() {
+    let path = dll_path_literal();
+    let source = format!(
+        r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+var completed = 0
+func finish(x) {{
+    completed = completed + 1
+    num.(x) + 1
+}}
+extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : finish(_) ...
+let job = go wrapped(10, 20)
+let result = await job
+result * 10 + completed
+"#
+    );
+    let mut vm = optive::vm::Vm::with_workers(2).with_ffi_threads(2);
+    let result = optive::run_source_in_vm(&mut vm, &source, "<ffi-return-wrapper>").expect("run");
+    assert_eq!(result.display_string(), "311");
+}
+
+#[test]
+fn extern_return_wrapper_uses_defining_module_globals() {
+    let path = dll_path_literal();
+    let module = build_adding_dll()
+        .parent()
+        .unwrap()
+        .join("return_wrapper.tive");
+    fs::write(
+        &module,
+        format!(
+            r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+var factor = 3
+func finish(x) {{ num.(x) * factor }}
+export extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : finish(_) ...
+export func change() {{ factor = 4 }}
+"#
+        ),
+    )
+    .expect("write module");
+    let module = module.to_string_lossy().replace('\\', "/");
+    let source = format!(
+        r#"
+import "{module}" as native
+let before = native.wrapped(10, 20)
+native.change()
+before + native.wrapped(10, 20)
+"#
+    );
+    assert_num(&source, "210");
+}
+
+#[test]
+fn extern_return_wrapper_errors_are_catchable() {
+    let path = dll_path_literal();
+    let source = format!(
+        r#"
+use std.language.{{ C }}
+let h = C.frompath({path})
+extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : num(_) ...
+var caught = false
+try {{ wrapped(10, 20) }} catch (e: TypeError) {{ caught = true }}
+caught
+"#
+    );
+    assert_bool(&source, true);
+}
+
+#[test]
 fn extern_without_implicit_rejects_num() {
     let path = dll_path_literal();
     let src = format!(

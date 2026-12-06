@@ -1027,6 +1027,26 @@ impl Formatter {
         self.emit_expr_replacing(expr, depth, "", "");
     }
 
+    /// Preserve grouping from the AST, including associativity. Source
+    /// parentheses are not AST nodes, so recursive printing alone loses them.
+    fn emit_expr_at(
+        &mut self,
+        expr: &Expr,
+        depth: usize,
+        replace_var: &str,
+        with: &str,
+        min_precedence: u8,
+    ) {
+        let grouped = expr_precedence(expr) < min_precedence;
+        if grouped {
+            self.buf.push('(');
+        }
+        self.emit_expr_replacing(expr, depth, replace_var, with);
+        if grouped {
+            self.buf.push(')');
+        }
+    }
+
     fn emit_expr_replacing(&mut self, expr: &Expr, depth: usize, replace_var: &str, with: &str) {
         match &expr.kind {
             ExprKind::Number(n) => self.buf.push_str(n),
@@ -1039,6 +1059,13 @@ impl Formatter {
                         FStringPart::Expr(e) => {
                             self.buf.push('{');
                             self.emit_expr_replacing(e, depth, replace_var, with);
+                            self.buf.push('}');
+                        }
+                        FStringPart::Formatted { expr, spec } => {
+                            self.buf.push('{');
+                            self.emit_expr_replacing(expr, depth, replace_var, with);
+                            self.buf.push(':');
+                            self.buf.push_str(spec);
                             self.buf.push('}');
                         }
                     }
@@ -1057,30 +1084,41 @@ impl Formatter {
             ExprKind::Placeholder => self.buf.push('_'),
             ExprKind::Unary { op, operand } => {
                 self.buf.push_str(unary_op_str(*op));
-                let need_paren = matches!(operand.kind, ExprKind::Binary { .. });
-                if need_paren {
-                    self.buf.push('(');
-                }
-                self.emit_expr_replacing(operand, depth, replace_var, with);
-                if need_paren {
-                    self.buf.push(')');
-                }
+                // The lexer can fold a sign into a numeric token. Preserve
+                // explicit unary/power grouping even when precedence alone
+                // would allow dropping parentheses: -(2 ** 2) != (-2) ** 2.
+                let minimum = if *op == UnaryOp::TruthyNot { 4 } else { 16 };
+                self.emit_expr_at(operand, depth, replace_var, with, minimum);
             }
             ExprKind::Binary { op, left, right } => {
-                self.emit_expr_replacing(left, depth, replace_var, with);
+                let precedence = expr_precedence(expr);
+                let right_associative = *op == BinaryOp::Pow;
+                self.emit_expr_at(
+                    left,
+                    depth,
+                    replace_var,
+                    with,
+                    precedence + u8::from(right_associative),
+                );
                 self.buf.push(' ');
                 self.buf.push_str(binary_op_str(*op));
                 self.buf.push(' ');
-                self.emit_expr_replacing(right, depth, replace_var, with);
+                self.emit_expr_at(
+                    right,
+                    depth,
+                    replace_var,
+                    with,
+                    precedence + u8::from(!right_associative),
+                );
             }
             ExprKind::Call { callee, args } => {
-                self.emit_expr_replacing(callee, depth, replace_var, with);
+                self.emit_expr_at(callee, depth, replace_var, with, 16);
                 self.emit_call_args(args, depth, |this, a, d| {
                     this.emit_call_arg(a, d, replace_var, with);
                 });
             }
             ExprKind::MacroCall { callee, args } => {
-                self.emit_expr_replacing(callee, depth, replace_var, with);
+                self.emit_expr_at(callee, depth, replace_var, with, 16);
                 self.buf.push('{');
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
@@ -1094,12 +1132,12 @@ impl Formatter {
                 self.buf.push('}');
             }
             ExprKind::Member { object, field } => {
-                self.emit_expr_replacing(object, depth, replace_var, with);
+                self.emit_expr_at(object, depth, replace_var, with, 16);
                 self.buf.push('.');
                 self.buf.push_str(field);
             }
             ExprKind::Index { object, index } => {
-                self.emit_expr_replacing(object, depth, replace_var, with);
+                self.emit_expr_at(object, depth, replace_var, with, 16);
                 self.buf.push('[');
                 self.emit_expr_replacing(index, depth, replace_var, with);
                 self.buf.push(']');
@@ -1110,7 +1148,7 @@ impl Formatter {
                 end,
                 step,
             } => {
-                self.emit_expr_replacing(object, depth, replace_var, with);
+                self.emit_expr_at(object, depth, replace_var, with, 16);
                 self.buf.push('[');
                 if let Some(s) = start {
                     self.emit_expr_replacing(s, depth, replace_var, with);
@@ -1126,7 +1164,7 @@ impl Formatter {
                 self.buf.push(']');
             }
             ExprKind::TypeConvert { type_expr, value } => {
-                self.emit_expr_replacing(type_expr, depth, replace_var, with);
+                self.emit_expr_at(type_expr, depth, replace_var, with, 16);
                 self.buf.push_str(".(");
                 self.emit_expr_replacing(value, depth, replace_var, with);
                 self.buf.push(')');
@@ -1329,7 +1367,7 @@ impl Formatter {
                 self.emit_expr_replacing(value, depth, replace_var, with);
             }
             ExprKind::TryPropagate { operand } => {
-                self.emit_expr_replacing(operand, depth, replace_var, with);
+                self.emit_expr_at(operand, depth, replace_var, with, 16);
                 self.buf.push('?');
             }
             ExprKind::DoFunc {
@@ -1355,9 +1393,9 @@ impl Formatter {
                 right,
                 pipe_name,
             } => {
-                self.emit_expr_replacing(left, depth, replace_var, with);
+                self.emit_expr_at(left, depth, replace_var, with, 1);
                 self.buf.push_str(" |> ");
-                self.emit_expr_replacing(right, depth, pipe_name, "_");
+                self.emit_expr_at(right, depth, pipe_name, "_", 2);
             }
             ExprKind::Quote {
                 hygienic_names,
@@ -1540,6 +1578,51 @@ const fn unary_op_str(op: UnaryOp) -> &'static str {
         UnaryOp::Neg => "-",
         UnaryOp::Not | UnaryOp::TruthyNot => "not ",
         UnaryOp::Invert => "~",
+    }
+}
+
+/// Binding strengths follow Parser's expression levels. Prefix task/handle
+/// operators consume a comparison expression; `not` binds below membership.
+fn expr_precedence(expr: &Expr) -> u8 {
+    match &expr.kind {
+        ExprKind::NamedAssign { .. } | ExprKind::IfThenElse { .. } | ExprKind::DoFunc { .. } => 0,
+        ExprKind::Pipeline { .. } => 1,
+        ExprKind::Binary { op, .. } => match op {
+            BinaryOp::Or => 2,
+            BinaryOp::And => 3,
+            BinaryOp::In => 5,
+            BinaryOp::Is | BinaryOp::IsNot => 6,
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => 7,
+            BinaryOp::BitOr => 8,
+            BinaryOp::BitXor => 9,
+            BinaryOp::BitAnd => 10,
+            BinaryOp::LShift | BinaryOp::RShift => 11,
+            BinaryOp::Add | BinaryOp::Sub => 12,
+            BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => 13,
+            BinaryOp::Pow => 15,
+        },
+        ExprKind::Unary {
+            op: UnaryOp::TruthyNot,
+            ..
+        } => 4,
+        ExprKind::Unary { .. } => 14,
+        ExprKind::Handle { .. }
+        | ExprKind::Go { .. }
+        | ExprKind::Snap { .. }
+        | ExprKind::Await { .. } => 6,
+        ExprKind::Call { .. }
+        | ExprKind::MacroCall { .. }
+        | ExprKind::Member { .. }
+        | ExprKind::Index { .. }
+        | ExprKind::Slice { .. }
+        | ExprKind::TypeConvert { .. }
+        | ExprKind::TryPropagate { .. } => 16,
+        _ => 17,
     }
 }
 

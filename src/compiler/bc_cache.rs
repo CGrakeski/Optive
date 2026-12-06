@@ -28,6 +28,30 @@ const MAX_CACHE_FILE: usize = 32 * 1024 * 1024;
 const MAX_CACHE_ITEMS: u32 = 1_000_000;
 /// Limit recursive constants such as nested tuples in untrusted cache files.
 const MAX_VALUE_DEPTH: usize = 128;
+// Function decoding has substantially larger stack frames than scalar tuples,
+// particularly in debug builds on Windows. Bound that recursion separately.
+const MAX_FUNCTION_DEPTH: usize = 16;
+
+thread_local! { static FUNCTION_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+struct FunctionDepth;
+impl FunctionDepth {
+    fn enter() -> Result<Self> {
+        FUNCTION_DEPTH.with(|depth| {
+            if depth.get() >= MAX_FUNCTION_DEPTH {
+                return Err(crate::RuntimeError::msg(
+                    "cached function nesting is too deep",
+                ));
+            }
+            depth.set(depth.get() + 1);
+            Ok(Self)
+        })
+    }
+}
+impl Drop for FunctionDepth {
+    fn drop(&mut self) {
+        FUNCTION_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
 
 static STORES: AtomicU64 = AtomicU64::new(0);
 static HITS: AtomicU64 = AtomicU64::new(0);
@@ -123,6 +147,25 @@ pub fn note_hit() {
     HITS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// 行/列并行数组必须与（紧化后的）指令一一对应。旧编译器给被删除的
+/// Label 也写过一条位置信息，使数组比代码长、诊断行号整体滞后一格；
+/// 遇到这类旧缓存直接判为失效并重新编译，而不是继续用错的行号。
+/// 程序级（decode）与函数级（read_func）都必须校验。
+fn validate_maps(
+    code_len: usize,
+    line_map: &[usize],
+    column_map: &[usize],
+) -> Result<()> {
+    if (!line_map.is_empty() && line_map.len() != code_len)
+        || (!column_map.is_empty() && column_map.len() != code_len)
+    {
+        return Err(crate::RuntimeError::msg(
+            "bytecode cache line/column map length mismatch",
+        ));
+    }
+    Ok(())
+}
+
 fn encode(prog: &CompiledProgram) -> Result<Vec<u8>> {
     if !prog.macros.is_empty()
         || !prog.struct_defs.is_empty()
@@ -157,6 +200,11 @@ fn encode(prog: &CompiledProgram) -> Result<Vec<u8>> {
 }
 
 fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
+    if bytes.len() > MAX_CACHE_FILE {
+        return Err(crate::RuntimeError::msg(
+            "bytecode cache exceeds maximum size",
+        ));
+    }
     let mut r = Cursor::new(bytes);
     let mut mag = [0u8; 4];
     r.read_exact(&mut mag)
@@ -188,6 +236,7 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
         script_local_to_global.push((loc, glob));
     }
     let code = read_ins_vec(&mut r)?;
+    validate_maps(code.len(), &line_map, &column_map)?;
     let nfunc = read_counted_len(&mut r, MAX_CACHE_ITEMS)?;
     let mut functions = HashMap::new();
     for _ in 0..nfunc {
@@ -203,13 +252,18 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
     prog.script_frame_slots = script_frame_slots;
     prog.script_local_to_global = script_local_to_global;
     prog.functions = functions;
+    if r.position() as usize != bytes.len() {
+        return Err(crate::RuntimeError::msg(
+            "bytecode cache has trailing bytes",
+        ));
+    }
+    crate::vm::validate_program(&prog)?;
     Ok(prog)
 }
 
 fn write_func(w: &mut Vec<u8>, name: &str, f: &FunctionObject) -> Result<()> {
+    let _depth = FunctionDepth::enter()?;
     if f.captured.is_some()
-        || f.cooperative_cancel
-        || f.display_name.is_some()
         || f.return_type.is_some()
         || f.return_wrapper.is_some()
         || f.defaults.iter().any(Option::is_some)
@@ -219,6 +273,14 @@ fn write_func(w: &mut Vec<u8>, name: &str, f: &FunctionObject) -> Result<()> {
     }
     write_str(w, name);
     w.push(f.flags.bits());
+    w.push(u8::from(f.cooperative_cancel));
+    match &f.display_name {
+        Some(name) => {
+            w.push(1);
+            write_str(w, name);
+        }
+        None => w.push(0),
+    }
     write_u32(w, f.entry_pc as u32);
     write_u32(w, f.frame_slots as u32);
     write_u32(w, f.fast_locals as u32);
@@ -250,8 +312,23 @@ fn write_func(w: &mut Vec<u8>, name: &str, f: &FunctionObject) -> Result<()> {
 }
 
 fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
+    let _depth = FunctionDepth::enter()?;
     let name = read_str(r)?;
     let flags = FuncFlags::from_bits(read_u8(r)?);
+    let cooperative_cancel = match read_u8(r)? {
+        0 => false,
+        1 => true,
+        _ => {
+            return Err(crate::RuntimeError::msg(
+                "invalid cooperative cancellation flag",
+            ))
+        }
+    };
+    let display_name = match read_u8(r)? {
+        0 => None,
+        1 => Some(read_str(r)?),
+        _ => return Err(crate::RuntimeError::msg("invalid display name flag")),
+    };
     let entry_pc = read_u32(r)? as usize;
     let frame_slots = read_u32(r)? as usize;
     let fast_locals = read_u32(r)? as usize;
@@ -279,6 +356,7 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
     let hot = HotCode::encode(&body);
     let line_map = read_usizes(r)?;
     let column_map = read_usizes(r)?;
+    validate_maps(body.len(), &line_map, &column_map)?;
     let variadic_param_index = read_opt_u32(r)?;
     let kwvariadic_param_index = read_opt_u32(r)?;
     let source_file = read_str(r)?;
@@ -305,8 +383,8 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
             hot_call_argc,
             flags,
             name,
-            display_name: None,
-            cooperative_cancel: false,
+            display_name,
+            cooperative_cancel,
             params,
             body: Arc::new(body),
             line_map: Arc::new(line_map),
@@ -408,7 +486,16 @@ fn encode_value_at_depth(w: &mut Vec<u8>, v: &Value, depth: usize) -> Result<()>
         }
         Value::Num(n) => {
             w.push(7);
-            write_str(w, &n.to_string());
+            let text = n.to_string();
+            crate::module_interface::check_serialized_number(&text)
+                .map_err(crate::RuntimeError::msg)?;
+            write_str(w, &text);
+        }
+        Value::Sized(number) => {
+            w.push(12);
+            let (tag, bits) = number.storage_bits();
+            w.push(tag);
+            w.extend_from_slice(&bits.to_le_bytes());
         }
         Value::Tuple(items) => {
             w.push(8);
@@ -477,7 +564,17 @@ fn decode_value_at_depth(r: &mut Cursor<&[u8]>, depth: usize) -> Result<Value> {
             let (_name, f) = read_func(r)?;
             Ok(Value::Function(Arc::new(f)))
         }
-        7 => Ok(Value::Num(Num::from_literal(&read_str(r)?)?)),
+        7 => Ok(Value::Num(
+            crate::module_interface::decode_number(&read_str(r)?)
+                .map_err(crate::RuntimeError::msg)?,
+        )),
+        12 => {
+            let tag = read_u8(r)?;
+            let bits = read_i64(r)? as u64;
+            Ok(Value::Sized(crate::sized::SizedNum::from_storage_bits(
+                tag, bits,
+            )?))
+        }
         8 => {
             let len = read_counted_len(r, MAX_CACHE_ITEMS)?;
             let mut items = Vec::with_capacity(len);
@@ -1119,6 +1216,74 @@ fn read_opt_u32(r: &mut Cursor<&[u8]>) -> Result<Option<usize>> {
 mod tests {
     use super::*;
     use crate::vm::Vm;
+
+    #[test]
+    fn stale_mismatched_line_map_is_rejected() {
+        // 旧编译器给被删除的 Label 也写位置信息，line_map 会长于 code。
+        // 这类缓存必须失效重编译，否则诊断行号会整体滞后一格。
+        let mut prog = CompiledProgram::new();
+        prog.code.push(Instruction::Ret);
+        prog.hot = HotCode::encode(&prog.code);
+        prog.line_map = vec![1, 2];
+        prog.column_map = vec![1];
+        let bytes = encode(&prog).expect("encode");
+        let err = decode(&bytes).err().expect("mismatch rejected");
+        assert!(
+            err.message().contains("length mismatch"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn function_level_mismatched_maps_are_rejected() {
+        // 函数级 line_map/column_map 同样必须与函数体指令数一致；
+        // 旧编译器写出的错位函数缓存在函数体内报错时行号仍是错的。
+        let mut bytes = Vec::new();
+        write_str(&mut bytes, "f");
+        bytes.extend_from_slice(&[0, 0, 0]); // flags, cancellation, display
+        for _ in 0..4 {
+            write_u32(&mut bytes, 0);
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes()); // hot_call_argc
+        write_u32(&mut bytes, 0); // params
+        let body = vec![Instruction::Ret];
+        let hot = HotCode::encode(&body);
+        write_u32(&mut bytes, hot.ops.len() as u32);
+        bytes.extend_from_slice(&hot.ops);
+        write_u32(&mut bytes, hot.args.len() as u32);
+        for a in hot.args.iter() {
+            bytes.extend_from_slice(&a.to_le_bytes());
+        }
+        write_ins_slice(&mut bytes, &body);
+        write_usizes(&mut bytes, &[1, 2]); // line_map 比指令数长
+        write_usizes(&mut bytes, &[1]);
+        let error = read_func(&mut Cursor::new(&bytes))
+            .err()
+            .expect("function-level mismatch rejected");
+        assert!(error.message().contains("length mismatch"), "{error}");
+    }
+
+    #[test]
+    fn nested_function_decoder_has_a_shared_depth_limit() {
+        let mut bytes = Vec::new();
+        for _ in 0..130 {
+            write_str(&mut bytes, "f");
+            bytes.extend_from_slice(&[0, 0, 0]); // flags, cancellation, display
+            for _ in 0..4 {
+                write_u32(&mut bytes, 0);
+            }
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+            for _ in 0..3 {
+                write_u32(&mut bytes, 0);
+            } // params, hot ops, hot args
+            write_u32(&mut bytes, 1);
+            bytes.extend_from_slice(&[1, 6]); // Push(Function(...))
+        }
+        let error = read_func(&mut Cursor::new(&bytes))
+            .err()
+            .expect("nested functions rejected");
+        assert!(error.message().contains("nesting"), "{error}");
+    }
 
     #[test]
     fn key_changes_with_source_and_version() {

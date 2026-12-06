@@ -24,6 +24,39 @@ fn repl_undefined_name_in_callee_should_error() {
 }
 
 #[test]
+fn error_stack_caller_frame_points_at_call_site() {
+    // line_map 紧化曾把行号整体错开一位，导致调用者帧指向前一条语句。
+    let src = "func b() { return int(num.(\"nope\")) }\nprint(\"a\")\nprint(b())\n";
+    let mut vm = Vm::new();
+    let err = run_source_in_vm(&mut vm, src, "<repl>").expect_err("should error");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("line 3, in <module>"),
+        "caller frame line is wrong: {msg}"
+    );
+    assert!(msg.contains("print(b())"), "missing call-site source: {msg}");
+    assert!(msg.contains("in b"), "missing callee frame: {msg}");
+}
+
+#[test]
+fn awaiting_failed_task_keeps_task_frames() {
+    let src = "func task() {\nlet line = 1\nreturn int(num.(\"nope\"))\n}\n\
+               let h = go task()\nprint(await h)\n";
+    let mut vm = Vm::new();
+    let err = run_source_in_vm(&mut vm, src, "<repl>").expect_err("should error");
+    let msg = err.to_string();
+    assert!(msg.contains("line 3, in task"), "missing task frame: {msg}");
+    assert!(
+        msg.contains("return int(num."),
+        "missing failing statement: {msg}"
+    );
+    assert!(
+        msg.contains("in <module>"),
+        "missing awaiting frame: {msg}"
+    );
+}
+
+#[test]
 fn repl_error_shows_call_stack_and_context() {
     let mut vm = Vm::new();
     run_source_in_vm(&mut vm, "func a() { b() }", "<repl>").expect("define a");

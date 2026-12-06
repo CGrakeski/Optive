@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::ast::{Block, DestructElem, DestructPattern, Expr, ExprKind, LValue, Stmt};
 use crate::error::RuntimeError;
-use crate::value::{Num, Value};
+use crate::value::Value;
 
 pub(super) fn collect_assigned_names(body: &Block, out: &mut HashSet<String>) {
     for s in body {
@@ -129,7 +129,7 @@ pub(super) fn const_default_value(expr: &Expr) -> Option<Value> {
         ExprKind::None => Some(Value::None),
         ExprKind::Bool(b) => Some(Value::Bool(*b)),
         ExprKind::String(s) => Some(Value::Text(s.clone())),
-        ExprKind::Number(s) => Num::from_literal(s).ok().map(Value::Num),
+        ExprKind::Number(s) => crate::value::number_literal(s).ok(),
         _ => None,
     }
 }

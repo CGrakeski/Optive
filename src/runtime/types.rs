@@ -587,20 +587,9 @@ pub fn type_accepts(vm: &Vm, val: &Value, ty: &Value) -> bool {
     value_accepts(vm, val, ty)
 }
 
-/// 将静态类型注解 `Expr` 解析为点分类型名（编译期 / ABI）。
-pub fn resolve_type_name_from_expr(_vm: &Vm, expr: &Expr) -> crate::Result<String> {
-    if let Some(v) = static_type_value_from_expr(expr) {
-        return Ok(type_value_display(&v));
-    }
-    match &expr.kind {
-        ExprKind::Var(name) => Ok(name.clone()),
-        ExprKind::Member { object, field } => Ok(format!(
-            "{}.{}",
-            resolve_type_name_from_expr(_vm, object)?,
-            field
-        )),
-        _ => Err(RuntimeError::type_err("expected type name")),
-    }
+/// Resolve a type's identity by evaluating it, not by inventing dotted names.
+pub fn resolve_type_name_from_expr(vm: &mut Vm, expr: &Expr) -> crate::Result<String> {
+    eval_type_annotation(vm, expr).map(|value| type_value_display(&value))
 }
 
 /// 运行时求值类型注解：走 VM 真求值（`load_name` / 属性 / 索引 / 调用），结果须为类型值。
@@ -648,33 +637,21 @@ fn type_value_to_expr(loc: crate::ast::SourceLoc, ty: &Value) -> Expr {
 /// 在类型注解 `Expr` 树中替换泛型形参（单态化 AST 用）。
 #[must_use]
 pub fn substitute_type_annotation(expr: &Expr, subs: &HashMap<String, Value>) -> Expr {
-    match &expr.kind {
-        ExprKind::Var(name) if subs.contains_key(name) => type_value_to_expr(expr.loc, &subs[name]),
-        ExprKind::Member { object, field } => Expr::new(
-            expr.loc,
-            ExprKind::Member {
-                object: Box::new(substitute_type_annotation(object, subs)),
-                field: field.clone(),
-            },
-        ),
-        ExprKind::Index { object, index } => Expr::new(
-            expr.loc,
-            ExprKind::Index {
-                object: Box::new(substitute_type_annotation(object, subs)),
-                index: Box::new(substitute_type_annotation(index, subs)),
-            },
-        ),
-        ExprKind::List(items) => Expr::new(
-            expr.loc,
-            ExprKind::List(
-                items
-                    .iter()
-                    .map(|e| substitute_type_annotation(e, subs))
-                    .collect(),
-            ),
-        ),
-        _ => expr.clone(),
+    struct Substitute<'a>(&'a HashMap<String, Value>);
+    impl crate::frontend::visit::VisitMut for Substitute<'_> {
+        fn expr(&mut self, expr: &mut Expr) {
+            if let ExprKind::Var(name) = &expr.kind {
+                if let Some(value) = self.0.get(name) {
+                    *expr = type_value_to_expr(expr.loc, value);
+                    return;
+                }
+            }
+            crate::frontend::visit::walk_expr(self, expr);
+        }
     }
+    let mut result = expr.clone();
+    crate::frontend::visit::VisitMut::expr(&mut Substitute(subs), &mut result);
+    result
 }
 
 /// 替换泛型形参并得到类型值（运行时字段检查用）。

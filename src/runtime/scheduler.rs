@@ -26,6 +26,7 @@ struct SleepTimers {
 }
 
 pub struct MnScheduler {
+    pub(crate) services: Arc<crate::runtime::services::Services>,
     pub(crate) injector: Injector<Shared<TaskInner>>,
     /// 构造 worker 时登记的 stealer；主线程 local worker 的 stealer 也在内。
     stealers: Mutex<Vec<Stealer<Shared<TaskInner>>>>,
@@ -66,6 +67,7 @@ impl MnScheduler {
     #[must_use]
     pub fn new(worker_count: usize) -> Arc<Self> {
         Arc::new(Self {
+            services: Arc::new(crate::runtime::services::Services::default()),
             injector: Injector::new(),
             stealers: Mutex::new(Vec::new()),
             fibers: Mutex::new(FxHashMap::default()),

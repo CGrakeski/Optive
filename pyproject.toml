@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "optive"
+version = "0.2.0"
+readme = "python/README.md"
+requires-python = ">=3.12,<3.16"
+
+[tool.maturin]
+manifest-path = "crates/python/Cargo.toml"
+python-source = "python"
+module-name = "optive._optive"
+
+features = ["pyo3/extension-module"]

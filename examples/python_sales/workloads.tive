@@ -1,0 +1,25 @@
+// Independent integer-only CPU jobs: no Python calls inside the hot loop.
+// Model a deterministic batch of pricing scenarios for each order.
+export func simulate(seed, rounds) {
+    var state = seed
+    var checksum = 0
+    var i = 0
+    while (i < rounds) {
+        state = (state * 48271) % 2147483647
+        checksum = (checksum + state) % 1000000007
+        i = i + 1
+    }
+    checksum
+}
+
+export func serial(jobs, rounds) {
+    [simulate(seed, rounds) for (seed in std.math.range(1, jobs + 1))]
+}
+
+export func parallel(jobs, rounds) {
+    var tasks = []
+    for (seed in std.math.range(1, jobs + 1)) {
+        tasks.append(go simulate(seed, rounds))
+    }
+    [await task for (task in tasks)]
+}

@@ -17,6 +17,14 @@ pub(super) fn build_http_module() -> Shared<ModuleObject> {
             ("head", named_builtin("head", http_head)),
             ("request", named_builtin("request", http_request)),
             (
+                "listen",
+                named_builtin("listen", super::http_server::http_listen),
+            ),
+            (
+                "listen_tls",
+                named_builtin("listen_tls", super::http_server::http_listen_tls),
+            ),
+            (
                 "serve",
                 named_builtin("serve", super::http_server::http_serve),
             ),

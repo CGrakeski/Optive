@@ -173,10 +173,18 @@ fn eval_str(args: &[Value]) -> Result<Value> {
 
 fn eval_int(args: &[Value]) -> Result<Value> {
     match one_arg("int", args)? {
-        Value::Num(num) => num
-            .to_i64()
-            .map(|value| Value::Num(Num::from_i64(value)))
-            .ok_or_else(|| RuntimeError::msg("compile-time int requires a finite integer")),
+        Value::Num(num) => {
+            if let Some(value) = num.to_i64() {
+                return Ok(Value::Num(Num::from_i64(value)));
+            }
+            // 有理数向零截断，与运行时 builtin_int 语义一致（Python int()）。
+            if let Num::Rat(r) = num {
+                return Ok(Value::Num(Num::from_bigint(r.numer() / r.denom())));
+            }
+            Err(RuntimeError::msg(
+                "compile-time int requires a finite integer",
+            ))
+        }
         Value::Bool(value) => Ok(Value::Num(Num::from_i64(i64::from(*value)))),
         Value::Text(text) => Ok(Value::Num(Num::from_literal(text.trim())?)),
         _ => Err(RuntimeError::msg(

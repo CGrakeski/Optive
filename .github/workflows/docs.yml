@@ -36,6 +36,11 @@ jobs:
         uses: peaceiris/actions-mdbook@v2
         with:
           mdbook-version: "0.4.40"
+      - name: Install Mermaid preprocessor
+        if: steps.book.outputs.has_book == 'true'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: mdbook-mermaid
       - name: Build book
         if: steps.book.outputs.has_book == 'true'
         run: mdbook build docs
