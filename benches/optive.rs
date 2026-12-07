@@ -28,14 +28,14 @@ loop (1000000) { }
 ";
 
 const ARITH_LOOP: &str = r"
-let sum = 0
+var sum = 0
 loop (100000) { sum = sum + 1 }
 sum
 ";
 
 const CALL_LOOP: &str = r"
 func id(x) { return x }
-let n = 0
+var n = 0
 loop (50000) {
     n = id(n + 1)
 }
