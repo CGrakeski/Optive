@@ -32,13 +32,10 @@ mod test;
 mod text;
 mod time;
 
-use dict::*;
 use encoding::*;
-use format::*;
 use io::*;
 use iter::*;
 use json::*;
-use math::*;
 use os::*;
 use serde_val::*;
 use time::*;
@@ -50,161 +47,16 @@ pub(crate) const DEFAULT_NUM_PRECISION: usize = 6;
 const ITER_MATERIALIZE_INIT_CAP: usize = 64;
 
 pub fn build_std_module() -> Shared<ModuleObject> {
-    let math = submodule(
-        "math",
-        &[
-            ("sin", builtin(math_sin)),
-            ("cos", builtin(math_cos)),
-            ("tan", builtin(math_tan)),
-            ("asin", builtin(math_asin)),
-            ("acos", builtin(math_acos)),
-            ("atan", builtin(math_atan)),
-            ("sinh", builtin(math_sinh)),
-            ("cosh", builtin(math_cosh)),
-            ("tanh", builtin(math_tanh)),
-            ("sqrt", builtin(math_sqrt)),
-            ("cbrt", builtin(math_cbrt)),
-            ("abs", builtin(math_abs)),
-            ("floor", builtin(math_floor)),
-            ("ceil", builtin(math_ceil)),
-            ("round", builtin(math_round)),
-            ("trunc", builtin(math_trunc)),
-            ("pow", builtin(math_pow)),
-            ("log", builtin(math_log)),
-            ("log2", builtin(math_log2)),
-            ("log10", builtin(math_log10)),
-            ("exp", builtin(math_exp)),
-            ("min", builtin(math_min)),
-            ("max", builtin(math_max)),
-            ("clamp", builtin(math_clamp)),
-            ("gcd", builtin(math_gcd)),
-            ("lcm", builtin(math_lcm)),
-            ("sign", builtin(math_sign)),
-            ("mod", builtin(math_mod)),
-            ("degrees", builtin(math_degrees)),
-            ("radians", builtin(math_radians)),
-            ("is_integer", builtin(math_is_integer)),
-            ("is_rational", builtin(math_is_rational)),
-            ("range", builtin(math_range)),
-            ("atan2", builtin(math_atan2)),
-            ("hypot", builtin(math_hypot)),
-            ("divmod", builtin(math_divmod)),
-            ("pi", math_const_pi()),
-            ("e", math_const_e()),
-            ("tau", math_const_tau()),
-            ("inf", math_const_inf()),
-            ("-inf", math_const_neg_inf()),
-            ("nan", math_const_nan()),
-        ],
-    );
+    let math = math::build_math_module();
+    let io = io::build_io_module();
+    let format = format::build_format_module();
+    let iter = iter::build_iter_module();
+    let dict = dict::build_dict_module();
 
-    let io = submodule(
-        "io",
-        &[
-            ("read_file", builtin(io_read_file)),
-            ("write_file", builtin(io_write_file)),
-            ("append_file", builtin(io_append_file)),
-            ("read_bytes", builtin(io_read_bytes)),
-            ("write_bytes", builtin(io_write_bytes)),
-            ("write_line", builtin(io_write_line)),
-            ("eprint", builtin(io_eprint)),
-            ("read_line", builtin(io_read_line)),
-            ("exists", builtin(fs_exists)),
-            ("remove", builtin(fs_remove)),
-        ],
-    );
+    let ast = build_ast_module();
 
-    let format = submodule(
-        "format",
-        &[
-            ("format", builtin(format_format)),
-            ("join", builtin(format_join)),
-            ("format_num", builtin(format_format_num)),
-            ("pad", builtin(format_pad)),
-            ("indent", builtin(format_indent)),
-        ],
-    );
-
-    let iter = submodule(
-        "iter",
-        &[
-            ("iter", builtin(iter_iter)),
-            ("next", builtin(iter_next)),
-            ("to_list", builtin(iter_to_list)),
-            ("to_set", builtin(iter_to_set)),
-            ("enumerate", builtin(iter_enumerate)),
-            ("chain", builtin(iter_chain)),
-            ("map", builtin(func_map)),
-            ("filter", builtin(func_filter)),
-            ("zip", builtin(func_zip)),
-            ("take", builtin(iter_take)),
-            ("skip", builtin(iter_skip)),
-            ("drop", builtin(iter_skip)),
-            ("fold", builtin(iter_fold)),
-            ("count", builtin(iter_count)),
-            ("find", builtin(iter_find)),
-            ("any", builtin(iter_any)),
-            ("all", builtin(iter_all)),
-            ("repeat", builtin(iter_repeat)),
-            ("cycle", builtin(iter_cycle)),
-        ],
-    );
-
-    let dict = submodule(
-        "dict",
-        &[
-            ("keys", builtin(dict_keys)),
-            ("values", builtin(dict_values)),
-            ("items", builtin(dict_items)),
-            ("get", builtin(dict_get)),
-            ("from_items", builtin(dict_from_items)),
-            ("from_list", builtin(dict_from_items)),
-            ("update", builtin(dict_update)),
-            ("merge", builtin(dict_merge)),
-            ("invert", builtin(dict_invert)),
-            ("setdefault", builtin(dict_setdefault)),
-        ],
-    );
-
-    let ast = submodule(
-        "ast",
-        &[
-            ("parse", builtin(ast_parse)),
-            ("ast_clone", builtin(ast_clone_export)),
-            ("ast_type_convert", builtin(ast_type_convert_export)),
-            ("ast_call", builtin(ast_call_export)),
-            ("ast_macro_call", builtin(ast_macro_call_export)),
-            ("ast_vec_push", builtin(ast_vec_push_export)),
-            ("ast_vec_extend", builtin(ast_vec_extend_export)),
-            ("unparse", builtin(ast_unparse)),
-            ("walk", builtin(ast_walk)),
-        ],
-    );
-
-    let decos = submodule(
-        "decos",
-        &[
-            ("log", builtin(decos_log)),
-            ("once", builtin(decos_once)),
-            ("memoize", builtin(decos_memoize)),
-            ("timer", builtin(decos_timer)),
-            ("debug", builtin(decos_debug)),
-            ("retry", builtin(decos_retry)),
-            ("validate", builtin(decos_validate)),
-            ("catch", builtin(decos_catch)),
-            ("deprecated", builtin(decos_deprecated)),
-            ("trace", builtin(decos_trace)),
-            ("singleton", builtin(decos_singleton)),
-        ],
-    );
-    let variants = submodule(
-        "variants",
-        &[
-            ("Result", Value::type_ref("std.variants.Result")),
-            ("Option", Value::type_ref("std.variants.Option")),
-            ("Either", Value::type_ref("std.variants.Either")),
-        ],
-    );
+    let decos = build_decos_module();
+    let variants = build_variants_module();
 
     let mut std_children = HashMap::new();
     std_children.insert("math".into(), math);
@@ -1466,7 +1318,7 @@ fn path_splitext(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     ])))
 }
 
-fn fs_exists(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+pub(super) fn fs_exists(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let p = expect_text("exists", args, 0)?;
     Ok(Value::Bool(vm.caps.exists("exists", &p)?))
 }
@@ -1506,7 +1358,7 @@ fn fs_mkdir_all(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::None)
 }
 
-fn fs_remove(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+pub(super) fn fs_remove(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let p = expect_text("remove", args, 0)?;
     vm.caps.remove_file("remove", &p)?;
     Ok(Value::None)
@@ -2187,6 +2039,56 @@ fn build_xml_module() -> Shared<ModuleObject> {
         &[
             ("parse", builtin(xml_parse)),
             ("stringify", builtin(xml_stringify)),
+        ],
+    )
+}
+
+/// `std.ast`：AST 构造、遍历与 parse/unparse。
+fn build_ast_module() -> Shared<ModuleObject> {
+    submodule(
+        "ast",
+        &[
+            ("parse", builtin(ast_parse)),
+            ("ast_clone", builtin(ast_clone_export)),
+            ("ast_type_convert", builtin(ast_type_convert_export)),
+            ("ast_call", builtin(ast_call_export)),
+            ("ast_macro_call", builtin(ast_macro_call_export)),
+            ("ast_vec_push", builtin(ast_vec_push_export)),
+            ("ast_vec_extend", builtin(ast_vec_extend_export)),
+            ("unparse", builtin(ast_unparse)),
+            ("walk", builtin(ast_walk)),
+        ],
+    )
+}
+
+/// `std.decos`：常用装饰器。
+fn build_decos_module() -> Shared<ModuleObject> {
+    submodule(
+        "decos",
+        &[
+            ("log", builtin(decos_log)),
+            ("once", builtin(decos_once)),
+            ("memoize", builtin(decos_memoize)),
+            ("timer", builtin(decos_timer)),
+            ("debug", builtin(decos_debug)),
+            ("retry", builtin(decos_retry)),
+            ("validate", builtin(decos_validate)),
+            ("catch", builtin(decos_catch)),
+            ("deprecated", builtin(decos_deprecated)),
+            ("trace", builtin(decos_trace)),
+            ("singleton", builtin(decos_singleton)),
+        ],
+    )
+}
+
+/// `std.variants`：内置 Result / Option / Either 类型句柄。
+fn build_variants_module() -> Shared<ModuleObject> {
+    submodule(
+        "variants",
+        &[
+            ("Result", Value::type_ref("std.variants.Result")),
+            ("Option", Value::type_ref("std.variants.Option")),
+            ("Either", Value::type_ref("std.variants.Either")),
         ],
     )
 }

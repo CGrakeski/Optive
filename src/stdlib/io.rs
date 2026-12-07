@@ -2,11 +2,30 @@
 
 use std::sync::Arc;
 
-use crate::value::Value;
+use crate::shared::Shared;
+use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
 use crate::Result;
 
-use super::expect_text;
+use super::{builtin, expect_text, fs_exists, fs_remove, submodule};
+
+pub(super) fn build_io_module() -> Shared<ModuleObject> {
+    submodule(
+        "io",
+        &[
+            ("read_file", builtin(io_read_file)),
+            ("write_file", builtin(io_write_file)),
+            ("append_file", builtin(io_append_file)),
+            ("read_bytes", builtin(io_read_bytes)),
+            ("write_bytes", builtin(io_write_bytes)),
+            ("write_line", builtin(io_write_line)),
+            ("eprint", builtin(io_eprint)),
+            ("read_line", builtin(io_read_line)),
+            ("exists", builtin(fs_exists)),
+            ("remove", builtin(fs_remove)),
+        ],
+    )
+}
 
 pub(super) fn io_read_file(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if args.len() != 1 {

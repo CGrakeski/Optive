@@ -4801,28 +4801,9 @@ impl Vm {
         let stop_fast_ret = self.task_ctx.as_ref().map_or(0, |c| c.stop_fast_ret);
         // 先展开轻量 CallSelf，再展开完整用户调用帧，恢复 try 所在代码对象。
         let fast_floor = frame.fast_ret_sp.max(stop_fast_ret);
-        while self.fast_ret_sp > fast_floor {
-            self.fast_ret_sp -= 1;
-            self.pop_lightweight_frame();
-        }
+        self.pop_lightweight_frames_until(fast_floor);
         let ucf_floor = frame.user_call_depth.max(stop_ucf);
-        while self.user_call_frames.len() > ucf_floor {
-            let Some(ucf) = self.user_call_frames.pop() else {
-                break;
-            };
-            // 只有 heavy 帧压了 `locals_stack` 帧；轻量帧（`pushed_name_frame=false`）
-            // 没有对应局部作用域，这里若无条件 `leave_scope()` 会误弹调用者的帧。
-            if ucf.pushed_name_frame {
-                self.leave_scope();
-            }
-            if ucf.func.track_frames() {
-                self.func_frames.pop();
-            }
-            if ucf.pushed_func_stack {
-                self.func_stack.pop();
-            }
-            self.restore_user_call_frame(ucf);
-        }
+        self.pop_user_call_frames_until(ucf_floor);
         let stop_stack = self.task_ctx.as_ref().map_or(0, |c| c.stop_stack);
         let stop_iters = self.task_ctx.as_ref().map_or(0, |c| c.stop_iters);
         self.op_truncate(frame.stack_sp.max(stop_stack));
@@ -7935,6 +7916,37 @@ impl Vm {
         self.lw_base = frame.saved_lw_base;
     }
 
+    /// 退回轻量 `CallSelf` 帧到 `floor`（由 `fast_ret_sp` 计数）。
+    /// 异常展开与同步调用清理共用，避免两处各写一份。
+    fn pop_lightweight_frames_until(&mut self, floor: usize) {
+        while self.fast_ret_sp > floor {
+            self.fast_ret_sp -= 1;
+            self.pop_lightweight_frame();
+        }
+    }
+
+    /// 退回用户调用帧到 `floor`，逐帧恢复作用域、函数栈与代码对象。
+    /// heavy 帧压了 `locals_stack`；轻量 `Call` 帧只持有 lw 槽，需按深度回收。
+    fn pop_user_call_frames_until(&mut self, floor: usize) {
+        while self.user_call_frames.len() > floor {
+            let Some(frame) = self.user_call_frames.pop() else {
+                break;
+            };
+            if frame.pushed_name_frame {
+                self.leave_scope();
+            } else if self.lw_depth > frame.saved_lw_depth {
+                self.pop_lightweight_frame();
+            }
+            if frame.func.track_frames() {
+                self.func_frames.pop();
+            }
+            if frame.pushed_func_stack {
+                self.func_stack.pop();
+            }
+            self.restore_user_call_frame(frame);
+        }
+    }
+
     fn complete_user_return_instruction(
         &mut self,
         leave_scope: bool,
@@ -8026,24 +8038,7 @@ impl Vm {
             self.fast_ret_sp -= 1;
             self.pop_lightweight_frame();
         }
-        while self.user_call_frames.len() > stop_depth {
-            let frame = self
-                .user_call_frames
-                .pop()
-                .expect("frame above synchronous call floor");
-            if frame.pushed_name_frame {
-                self.leave_scope();
-            } else if self.lw_depth > frame.saved_lw_depth {
-                self.pop_lightweight_frame();
-            }
-            if frame.func.track_frames() {
-                self.func_frames.pop();
-            }
-            if frame.pushed_func_stack {
-                self.func_stack.pop();
-            }
-            self.restore_user_call_frame(frame);
-        }
+        self.pop_user_call_frames_until(stop_depth);
         if self.generator_run.is_empty() {
             self.try_stack.truncate(stop_try);
             self.iterators.truncate(stop_iters);

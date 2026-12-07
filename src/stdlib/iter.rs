@@ -1,12 +1,39 @@
 //! `std.iter`：迭代器与 map/filter/zip。
 
-use crate::value::{IteratorKind, IteratorState, Num, Value, ValueKey};
+use crate::value::{IteratorKind, IteratorState, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
 use crate::Result;
 
 use crate::shared::Shared;
 
-use super::{expect_arity, expect_function, expect_int};
+use super::{builtin, expect_arity, expect_function, expect_int, submodule};
+
+pub(super) fn build_iter_module() -> Shared<ModuleObject> {
+    submodule(
+        "iter",
+        &[
+            ("iter", builtin(iter_iter)),
+            ("next", builtin(iter_next)),
+            ("to_list", builtin(iter_to_list)),
+            ("to_set", builtin(iter_to_set)),
+            ("enumerate", builtin(iter_enumerate)),
+            ("chain", builtin(iter_chain)),
+            ("map", builtin(func_map)),
+            ("filter", builtin(func_filter)),
+            ("zip", builtin(func_zip)),
+            ("take", builtin(iter_take)),
+            ("skip", builtin(iter_skip)),
+            ("drop", builtin(iter_skip)),
+            ("fold", builtin(iter_fold)),
+            ("count", builtin(iter_count)),
+            ("find", builtin(iter_find)),
+            ("any", builtin(iter_any)),
+            ("all", builtin(iter_all)),
+            ("repeat", builtin(iter_repeat)),
+            ("cycle", builtin(iter_cycle)),
+        ],
+    )
+}
 
 pub(super) fn iter_iter(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("iter", args, 1)?;

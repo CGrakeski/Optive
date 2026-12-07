@@ -4,11 +4,63 @@ use num_bigint::BigInt;
 use num_traits::Zero;
 
 use crate::shared::Shared;
-use crate::value::{IteratorState, Num, Value};
+use crate::value::{IteratorState, ModuleObject, Num, Value};
 use crate::vm::Vm;
 use crate::Result;
 
-use super::{expect_arity, expect_int, expect_num_f64, expect_num_value, float_from_f64};
+use super::{
+    builtin, expect_arity, expect_int, expect_num_f64, expect_num_value, float_from_f64, submodule,
+};
+
+pub(super) fn build_math_module() -> Shared<ModuleObject> {
+    submodule(
+        "math",
+        &[
+            ("sin", builtin(math_sin)),
+            ("cos", builtin(math_cos)),
+            ("tan", builtin(math_tan)),
+            ("asin", builtin(math_asin)),
+            ("acos", builtin(math_acos)),
+            ("atan", builtin(math_atan)),
+            ("sinh", builtin(math_sinh)),
+            ("cosh", builtin(math_cosh)),
+            ("tanh", builtin(math_tanh)),
+            ("sqrt", builtin(math_sqrt)),
+            ("cbrt", builtin(math_cbrt)),
+            ("abs", builtin(math_abs)),
+            ("floor", builtin(math_floor)),
+            ("ceil", builtin(math_ceil)),
+            ("round", builtin(math_round)),
+            ("trunc", builtin(math_trunc)),
+            ("pow", builtin(math_pow)),
+            ("log", builtin(math_log)),
+            ("log2", builtin(math_log2)),
+            ("log10", builtin(math_log10)),
+            ("exp", builtin(math_exp)),
+            ("min", builtin(math_min)),
+            ("max", builtin(math_max)),
+            ("clamp", builtin(math_clamp)),
+            ("gcd", builtin(math_gcd)),
+            ("lcm", builtin(math_lcm)),
+            ("sign", builtin(math_sign)),
+            ("mod", builtin(math_mod)),
+            ("degrees", builtin(math_degrees)),
+            ("radians", builtin(math_radians)),
+            ("is_integer", builtin(math_is_integer)),
+            ("is_rational", builtin(math_is_rational)),
+            ("range", builtin(math_range)),
+            ("atan2", builtin(math_atan2)),
+            ("hypot", builtin(math_hypot)),
+            ("divmod", builtin(math_divmod)),
+            ("pi", math_const_pi()),
+            ("e", math_const_e()),
+            ("tau", math_const_tau()),
+            ("inf", math_const_inf()),
+            ("-inf", math_const_neg_inf()),
+            ("nan", math_const_nan()),
+        ],
+    )
+}
 
 pub(super) fn math_const_pi() -> Value {
     Value::Num(Num::from_rational(num_rational::BigRational::new(

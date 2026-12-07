@@ -1,12 +1,30 @@
 //! `std.dict`：字典操作。
 
-use crate::value::{DictMap, Value, ValueKey};
+use crate::value::{DictMap, ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
 use crate::Result;
 
 use crate::shared::Shared;
 
-use super::{expect_arity, expect_dict, value_key_to_value, value_to_list};
+use super::{builtin, expect_arity, expect_dict, submodule, value_key_to_value, value_to_list};
+
+pub(super) fn build_dict_module() -> Shared<ModuleObject> {
+    submodule(
+        "dict",
+        &[
+            ("keys", builtin(dict_keys)),
+            ("values", builtin(dict_values)),
+            ("items", builtin(dict_items)),
+            ("get", builtin(dict_get)),
+            ("from_items", builtin(dict_from_items)),
+            ("from_list", builtin(dict_from_items)),
+            ("update", builtin(dict_update)),
+            ("merge", builtin(dict_merge)),
+            ("invert", builtin(dict_invert)),
+            ("setdefault", builtin(dict_setdefault)),
+        ],
+    )
+}
 
 pub(super) fn dict_keys(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("keys", args, 1)?;

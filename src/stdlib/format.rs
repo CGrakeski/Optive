@@ -1,10 +1,27 @@
 //! `std.format`：字符串格式化。
 
-use crate::value::Value;
+use crate::shared::Shared;
+use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
 use crate::Result;
 
-use super::{expect_int, expect_num_f64, expect_text, value_to_list, DEFAULT_NUM_PRECISION};
+use super::{
+    builtin, expect_int, expect_num_f64, expect_text, submodule, value_to_list,
+    DEFAULT_NUM_PRECISION,
+};
+
+pub(super) fn build_format_module() -> Shared<ModuleObject> {
+    submodule(
+        "format",
+        &[
+            ("format", builtin(format_format)),
+            ("join", builtin(format_join)),
+            ("format_num", builtin(format_format_num)),
+            ("pad", builtin(format_pad)),
+            ("indent", builtin(format_indent)),
+        ],
+    )
+}
 
 pub(super) fn format_format(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if args.is_empty() {

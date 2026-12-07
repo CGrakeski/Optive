@@ -1,0 +1,2 @@
+# 统一行尾为 LF；与 .gitattributes 的 `* text=auto eol=lf` 保持一致。
+newline_style = "Unix"
