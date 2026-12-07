@@ -27,12 +27,12 @@ pub(super) fn build_json_module() -> Shared<ModuleObject> {
 pub(super) fn json_parse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let s = expect_text("parse", args, 0)?;
     let mut p = JsonParser {
-        chars: s.chars().collect(),
+        src: s.as_ref(),
         i: 0,
     };
     let v = p.parse_value()?;
     p.skip_ws();
-    if p.i < p.chars.len() {
+    if p.i < p.src.len() {
         return Err(crate::error::RuntimeError::msg(
             "json parse: trailing input",
         ));
@@ -72,19 +72,19 @@ pub(super) fn json_dump(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::None)
 }
 
-struct JsonParser {
-    chars: Vec<char>,
+struct JsonParser<'a> {
+    src: &'a str,
     i: usize,
 }
 
-impl JsonParser {
+impl JsonParser<'_> {
     pub(super) fn peek(&self) -> Option<char> {
-        self.chars.get(self.i).copied()
+        self.src[self.i..].chars().next()
     }
 
     pub(super) fn bump(&mut self) -> Option<char> {
         let c = self.peek()?;
-        self.i += 1;
+        self.i += c.len_utf8();
         Some(c)
     }
 
@@ -241,7 +241,7 @@ impl JsonParser {
                 self.i += 1;
             }
         }
-        let s: String = self.chars[start..self.i].iter().collect();
+        let s = &self.src[start..self.i];
         if is_float {
             let f: f64 = s
                 .parse()

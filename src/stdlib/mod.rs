@@ -1493,6 +1493,32 @@ fn build_exceptions_module() -> Shared<ModuleObject> {
     )
 }
 
+/// 正则 pattern → 编译结果缓存。
+///
+/// 同一 pattern 在循环里反复用于 `match`/`findall`/`sub`/`split` 时，
+/// 避免每次都重新编译。容量到上限后整体清空（简单、有界）。
+fn cached_regex(pattern: &str) -> Result<Arc<regex::Regex>> {
+    const CACHE_LIMIT: usize = 128;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Arc<regex::Regex>>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(re) = guard.get(pattern) {
+        return Ok(re.clone());
+    }
+    let re = Arc::new(
+        regex::Regex::new(pattern)
+            .map_err(|e| crate::error::RuntimeError::value_err(format!("invalid regex: {e}")))?,
+    );
+    if guard.len() >= CACHE_LIMIT {
+        guard.clear();
+    }
+    guard.insert(pattern.to_string(), re.clone());
+    Ok(re)
+}
+
 fn re_compile(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let pat = expect_text("compile", args, 0)?;
     let re = regex::Regex::new(&pat)
@@ -1563,8 +1589,7 @@ fn re_match(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     }
     let pat = expect_text("match", args, 0)?;
     let text = expect_text("match", args, 1)?;
-    let re = regex::Regex::new(&pat)
-        .map_err(|e| crate::error::RuntimeError::value_err(format!("invalid regex: {e}")))?;
+    let re = cached_regex(&pat)?;
     re_match_impl(vm, &re, &[Value::Text(text)])
 }
 
@@ -1600,8 +1625,7 @@ fn re_findall(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     }
     let pat = expect_text("findall", args, 0)?;
     let text = expect_text("findall", args, 1)?;
-    let re = regex::Regex::new(&pat)
-        .map_err(|e| crate::error::RuntimeError::value_err(format!("invalid regex: {e}")))?;
+    let re = cached_regex(&pat)?;
     let out: Vec<Value> = re
         .find_iter(&text)
         .map(|m| Value::Text(m.as_str().to_string()))
@@ -1618,8 +1642,7 @@ fn re_sub(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let pat = expect_text("sub", args, 0)?;
     let repl = expect_text("sub", args, 1)?;
     let text = expect_text("sub", args, 2)?;
-    let re = regex::Regex::new(&pat)
-        .map_err(|e| crate::error::RuntimeError::value_err(format!("invalid regex: {e}")))?;
+    let re = cached_regex(&pat)?;
     Ok(Value::Text(
         re.replace_all(&text, repl.as_str()).into_owned(),
     ))
@@ -1633,8 +1656,7 @@ fn re_split(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     }
     let pat = expect_text("split", args, 0)?;
     let text = expect_text("split", args, 1)?;
-    let re = regex::Regex::new(&pat)
-        .map_err(|e| crate::error::RuntimeError::value_err(format!("invalid regex: {e}")))?;
+    let re = cached_regex(&pat)?;
     let out: Vec<Value> = re
         .split(&text)
         .map(|s| Value::Text(s.to_string()))

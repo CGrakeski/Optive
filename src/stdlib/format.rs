@@ -42,7 +42,7 @@ pub(super) fn format_format(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
             crate::runtime::format_spec::TemplatePiece::Field(body) => {
                 let (field, spec) = match body.split_once(':') {
                     Some((field, spec)) => (field, Some(spec)),
-                    None => (body.as_str(), None),
+                    None => (body, None),
                 };
                 let idx = if field.is_empty() {
                     let n = auto_idx;

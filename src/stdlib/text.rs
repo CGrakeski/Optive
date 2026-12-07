@@ -521,18 +521,21 @@ fn text_zfill(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("zfill", args, 2)?;
     let s = expect_text("zfill", args, 0)?;
     let width = expect_int("zfill", args, 1)?.max(0) as usize;
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() >= width {
+    let char_count = s.chars().count();
+    if char_count >= width {
         return Ok(Value::Text(s));
     }
-    let (sign, body) = if matches!(chars.first(), Some('+' | '-')) {
-        (chars[0].to_string(), chars[1..].iter().collect::<String>())
-    } else {
-        (String::new(), s.clone())
+    // 符号与主体按字节切片；无需把整串收集成字符表。
+    let (sign, body) = match s.chars().next() {
+        Some('+' | '-') => (&s[..1], &s[1..]),
+        _ => ("", s.as_str()),
     };
-    let body_len = body.chars().count();
-    let zeros = width.saturating_sub(sign.chars().count() + body_len);
-    Ok(Value::Text(format!("{sign}{}{body}", "0".repeat(zeros))))
+    let zeros = width.saturating_sub(sign.chars().count() + body.chars().count());
+    let mut out = String::with_capacity(s.len() + zeros);
+    out.push_str(sign);
+    out.extend(std::iter::repeat_n('0', zeros));
+    out.push_str(body);
+    Ok(Value::Text(out))
 }
 
 fn text_title(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -647,8 +650,8 @@ fn text_substring(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         ));
     }
     let s = expect_text("substring", args, 0)?;
-    let chars: Vec<char> = s.chars().collect();
-    let len = chars.len();
+    // 只用一趟计数得到长度，再按需定位字节边界；不复制整串字符。
+    let len = s.chars().count();
     // 端点必须在 [0, len] 内（越界报 IndexError）；`start > end` 返回空串。
     let start = normalize_char_index(expect_int("substring", args, 1)?, len)?;
     let end = if args.len() == 3 {
@@ -659,7 +662,16 @@ fn text_substring(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if start > end {
         return Ok(Value::Text(String::new()));
     }
-    Ok(Value::Text(chars[start..end].iter().collect()))
+    let byte_start = byte_offset_of_char(&s, start);
+    let byte_end = byte_offset_of_char(&s, end);
+    Ok(Value::Text(s[byte_start..byte_end].to_string()))
+}
+
+/// 第 `char_index` 个字符的字节偏移；等于字符数时返回字符串末尾。
+fn byte_offset_of_char(s: &str, char_index: usize) -> usize {
+    s.char_indices()
+        .nth(char_index)
+        .map_or(s.len(), |(offset, _)| offset)
 }
 
 fn text_reverse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {

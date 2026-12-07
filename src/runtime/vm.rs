@@ -835,6 +835,8 @@ pub struct Vm {
     pub(crate) nested_user_call_suspended: bool,
     script_global_names: Vec<String>,
     script_globals: Vec<Value>,
+    /// `script_global_names` 的名字 → 下标；避免动态名字访问时线性扫描。
+    script_global_index: FxHashMap<String, usize>,
     /// 脚本顶层快局部槽数；0 表示未启用。
     script_frame_slots: usize,
     /// 脚本快局部 → `script_global_names` 下标。
@@ -1348,6 +1350,7 @@ impl Vm {
             nested_user_call_suspended: false,
             script_global_names: Vec::new(),
             script_globals: Vec::new(),
+            script_global_index: FxHashMap::default(),
             script_frame_slots: 0,
             script_local_to_global: Vec::new(),
             local_fn_hot: Vec::new(),
@@ -1995,6 +1998,7 @@ impl Vm {
         self.overload_tables.extend(new_overloads);
         self.script_global_names = snap.script_global_names;
         self.script_globals = snap.script_globals;
+        self.rebuild_script_global_index();
         self.script_frame_slots = snap.script_frame_slots;
         self.script_local_to_global = snap.script_local_to_global;
         self.lw_slots = snap.lw_slots;
@@ -2170,8 +2174,19 @@ impl Vm {
             .iter()
             .map(|name| self.globals.get(name).unwrap_or(Value::None))
             .collect();
+        self.rebuild_script_global_index();
         self.publish_script_globals();
         self.rebuild_local_fn_hot();
+    }
+
+    /// 重建「脚本全局名 → 槽位」索引；名字表变化（初始化 / 模块快照恢复）后调用。
+    fn rebuild_script_global_index(&mut self) {
+        self.script_global_index.clear();
+        for (idx, name) in self.script_global_names.iter().enumerate() {
+            if !name.is_empty() {
+                self.script_global_index.insert(name.clone(), idx);
+            }
+        }
     }
 
     fn prepare_script_fast_frame(&mut self) {
@@ -2206,7 +2221,7 @@ impl Vm {
     }
 
     fn live_script_fast_local(&self, name: &str) -> Option<Value> {
-        let global = self.script_global_names.iter().position(|n| n == name)?;
+        let global = *self.script_global_index.get(name)?;
         let local = self
             .script_local_to_global
             .iter()
@@ -2334,7 +2349,7 @@ impl Vm {
         } else {
             self.globals.insert(name.to_string(), val.clone());
         }
-        if let Some(script_idx) = self.script_global_names.iter().position(|n| n == name) {
+        if let Some(&script_idx) = self.script_global_index.get(name) {
             if script_idx < self.script_globals.len() {
                 self.script_globals[script_idx] = val.clone();
             }
@@ -2390,7 +2405,7 @@ impl Vm {
                 )));
             }
             // M:N helper：先读任务开始时拉下的本地槽，避免每条 LoadGlobal 抢 SharedMap。
-            if let Some(script_idx) = self.script_global_names.iter().position(|n| n == name) {
+            if let Some(&script_idx) = self.script_global_index.get(name) {
                 if let Some(v) = self.script_globals.get(script_idx) {
                     if !matches!(v, Value::None) {
                         return Ok(match v {
@@ -2413,7 +2428,7 @@ impl Vm {
                 }
             }
             // 热路径平行槽优先于 NewVar 的 none / 过期快照。
-            if let Some(script_idx) = self.script_global_names.iter().position(|n| n == name) {
+            if let Some(&script_idx) = self.script_global_index.get(name) {
                 if let Some(v) = self.script_globals.get(script_idx) {
                     if !matches!(v, Value::None) {
                         return Ok(match v {
@@ -6309,7 +6324,7 @@ impl Vm {
         if let Some(v) = self.live_script_fast_local(name) {
             return Ok(v);
         }
-        if let Some(idx) = self.script_global_names.iter().position(|n| n == name) {
+        if let Some(&idx) = self.script_global_index.get(name) {
             if let Some(v) = self.script_globals.get(idx) {
                 if !matches!(v, Value::None) {
                     return Ok(match v {
@@ -6484,7 +6499,7 @@ impl Vm {
             return Ok(());
         }
         if self.globals.remove(name).is_some() {
-            if let Some(idx) = self.script_global_names.iter().position(|n| n == name) {
+            if let Some(&idx) = self.script_global_index.get(name) {
                 if idx < self.script_globals.len() {
                     self.script_globals[idx] = Value::None;
                 }
@@ -7334,6 +7349,7 @@ impl Vm {
         self.variant_defs.replace_with(snap.variant_defs);
         self.script_global_names = snap.script_global_names;
         self.script_globals = snap.script_globals;
+        self.rebuild_script_global_index();
         self.script_frame_slots = snap.script_frame_slots;
         self.script_local_to_global = snap.script_local_to_global;
         self.lw_slots = snap.lw_slots;
@@ -9484,6 +9500,7 @@ impl Vm {
             nested_user_call_suspended: false,
             script_global_names: self.script_global_names.clone(),
             script_globals: self.script_globals.clone(),
+            script_global_index: self.script_global_index.clone(),
             script_frame_slots: self.script_frame_slots,
             script_local_to_global: self.script_local_to_global.clone(),
             local_fn_hot: Vec::new(),

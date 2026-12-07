@@ -37,19 +37,21 @@ fn spec_err(spec: &str, detail: &str) -> RuntimeError {
     RuntimeError::value_err(format!("invalid format spec '{spec}': {detail}"))
 }
 
-/// 模板片段：普通文本，或 `{...}` 占位符（`body` 为花括号内原文）。
-pub(crate) enum TemplatePiece {
-    Text(String),
-    Field(String),
+/// 模板片段：普通文本（无转义时借用原串），或 `{...}` 占位符。
+pub(crate) enum TemplatePiece<'a> {
+    Text(std::borrow::Cow<'a, str>),
+    Field(&'a str),
 }
 
 /// 扫描 `{}` 模板：处理 `{{`/`}}` 转义、引号与嵌套花括号，返回文本/占位符序列。
 ///
 /// `stdlib.format` 与 f-string 属于同一类「花括号模板」文本；把扫描集中在这里，
 /// 调用方只需解释占位符 body（字段名、索引、`:spec`），不再各自维护状态机。
-pub(crate) fn scan_template(src: &str) -> Result<Vec<TemplatePiece>> {
+/// 无转义的文本段直接借用输入，避免为每段分配 `String`。
+pub(crate) fn scan_template(src: &str) -> Result<Vec<TemplatePiece<'_>>> {
     let mut pieces = Vec::new();
-    let mut text = String::new();
+    let mut text_start = 0usize;
+    let mut text_buf: Option<String> = None;
     let len = src.len();
     let mut i = 0usize;
     while i < len {
@@ -57,8 +59,16 @@ pub(crate) fn scan_template(src: &str) -> Result<Vec<TemplatePiece>> {
         match ch {
             '{' => {
                 if src[i + 1..].starts_with('{') {
-                    text.push('{');
+                    if text_buf.is_none() {
+                        text_buf = Some(src[text_start..i].to_string());
+                    } else if let Some(buf) = text_buf.as_mut() {
+                        buf.push_str(&src[text_start..i]);
+                    }
+                    if let Some(buf) = text_buf.as_mut() {
+                        buf.push('{');
+                    }
                     i += 2;
+                    text_start = i;
                     continue;
                 }
                 let body_start = i + 1;
@@ -97,28 +107,46 @@ pub(crate) fn scan_template(src: &str) -> Result<Vec<TemplatePiece>> {
                 let Some(close) = close else {
                     return Err(RuntimeError::value_err("unmatched '{'"));
                 };
-                if !text.is_empty() {
-                    pieces.push(TemplatePiece::Text(std::mem::take(&mut text)));
+                if let Some(mut buf) = text_buf.take() {
+                    buf.push_str(&src[text_start..i]);
+                    pieces.push(TemplatePiece::Text(std::borrow::Cow::Owned(buf)));
+                } else if i > text_start {
+                    pieces.push(TemplatePiece::Text(std::borrow::Cow::Borrowed(
+                        &src[text_start..i],
+                    )));
                 }
-                pieces.push(TemplatePiece::Field(src[body_start..close].to_string()));
+                pieces.push(TemplatePiece::Field(&src[body_start..close]));
                 i = close + 1;
+                text_start = i;
             }
             '}' => {
                 if src[i + 1..].starts_with('}') {
-                    text.push('}');
+                    if text_buf.is_none() {
+                        text_buf = Some(src[text_start..i].to_string());
+                    } else if let Some(buf) = text_buf.as_mut() {
+                        buf.push_str(&src[text_start..i]);
+                    }
+                    if let Some(buf) = text_buf.as_mut() {
+                        buf.push('}');
+                    }
                     i += 2;
+                    text_start = i;
                 } else {
                     return Err(RuntimeError::value_err("unmatched '}'"));
                 }
             }
             _ => {
-                text.push(ch);
                 i += ch.len_utf8();
             }
         }
     }
-    if !text.is_empty() {
-        pieces.push(TemplatePiece::Text(text));
+    if let Some(mut buf) = text_buf.take() {
+        buf.push_str(&src[text_start..]);
+        pieces.push(TemplatePiece::Text(std::borrow::Cow::Owned(buf)));
+    } else if text_start < len {
+        pieces.push(TemplatePiece::Text(std::borrow::Cow::Borrowed(
+            &src[text_start..],
+        )));
     }
     Ok(pieces)
 }

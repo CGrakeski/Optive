@@ -102,12 +102,32 @@ fn coll_window(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::List(Shared::new(out)))
 }
 
-/// key 回调返回值的比较规则：数字按数值，其余仍按显示串。
-/// 这样 `sorted(xs, |n| n)` 能得到数值序，而默认（无 key）保持历史字典序语义。
-fn compare_keys(a: &Value, b: &Value) -> std::cmp::Ordering {
-    match (a, b) {
-        (Value::Num(x), Value::Num(y)) => x.to_rational().cmp(&y.to_rational()),
-        _ => a.print_string().cmp(&b.print_string()),
+/// 预计算的排序键：数字保留精确有理数（按数值比较），其余按显示串。
+/// 同时保留显示串，使「数字 vs 非数字」的混合比较与历史语义一致。
+struct SortKey {
+    numeric: Option<num_rational::BigRational>,
+    text: String,
+}
+
+impl SortKey {
+    fn of(value: &Value) -> Self {
+        match value {
+            Value::Num(n) => Self {
+                numeric: Some(n.to_rational()),
+                text: n.to_string(),
+            },
+            other => Self {
+                numeric: None,
+                text: other.print_string(),
+            },
+        }
+    }
+
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (&self.numeric, &other.numeric) {
+            (Some(a), Some(b)) => a.cmp(b),
+            _ => self.text.cmp(&other.text),
+        }
     }
 }
 
@@ -129,16 +149,17 @@ fn coll_sorted(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let items = materialize_iter(vm, &args[0])?;
     let Some(key) = key else {
         let mut items = items;
-        items.sort_by_key(Value::print_string);
+        // 每元素只算一次显示串，避免比较器里反复分配。
+        items.sort_by_cached_key(Value::print_string);
         return Ok(Value::List(Shared::new(items)));
     };
-    // 先算好每个元素的 key，避免比较器里反复调用用户函数（且不能返回 Result）。
+    // 先算好每个元素的键，避免比较器里反复调用用户函数或分配字符串。
     let mut keyed = Vec::with_capacity(items.len());
     for item in items {
         let k = vm.call_user_function(key.clone(), vec![item.clone()])?;
-        keyed.push((k, item));
+        keyed.push((SortKey::of(&k), item));
     }
-    keyed.sort_by(|a, b| compare_keys(&a.0, &b.0));
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(Value::List(Shared::new(
         keyed.into_iter().map(|(_, v)| v).collect(),
     )))
@@ -160,26 +181,36 @@ fn coll_extreme(vm: &mut Vm, args: &[Value], name: &str, want_max: bool) -> Resu
 
     let key = optional_key(name, args)?;
     let items = materialize_iter(vm, &args[0])?;
+    let empty = || crate::error::RuntimeError::msg(format!("{name} of empty"));
     let Some(key) = key else {
-        return items
-            .into_iter()
-            .reduce(|a, b| {
-                let ord = a.print_string().cmp(&b.print_string());
-                if (want_max && ord == Ordering::Less) || (!want_max && ord == Ordering::Greater) {
-                    b
-                } else {
-                    a
+        // 无 key 时按显示串取极值；每个元素只分配一次字符串。
+        let mut best: Option<(String, Value)> = None;
+        for item in items {
+            let k = item.print_string();
+            let take = match &best {
+                None => true,
+                Some((bk, _)) => {
+                    if want_max {
+                        k > *bk
+                    } else {
+                        k < *bk
+                    }
                 }
-            })
-            .ok_or_else(|| crate::error::RuntimeError::msg(format!("{name} of empty")));
+            };
+            if take {
+                best = Some((k, item));
+            }
+        }
+        return best.map(|(_, v)| v).ok_or_else(empty);
     };
-    let mut best: Option<(Value, Value)> = None;
+    let mut best: Option<(SortKey, Value)> = None;
     for item in items {
         let k = vm.call_user_function(key.clone(), vec![item.clone()])?;
+        let k = SortKey::of(&k);
         let take = match &best {
             None => true,
             Some((bk, _)) => {
-                let ord = compare_keys(&k, bk);
+                let ord = k.cmp(bk);
                 (want_max && ord == Ordering::Greater) || (!want_max && ord == Ordering::Less)
             }
         };
@@ -187,8 +218,7 @@ fn coll_extreme(vm: &mut Vm, args: &[Value], name: &str, want_max: bool) -> Resu
             best = Some((k, item));
         }
     }
-    best.map(|(_, v)| v)
-        .ok_or_else(|| crate::error::RuntimeError::msg(format!("{name} of empty")))
+    best.map(|(_, v)| v).ok_or_else(empty)
 }
 
 fn coll_min(vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -355,9 +385,11 @@ fn coll_count(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         ));
     }
     let needle = &args[1];
+    // 被查找值的显示串只算一次。
+    let needle_text = needle.print_string();
     let mut n = 0i64;
     for item in materialize_iter(vm, &args[0])? {
-        if item.print_string() == needle.print_string() {
+        if item.print_string() == needle_text {
             n += 1;
         }
     }
