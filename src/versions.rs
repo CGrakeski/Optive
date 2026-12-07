@@ -25,30 +25,20 @@ pub fn bytecode_cache_version() -> String {
 }
 
 /// `requires_optive` 约束：`1.2.3` 或 `>=1.2.3`。
+///
+/// 版本号解析与比较统一交给 `crate::semver`，不再在 lib 里维护第二套三元组解析。
 pub fn satisfies_requires_optive(req: &str, current: &str) -> Result<bool, String> {
-    let req = req.trim();
-    let current = parse_triple(current)?;
-    if let Some(min) = req.strip_prefix(">=") {
-        return Ok(current >= parse_triple(min)?);
+    let current = crate::semver::parse_version(current)?;
+    let req = crate::semver::parse_req(req)?;
+    match req {
+        // `requires_optive` 只接受精确版本或 `>=`；其余约束形式不在契约内。
+        crate::semver::VersionReq::Exact(_)
+        | crate::semver::VersionReq::Cmp {
+            op: crate::semver::CmpOp::Ge,
+            ..
+        } => Ok(req.matches(&current)),
+        _ => Err("`requires_optive` only accepts an exact version or `>=`".to_string()),
     }
-    Ok(current == parse_triple(req)?)
-}
-
-fn parse_triple(raw: &str) -> Result<(u64, u64, u64), String> {
-    let raw = raw.trim().trim_start_matches('v');
-    let mut parts = raw.split('.');
-    let major = parse_part(parts.next(), raw)?;
-    let minor = parse_part(parts.next(), raw)?;
-    let patch = parse_part(parts.next(), raw)?;
-    if parts.next().is_some() {
-        return Err(format!("too many version components in `{raw}`"));
-    }
-    Ok((major, minor, patch))
-}
-
-fn parse_part(part: Option<&str>, raw: &str) -> Result<u64, String> {
-    let part = part.ok_or_else(|| format!("invalid version `{raw}`"))?;
-    part.parse().map_err(|_| format!("invalid version `{raw}`"))
 }
 
 pub fn language_compatible(declared: &str) -> bool {

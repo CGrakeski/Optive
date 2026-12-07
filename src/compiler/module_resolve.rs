@@ -169,7 +169,7 @@ pub fn import_bind_name(path: &str, path_is_string: bool, alias: Option<&str>) -
             .unwrap_or("module")
             .to_string();
     }
-    path.split('.').next_back().unwrap_or(path).to_string()
+    crate::paths::last_segment(path).to_string()
 }
 
 #[cfg(test)]

@@ -31,51 +31,42 @@ pub(super) fn format_format(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     }
     let tmpl = expect_text("format", args, 0)?;
     let values = &args[1..];
+    // 模板扫描与 `{…:spec}` 渲染复用 runtime 的实现，避免在 stdlib 里再维护一套花括号状态机。
+    let pieces = crate::runtime::format_spec::scan_template(&tmpl)
+        .map_err(|e| crate::error::RuntimeError::value_err(format!("format: {}", e.message())))?;
     let mut result = String::new();
-    let chars: Vec<char> = tmpl.chars().collect();
-    let mut i = 0;
     let mut auto_idx = 0usize;
-    while i < chars.len() {
-        if chars[i] == '{' {
-            if i + 1 < chars.len() && chars[i + 1] == '{' {
-                result.push('{');
-                i += 2;
-                continue;
-            }
-            let close = chars[i + 1..]
-                .iter()
-                .position(|&c| c == '}')
-                .map(|p| i + 1 + p)
-                .ok_or_else(|| crate::error::RuntimeError::value_err("format: unmatched '{'"))?;
-            let inner: String = chars[i + 1..close].iter().collect();
-            let idx = if inner.is_empty() {
-                let n = auto_idx;
-                auto_idx += 1;
-                n
-            } else {
-                inner.parse::<usize>().map_err(|_| {
+    for piece in pieces {
+        match piece {
+            crate::runtime::format_spec::TemplatePiece::Text(text) => result.push_str(&text),
+            crate::runtime::format_spec::TemplatePiece::Field(body) => {
+                let (field, spec) = match body.split_once(':') {
+                    Some((field, spec)) => (field, Some(spec)),
+                    None => (body.as_str(), None),
+                };
+                let idx = if field.is_empty() {
+                    let n = auto_idx;
+                    auto_idx += 1;
+                    n
+                } else {
+                    field.parse::<usize>().map_err(|_| {
+                        crate::error::RuntimeError::value_err(format!(
+                            "format: invalid field {{{field}}}"
+                        ))
+                    })?
+                };
+                let v = values.get(idx).ok_or_else(|| {
                     crate::error::RuntimeError::value_err(format!(
-                        "format: invalid field {{{inner}}}"
+                        "format: missing argument {{{idx}}}"
                     ))
-                })?
-            };
-            let v = values.get(idx).ok_or_else(|| {
-                crate::error::RuntimeError::value_err(format!("format: missing argument {{{idx}}}"))
-            })?;
-            result.push_str(&v.print_string());
-            i = close + 1;
-        } else if chars[i] == '}' {
-            if i + 1 < chars.len() && chars[i + 1] == '}' {
-                result.push('}');
-                i += 2;
-                continue;
+                })?;
+                match spec {
+                    Some(spec) => result.push_str(
+                        &crate::runtime::format_spec::format_value_with_spec(v, spec)?,
+                    ),
+                    None => result.push_str(&v.print_string()),
+                }
             }
-            return Err(crate::error::RuntimeError::value_err(
-                "format: unmatched '}'",
-            ));
-        } else {
-            result.push(chars[i]);
-            i += 1;
         }
     }
     Ok(Value::Text(result))

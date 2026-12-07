@@ -1567,7 +1567,7 @@ fn check_try_del_target(
 fn try_type_channel(expr: &Expr) -> Option<&str> {
     match &expr.kind {
         ExprKind::Var(name) => {
-            let leaf = name.rsplit('.').next().unwrap_or(name);
+            let leaf = crate::paths::last_segment(name);
             matches!(leaf, "Result" | "Option").then_some(leaf)
         }
         ExprKind::Member { field, .. } if matches!(field.as_str(), "Result" | "Option") => {
@@ -1797,7 +1797,7 @@ fn unused_imports(stmts: &Block, diags: &mut Vec<Diagnostic>) {
         match &st.stmt {
             Stmt::Import { path, alias, .. } => {
                 let key = alias.as_deref().unwrap_or(path.as_str());
-                let short = key.rsplit('.').next().unwrap_or(key);
+                let short = crate::paths::last_segment(key);
                 imports.push((short.to_string(), st.line, st.column));
             }
             Stmt::Use { items, .. } => {
@@ -2417,7 +2417,7 @@ fn statement_binding_names(stmt: &Stmt) -> Vec<String> {
         Stmt::DestructDecl { pattern, .. } => destruct_binding_names(pattern),
         Stmt::Import { path, alias, .. } => {
             let local = alias.as_deref().unwrap_or(path);
-            vec![local.rsplit('.').next().unwrap_or(local).to_string()]
+            vec![crate::paths::last_segment(local).to_string()]
         }
         Stmt::Use { items, .. } => items
             .iter()
@@ -2443,7 +2443,7 @@ fn bind_stmt_names(stmt: &Stmt, scope: &mut HashSet<String>) {
         }
         Stmt::Import { path, alias, .. } => {
             let key = alias.as_deref().unwrap_or(path.as_str());
-            scope.insert(key.rsplit('.').next().unwrap_or(key).to_string());
+            scope.insert(crate::paths::last_segment(key).to_string());
         }
         Stmt::Use { items, .. } => {
             for it in items {

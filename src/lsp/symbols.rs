@@ -1005,7 +1005,7 @@ fn walk_import(st: &LocatedStmt, lo: usize, hi: usize, idx: &mut FileIndex) {
             .and_then(|s| s.to_str())
             .unwrap_or(key)
     } else {
-        key.rsplit('.').next().unwrap_or(key)
+        crate::paths::last_segment(key)
     };
     push_sym(
         idx,
@@ -1673,7 +1673,7 @@ pub fn import_path_for_name<'a>(program: &'a Program, name: &str) -> Option<&'a 
                     .and_then(|s| s.to_str())
                     .unwrap_or(key)
             } else {
-                key.rsplit('.').next().unwrap_or(key)
+                crate::paths::last_segment(key)
             };
             if key == name {
                 return Some(path.as_str());

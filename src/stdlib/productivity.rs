@@ -165,10 +165,17 @@ fn console_style(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::Text(format!("\u{1b}[{code}m{text}\u{1b}[0m")))
 }
 
+/// ANSI SGR 转义（`\x1b[...m`）。正则只编译一次，避免每次 `strip_ansi` 都重建。
+fn ansi_escape_regex() -> &'static regex::Regex {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new("\\x1b\\[[0-9;]*m").expect("ANSI escape regex is valid"))
+}
+
 fn console_strip_ansi(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let text = expect_text("console.strip_ansi", args, 0)?;
-    let re = regex::Regex::new("\\x1b\\[[0-9;]*m").map_err(|e| RuntimeError::msg(e.to_string()))?;
-    Ok(Value::Text(re.replace_all(&text, "").into_owned()))
+    Ok(Value::Text(
+        ansi_escape_regex().replace_all(&text, "").into_owned(),
+    ))
 }
 
 fn console_width(_vm: &mut Vm, args: &[Value]) -> Result<Value> {

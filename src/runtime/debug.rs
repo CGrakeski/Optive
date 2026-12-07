@@ -627,6 +627,19 @@ fn take_break_clause<'a>(trail: &'a str, kw: &str) -> Option<(&'a str, &'a str)>
     }
 }
 
+/// 解析 `[file:]line` 定位；纯数字时 `file` 为空串。
+///
+/// `break` 规格与调试器 `delete` 等命令共用这一处定位解析。
+#[must_use]
+pub fn parse_file_line(loc: &str) -> Option<(&str, usize)> {
+    let loc = loc.trim();
+    if let Ok(line) = loc.parse::<usize>() {
+        return Some(("", line));
+    }
+    let (file, line) = loc.rsplit_once(':')?;
+    Some((file, line.parse().ok()?))
+}
+
 /// 解析 `break` 规格：`[file:]N [if <expr>] [log <expr>]`（顺序不限，可同时出现）。
 #[must_use]
 pub fn parse_break_spec(spec: &str) -> Option<(String, usize, Option<String>, Option<String>)> {
@@ -657,11 +670,6 @@ pub fn parse_break_spec(spec: &str) -> Option<(String, usize, Option<String>, Op
             return None;
         }
     }
-    let (file, line) = if let Ok(line) = loc_part.parse::<usize>() {
-        (String::new(), line)
-    } else {
-        let (file_part, line_s) = loc_part.rsplit_once(':')?;
-        (file_part.to_string(), line_s.parse().ok()?)
-    };
-    Some((file, line, condition, log))
+    let (file, line) = parse_file_line(loc_part)?;
+    Some((file.to_string(), line, condition, log))
 }

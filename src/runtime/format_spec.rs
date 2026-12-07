@@ -37,6 +37,92 @@ fn spec_err(spec: &str, detail: &str) -> RuntimeError {
     RuntimeError::value_err(format!("invalid format spec '{spec}': {detail}"))
 }
 
+/// 模板片段：普通文本，或 `{...}` 占位符（`body` 为花括号内原文）。
+pub(crate) enum TemplatePiece {
+    Text(String),
+    Field(String),
+}
+
+/// 扫描 `{}` 模板：处理 `{{`/`}}` 转义、引号与嵌套花括号，返回文本/占位符序列。
+///
+/// `stdlib.format` 与 f-string 属于同一类「花括号模板」文本；把扫描集中在这里，
+/// 调用方只需解释占位符 body（字段名、索引、`:spec`），不再各自维护状态机。
+pub(crate) fn scan_template(src: &str) -> Result<Vec<TemplatePiece>> {
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let len = src.len();
+    let mut i = 0usize;
+    while i < len {
+        let ch = src[i..].chars().next().expect("index at char boundary");
+        match ch {
+            '{' => {
+                if src[i + 1..].starts_with('{') {
+                    text.push('{');
+                    i += 2;
+                    continue;
+                }
+                let body_start = i + 1;
+                let mut j = body_start;
+                let mut depth = 0usize;
+                let mut quote: Option<char> = None;
+                let mut escaped = false;
+                let mut close = None;
+                while j < len {
+                    let inner = src[j..].chars().next().expect("index at char boundary");
+                    if let Some(q) = quote {
+                        if escaped {
+                            escaped = false;
+                        } else if inner == '\\' {
+                            escaped = true;
+                        } else if inner == q {
+                            quote = None;
+                        }
+                        j += inner.len_utf8();
+                        continue;
+                    }
+                    match inner {
+                        '"' | '\'' => quote = Some(inner),
+                        '{' => depth += 1,
+                        '}' => {
+                            if depth == 0 {
+                                close = Some(j);
+                                break;
+                            }
+                            depth -= 1;
+                        }
+                        _ => {}
+                    }
+                    j += inner.len_utf8();
+                }
+                let Some(close) = close else {
+                    return Err(RuntimeError::value_err("unmatched '{'"));
+                };
+                if !text.is_empty() {
+                    pieces.push(TemplatePiece::Text(std::mem::take(&mut text)));
+                }
+                pieces.push(TemplatePiece::Field(src[body_start..close].to_string()));
+                i = close + 1;
+            }
+            '}' => {
+                if src[i + 1..].starts_with('}') {
+                    text.push('}');
+                    i += 2;
+                } else {
+                    return Err(RuntimeError::value_err("unmatched '}'"));
+                }
+            }
+            _ => {
+                text.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+    if !text.is_empty() {
+        pieces.push(TemplatePiece::Text(text));
+    }
+    Ok(pieces)
+}
+
 fn parse_spec(spec: &str) -> Result<Spec> {
     let mut s = Spec {
         fill: ' ',

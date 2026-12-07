@@ -134,7 +134,7 @@ impl Cx {
     }
 
     fn is_user_bound_path(&self, path: &str) -> bool {
-        let head = path.split('.').next().unwrap_or(path);
+        let head = crate::paths::first_segment(path);
         self.user_bindings
             .iter()
             .rev()
@@ -265,7 +265,7 @@ fn hoist_stmt(stmt: &Stmt, cx: &mut Cx) {
         Stmt::ProtocolDecl { name, .. } => cx.define(name.clone()),
         Stmt::Import { path, alias, .. } => {
             let key = alias.as_deref().unwrap_or(path.as_str());
-            let short = key.rsplit('.').next().unwrap_or(key);
+            let short = crate::paths::last_segment(key);
             cx.define(short.to_string());
             if let Some(m) = std_module(path) {
                 cx.define_std_binding(short.to_string(), StdBinding::Module(m));

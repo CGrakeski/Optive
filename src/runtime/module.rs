@@ -891,7 +891,7 @@ fn try_load_bundle_file(vm: &mut Vm, path: &str) -> Result<Option<Value>> {
     let Some(current) = vm.source_file.strip_prefix("bundle:") else {
         return Ok(None);
     };
-    let Some((_package, current_module)) = current.split_once(':') else {
+    let Some((_package, current_module)) = crate::paths::split_package_module(current) else {
         return Ok(None);
     };
     let package_id = vm.current_package_id.clone();

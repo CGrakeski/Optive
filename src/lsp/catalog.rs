@@ -1004,6 +1004,10 @@ pub struct Parameter {
     pub optional: bool,
     pub variadic: bool,
     pub keyword_only: bool,
+    /// 参数在签名 `label` 中的字节起始位置（已去掉首尾空白）。
+    pub start: usize,
+    /// 参数在签名 `label` 中的字节结束位置（不含）。
+    pub end: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1064,6 +1068,8 @@ impl Signature {
             if (c == ',' && depth == 0) || index == end {
                 let part = label[part_start..index].trim();
                 if !part.is_empty() {
+                    let raw = &label[part_start..index];
+                    let trimmed_start = part_start + raw.len() - raw.trim_start().len();
                     let variadic = part.starts_with('*');
                     let dynamic = part == "...";
                     result.dynamic |= dynamic;
@@ -1083,6 +1089,8 @@ impl Signature {
                             || part.contains('='),
                         variadic: variadic || dynamic,
                         keyword_only,
+                        start: trimmed_start,
+                        end: trimmed_start + part.len(),
                     });
                     keyword_only |= variadic;
                 }

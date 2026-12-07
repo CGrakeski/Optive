@@ -12,9 +12,11 @@ pub mod dap;
 pub mod embed;
 pub mod frontend;
 pub mod lsp;
+pub mod paths;
 pub mod rpc;
 pub mod runtime;
 pub mod semantic;
+pub mod semver;
 pub mod stdlib;
 pub mod versions;
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use optive::debug::{
     self, debug_set, eval_in_paused_vm, format_location, format_source_window, list_fibers,
-    list_locals, parse_break_spec, reason_label, stack_frames, DebugState, StepFocus, StepMode,
-    StopReason,
+    list_locals, parse_break_spec, parse_file_line, reason_label, stack_frames, DebugState,
+    StepFocus, StepMode, StopReason,
 };
 use optive::opcode::Instruction;
 use optive::shared::Shared;
@@ -349,17 +349,13 @@ fn run_debug_session(
                         } else {
                             println!("No breakpoint at line {line}");
                         }
-                    } else if let Some((file_part, line_s)) = spec.rsplit_once(':') {
-                        if let Ok(line) = line_s.parse::<usize>() {
-                            if state.borrow_mut().remove_line_breakpoint(file_part, line) {
-                                println!("Deleted breakpoint at {file_part}:{line}");
-                            } else {
-                                println!("No breakpoint at {file_part}:{line}");
-                            }
-                        } else if state.borrow_mut().function_breakpoints.remove(&spec) {
-                            println!("Deleted function breakpoint {spec}");
+                    } else if let Some((file_part, line)) =
+                        parse_file_line(&spec).filter(|(file, _)| !file.is_empty())
+                    {
+                        if state.borrow_mut().remove_line_breakpoint(file_part, line) {
+                            println!("Deleted breakpoint at {file_part}:{line}");
                         } else {
-                            println!("No such breakpoint");
+                            println!("No breakpoint at {file_part}:{line}");
                         }
                     } else if state.borrow_mut().function_breakpoints.remove(&spec) {
                         println!("Deleted function breakpoint {spec}");

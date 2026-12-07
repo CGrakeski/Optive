@@ -18,7 +18,7 @@ use crate::token::{Token, TokenKind};
 
 use crate::api_registry::{
     handle_member_sig, handle_members, is_std_export, is_std_spec, split_std_spec, std_export_doc,
-    std_export_sig, std_module, std_module_doc, BUILTINS, PREDEFINED_GLOBALS, SNIPPETS,
+    std_export_sig, std_module, std_module_doc, Signature, BUILTINS, PREDEFINED_GLOBALS, SNIPPETS,
     STD_EXPORTS, STD_MODULES,
 };
 use crate::token::KEYWORDS;
@@ -549,7 +549,7 @@ fn definition_name(
     typed: &str,
     docs: &HashMap<String, String>,
 ) -> Json {
-    let name = typed.rsplit('.').next().unwrap_or(typed);
+    let name = crate::paths::last_segment(typed);
     let (idx, line_1) = source_index(source, lsp_line);
 
     if let Some((parent, exp)) = typed.rsplit_once('.') {
@@ -629,7 +629,7 @@ pub fn references_in(
         return json!([]);
     }
     let idx = index_source(source);
-    let last = typed.rsplit('.').next().unwrap_or(&typed);
+    let last = crate::paths::last_segment(&typed);
     let mut locs = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut push_loc = |turi: &str, line: usize, col: usize| {
@@ -695,9 +695,9 @@ fn use_refers(use_name: &str, typed: &str, last: &str) -> bool {
         return true;
     }
     if typed.contains('.') {
-        return use_name.rsplit('.').next() == Some(last);
+        return crate::paths::last_segment(use_name) == last;
     }
-    use_name.rsplit('.').next() == Some(last) && use_name.contains('.')
+    crate::paths::last_segment(use_name) == last && use_name.contains('.')
 }
 
 #[must_use]
@@ -829,92 +829,30 @@ fn resolve_signature(
 }
 
 fn params_from_label(label: &str) -> Vec<Json> {
-    let Some(byte_start) = label.find('(') else {
-        return Vec::new();
-    };
-    let mut params = Vec::new();
-    let body_start = byte_start + 1;
-    let mut part_start = body_start;
-    let mut paren = 0u32;
-    let mut bracket = 0u32;
-    let mut brace = 0u32;
-    let mut quote = None;
-    let mut escaped = false;
-
-    let mut push_part = |start: usize, end: usize| {
-        let raw = &label[start..end];
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed == "..." {
-            return;
-        }
-        let trimmed_start = start + raw.len().saturating_sub(raw.trim_start().len());
-        let trimmed_end = trimmed_start + trimmed.len();
-        params.push(json!({
-            "label": [
-                utf16_len(&label[..trimmed_start]),
-                utf16_len(&label[..trimmed_end])
-            ]
-        }));
-    };
-
-    for (relative, ch) in label[body_start..].char_indices() {
-        let offset = body_start + relative;
-        if let Some(active_quote) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == active_quote {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '"' | '\'' => quote = Some(ch),
-            '(' => paren += 1,
-            ')' if paren > 0 => paren -= 1,
-            ')' if bracket == 0 && brace == 0 => {
-                push_part(part_start, offset);
-                return params;
-            }
-            '[' => bracket += 1,
-            ']' => bracket = bracket.saturating_sub(1),
-            '{' => brace += 1,
-            '}' => brace = brace.saturating_sub(1),
-            ',' if paren == 0 && bracket == 0 && brace == 0 => {
-                push_part(part_start, offset);
-                part_start = offset + ch.len_utf8();
-            }
-            _ => {}
-        }
-    }
-    params
+    // 签名文本的解析统一由 `Signature::parse` 负责（含嵌套括号、引号、`*`/`?`/`=`）。
+    // 这里只把参数的字节范围换算成 LSP 使用的 UTF-16 偏移。
+    Signature::parse(label)
+        .parameters
+        .iter()
+        .filter(|p| p.name != "...")
+        .map(|p| {
+            json!({
+                "label": [
+                    utf16_len(&label[..p.start]),
+                    utf16_len(&label[..p.end])
+                ]
+            })
+        })
+        .collect()
 }
 
 fn param_names(label: &str) -> Vec<String> {
-    let Some(start) = label.find('(') else {
-        return Vec::new();
-    };
-    let Some(end) = label.rfind(')') else {
-        return Vec::new();
-    };
-    if end <= start + 1 {
-        return Vec::new();
-    }
-    label[start + 1..end]
-        .split(',')
-        .map(|p| p.trim())
-        .filter(|p| !p.is_empty() && *p != "...")
-        .map(|p| {
-            p.trim_start_matches('*')
-                .trim_end_matches('?')
-                .split(':')
-                .next()
-                .unwrap_or(p)
-                .trim()
-                .to_string()
-        })
-        .filter(|p| !p.is_empty())
+    // 与 params_from_label 一样复用统一签名解析，避免第二套手写括号扫描。
+    Signature::parse(label)
+        .parameters
+        .into_iter()
+        .filter(|p| p.name != "...")
+        .map(|p| p.name)
         .collect()
 }
 

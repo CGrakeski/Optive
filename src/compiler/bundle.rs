@@ -77,8 +77,7 @@ impl BundleImage {
             crate::bc_cache::decode_program(&payload.bytecode)
                 .map_err(|e| e.message().to_string())?;
             for dependency in &payload.dependencies {
-                let (package, module) = dependency
-                    .split_once(':')
+                let (package, module) = crate::paths::split_package_module(dependency)
                     .ok_or("invalid bundle dependency")?;
                 if self.get(package, module).is_none() {
                     return Err("bundle dependency is missing".into());

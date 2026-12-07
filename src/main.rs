@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod cli;
+mod semver;
 
 use std::env;
 use std::path::{Path, PathBuf};

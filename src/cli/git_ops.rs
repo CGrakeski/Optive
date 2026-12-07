@@ -223,8 +223,14 @@ fn spawn_syncer(bar: &ProgressBar, step: &StepShared, alive: &Arc<AtomicBool>) {
 /// - "<https://gitlab.com/group/sub/repo>" -> "repo"
 ///
 /// 仅允许单段安全目录名（字母数字、`.`、`_`、`-`），拒绝路径穿越。
+/// 去掉 URL 的尾部空白、结尾 `/` 与 `.git` 后缀。
+/// 仓库名提取与远端 key 比较都基于同一规范化结果。
+fn strip_url_suffix(url: &str) -> &str {
+    url.trim().trim_end_matches('/').trim_end_matches(".git")
+}
+
 fn extract_repo_name(url: &str) -> Result<String, Box<dyn Error>> {
-    let trimmed = url.trim_end_matches(".git");
+    let trimmed = strip_url_suffix(url);
     let name = if let Some(last_slash) = trimmed.rfind('/') {
         &trimmed[last_slash + 1..]
     } else if let Some(last_colon) = trimmed.rfind(':') {
@@ -458,7 +464,7 @@ pub fn origin_fetch_url(path: &std::path::Path) -> Option<String> {
 }
 
 fn remote_key(url: &str) -> String {
-    let t = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let t = strip_url_suffix(url);
     if t.starts_with("file://") {
         if let Some(p) = file_url_to_path(t) {
             let p = p.canonicalize().unwrap_or(p);
