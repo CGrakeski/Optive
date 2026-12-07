@@ -141,6 +141,8 @@ struct TaskRunCtx {
     host_pc: usize,
     host_line_map: Arc<Vec<usize>>,
     host_column_map: Arc<Vec<usize>>,
+    /// 任务切入前宿主的轻量函数归属；capture 时归还，避免宿主/任务串味。
+    host_lightweight_func: Option<Arc<FunctionObject>>,
 }
 
 /// 挂起任务的纤程快照。
@@ -171,6 +173,9 @@ pub(crate) struct TaskFiber {
     lw_depth: isize,
     lw_entry_pc: usize,
     lw_frame_slots: usize,
+    /// 任务挂起时正在执行的轻量函数；`pc` 是其 hot ops 流的索引。
+    /// 不随纤程保存的话，多任务下恢复会套用到其它函数的指令流上。
+    active_lightweight_func: Option<Arc<FunctionObject>>,
     /// 卸荷 FFI pending（随纤程迁移，不能只挂在 Vm 上）。
     ffi_wait: Option<std::sync::Arc<crate::ffi_pool::FfiPending>>,
     native_wait: Option<Arc<crate::runtime::io_pool::Pending>>,
@@ -9904,6 +9909,7 @@ impl Vm {
             host_pc: vm.pc,
             host_line_map: vm.active_line_map.clone(),
             host_column_map: vm.active_column_map.clone(),
+            host_lightweight_func: vm.active_lightweight_func.clone(),
         }
     }
 
@@ -10002,6 +10008,7 @@ impl Vm {
             lw_depth: self.lw_depth as isize - ctx.stop_lw_depth as isize,
             lw_entry_pc: self.lw_entry_pc,
             lw_frame_slots: self.lw_frame_slots,
+            active_lightweight_func: self.active_lightweight_func.clone(),
             ffi_wait: self.ffi_wait.take(),
             native_wait: self.native_wait.take(),
             retry_poll: self.pending_poll_retry.take(),
@@ -10022,12 +10029,17 @@ impl Vm {
         self.pc = ctx.host_pc;
         self.active_line_map = ctx.host_line_map.clone();
         self.active_column_map = ctx.host_column_map.clone();
+        // 归还宿主的轻量函数归属：任务期间它被 setup/is_prime 等改写，
+        // 宿主继续执行模块 hot 流时必须用自己切入前的值。
+        self.active_lightweight_func = ctx.host_lightweight_func.clone();
 
         fiber
     }
 
     fn install_fiber(&mut self, task: Shared<TaskInner>, mut fiber: TaskFiber) {
         let ctx = Self::snapshot_task_ctx(task, self);
+        // 宿主切入前的轻量函数归属（snapshot 记录），任务 return 时应归还宿主。
+        let host_lightweight_func = ctx.host_lightweight_func.clone();
 
         // 纤程可能从其它 worker 迁来：最底帧的 saved_* 仍是旧宿主（helper 上常为空）。
         // 改写为当前宿主，这样任务 return 时 restore_user_call_frame 不会清掉主模块代码。
@@ -10038,6 +10050,7 @@ impl Vm {
             frame.saved_pc = self.pc;
             frame.saved_line_map = Some(self.active_line_map.clone());
             frame.saved_column_map = Some(self.active_column_map.clone());
+            frame.saved_lightweight_func = host_lightweight_func;
             // 与 saved_code 相同：底帧的 lw 水位属于当前宿主，不是旧 worker。
             frame.saved_lw_depth = self.lw_depth;
             frame.saved_lw_base = self.lw_base;
@@ -10107,6 +10120,9 @@ impl Vm {
         }
         self.lw_entry_pc = fiber.lw_entry_pc;
         self.lw_frame_slots = fiber.lw_frame_slots;
+        // 恢复任务挂起时的轻量函数归属：`pc` 是该函数 hot ops 流的索引。
+        // 多任务下若沿用宿主/其它任务残留值，会把 pc 套到错误指令流上执行。
+        self.active_lightweight_func = fiber.active_lightweight_func.take();
         self.ffi_wait = fiber.ffi_wait.take();
         self.native_wait = fiber.native_wait.take();
         self.sync_wait_resume = fiber.sync_wait_resume.take();

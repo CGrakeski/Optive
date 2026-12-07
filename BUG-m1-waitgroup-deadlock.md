@@ -1,6 +1,6 @@
 # Bug 报告：M:1 下 `WaitGroup` + `Mutex` 并行脚本死锁
 
-- **状态**：已稳定复现、已定位触发条件、**未修复**（根因待确认）
+- **状态**：**已修复**（2026-12-08，根因已证实并落地，见第 13 节）
 - **记录时间**：2026-12-08
 - **是否本次改动引入**：**否**（在 `117ebdd` 上同样复现，见"回归验证"）
 - **发现途径**：`cargo bench --bench optive` 首次成功运行后，`parallel_primes_to_10001` / `parallel_primes_to_50001` 在 `workers=1` 之外的参数下崩溃
@@ -214,3 +214,30 @@ loop (100000) { sum = sum + 1 }   // RuntimeError: cannot assign to const bindin
 | `function_call_loop(50_000)` | 8.6 ms |
 | `channel_ping`（workers=1/4） | 101 ms / 176 ms |
 | `parallel_primes_to_10001/workers=1` | **失败（本 bug）** |
+
+---
+
+## 13. 根因（已证实）与修复（2026-12-08）
+
+**根因不在锁或调度器，而是纤程快照漏掉了 `active_lightweight_func`。**
+
+排查结论（带日志实证）：
+
+1. 死锁瞬间 `ready=0 fibers=0`、从未发生锁阻塞——8 个任务全部以异常失败（`no attribute get` / `comparison requires num`），`wg.done()` 未执行，`wg.wait()` 才报死锁。报告第 7 节假设 A/B/C 均不成立。
+2. 失败任务在挂起前**已经跑错指令流**：任务在轻量函数 `is_prime` 内时间片挂起时，`self.pc` 是 **is_prime 的 hot ops 流索引**，而 `capture_fiber` 只保存了 `code/hot_ops/hot_args`，没保存 `active_lightweight_func`（hot 循环用它选择 `ops` 来源）。
+3. `WORKERS=1` 时挂起→恢复之间无人改写该字段，残留值恰好正确 → 侥幸通过；`WORKERS>1` 时其它任务的运行把它改成自己的函数（或 None），恢复的 `pc=18` 被套到**别的函数的指令流**上 → 伪错误 → 任务死亡 → 死锁。
+4. 这解释了触发矩阵：需要"工作量足够大（能在轻量函数内挂起）+ 多任务（挂起与恢复之间有其它任务运行）"。
+
+**修复（`src/runtime/vm.rs`）**：
+
+- `TaskFiber` 新增 `active_lightweight_func` 字段；`capture_fiber` 保存。
+- `install_fiber` 恢复该字段（多任务/跨 worker 迁移下恢复的 `pc` 与指令流重新对齐）。
+- `TaskRunCtx` 新增 `host_lightweight_func`；`capture_fiber` 把宿主的该字段归还为切入前快照值（任务运行期间它被任务的 setup/轻量调用改写，宿主继续执行模块 hot 流需要自己的值）。
+- `install_fiber` 迁移改写底帧时同步改写 `saved_lightweight_func`（与 `saved_code` 等同一套"底帧 saved_* 属于当前宿主"语义，覆盖 M:N 跨 worker 场景）。
+
+**验证**：
+
+- 原 8 组触发矩阵（含 `TO=50001`）在 M:1 下全部 `ok`，且多 worker 与 `WORKERS=1` 结果一致。
+- `tests/m1_repeat_probe.rs` 已转为正式回归用例 `tests/vm_m1_lock_waitgroup.rs`（3 个用例：死锁矩阵、小工作量组合、锁内跨挂起），临时诊断测试已删除。
+- `cargo bench --bench optive` 的 `parallel_primes_to_10001` workers={1,4} 实测可完成（workers=4 修复前必死锁）。
+- 相关回归批次全部通过：`vm_concurrency` / `vm_mn_parallel` / `vm_gc_mn` / `go_calls` / `vm_generators` / `stack_balance` / `timed_waits` / `cancel_flag` / `blocking_io` / `vm_ffi_parallel` 等。
