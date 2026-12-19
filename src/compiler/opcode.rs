@@ -1017,6 +1017,8 @@ pub struct FunctionObject {
     pub source: Option<Arc<str>>,
     /// 定义本函数时的文件名。
     pub source_file: String,
+    /// JIT 热点计数与编译状态（每个 `FunctionObject` 克隆共享）。
+    pub jit: Arc<crate::jit::JitFunction>,
 }
 
 impl FunctionObject {
@@ -1138,6 +1140,7 @@ impl FunctionObject {
             module_env: None,
             source: None,
             source_file: "<script>".into(),
+            jit: Arc::new(crate::jit::JitFunction::new()),
         }
     }
 }

@@ -11,6 +11,7 @@ pub mod custom;
 pub mod dap;
 pub mod embed;
 pub mod frontend;
+pub mod jit;
 pub mod lsp;
 pub mod paths;
 pub mod rpc;

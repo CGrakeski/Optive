@@ -3169,6 +3169,7 @@ impl Generator {
             module_env,
             source: None,
             source_file: "<script>".into(),
+            jit: Arc::new(crate::jit::JitFunction::new()),
         };
         Ok(func)
     }

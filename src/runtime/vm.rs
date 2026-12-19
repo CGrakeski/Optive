@@ -984,6 +984,8 @@ pub struct Vm {
     pub(crate) host_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub metrics: Option<Shared<crate::metrics::Metrics>>,
     pub(crate) metrics_active: bool,
+    /// JIT 配置、热点状态与统计（M0：只计数；不改变解释执行）。
+    jit: crate::jit::JitVmState,
 }
 
 #[derive(Clone)]
@@ -1247,6 +1249,108 @@ impl Vm {
         self.mn.helper_runs()
     }
 
+    /// 覆盖 JIT 配置（测试 / 嵌入宿主）。对已启动的 helper worker 不追溯。
+    #[must_use]
+    pub fn with_jit_config(mut self, config: crate::jit::JitConfig) -> Self {
+        self.jit = crate::jit::JitVmState::new(config);
+        self
+    }
+
+    /// 当前 `Vm` 的 JIT 统计快照（M0：计数与资格判定）。
+    #[must_use]
+    pub fn jit_stats(&self) -> crate::jit::JitStats {
+        self.jit.stats()
+    }
+
+    /// 当前正在执行代码的所属函数：轻量自调用链看 `active_lightweight_func`，
+    /// 模块/重函数看 `func_stack` 顶。
+    #[inline]
+    fn current_code_function(&self) -> Option<&Arc<FunctionObject>> {
+        self.active_lightweight_func
+            .as_ref()
+            .or_else(|| self.func_stack.last())
+    }
+
+    /// 轻量 `CallSelf` 进入时记一次热点调用。
+    #[inline]
+    fn note_jit_call_current(&mut self) {
+        if !self.jit.enabled {
+            return;
+        }
+        self.jit.calls = self.jit.calls.saturating_add(1);
+        let became_hot = match self.current_code_function() {
+            Some(func) => func.jit.count_call(self.jit.config.tier1_threshold),
+            None => return,
+        };
+        if !became_hot {
+            return;
+        }
+        if let Some(func) = self.current_code_function().cloned() {
+            self.promote_jit_function(&func);
+        }
+    }
+
+    /// 已知被调函数时记一次热点调用。
+    #[inline]
+    fn note_jit_call_func(&mut self, func: &Arc<FunctionObject>) {
+        if !self.jit.enabled {
+            return;
+        }
+        self.jit.calls = self.jit.calls.saturating_add(1);
+        if func.jit.count_call(self.jit.config.tier1_threshold) {
+            self.promote_jit_function(func);
+        }
+    }
+
+    /// 预算耗尽时的循环采样：按当前函数累计，零逐指令开销。
+    fn note_jit_sample(&mut self) {
+        if !self.jit.enabled {
+            return;
+        }
+        self.jit.samples = self.jit.samples.saturating_add(1);
+        let pc = self.pc;
+        let became_hot = match self.current_code_function() {
+            Some(func) => func.jit.sample(pc, self.jit.config.loop_sample_threshold),
+            None => return,
+        };
+        if !became_hot {
+            return;
+        }
+        if let Some(func) = self.current_code_function().cloned() {
+            self.promote_jit_function(&func);
+        }
+    }
+
+    /// 热点升级点：M0 只做资格判定并记录状态；M1 在此提交编译请求。
+    fn promote_jit_function(&mut self, func: &Arc<FunctionObject>) {
+        self.jit.promotions = self.jit.promotions.saturating_add(1);
+        match crate::jit::lower::check_eligibility(func) {
+            Ok(()) => {
+                self.jit.eligible_hot = self.jit.eligible_hot.saturating_add(1);
+                if self.jit.config.trace {
+                    eprintln!(
+                        "[jit] hot function `{}` (calls={}, samples={}) eligible for lowering (backend pending)",
+                        func.name,
+                        func.jit.calls(),
+                        func.jit.samples()
+                    );
+                }
+            }
+            Err(reason) => {
+                func.jit.mark_unsupported();
+                self.jit.unsupported_hot = self.jit.unsupported_hot.saturating_add(1);
+                if self.jit.config.trace {
+                    eprintln!(
+                        "[jit] hot function `{}` (calls={}, samples={}) stays interpreted: {reason}",
+                        func.name,
+                        func.jit.calls(),
+                        func.jit.samples()
+                    );
+                }
+            }
+        }
+    }
+
     /// 覆盖协作切片预算（测试用；勿用进程级 `OPTIVE_SUSPEND_BUDGET`，以免污染并行测试）。
     pub fn with_suspend_budget(mut self, budget: usize) -> Self {
         let b = clamp_suspend_budget(budget);
@@ -1438,6 +1542,7 @@ impl Vm {
             host_cancel: None,
             metrics: None,
             metrics_active: false,
+            jit: crate::jit::JitVmState::new(crate::jit::JitConfig::from_env()),
         };
         let mn = MnScheduler::new(workers);
         mn.register_stealer(vm.local_worker.stealer());
@@ -2893,6 +2998,7 @@ impl Vm {
             ));
             return;
         }
+        self.note_jit_call_current();
         self.push_fast_ret(self.pc);
         let base = self.lw_sp;
         self.push_lw_base(base);
@@ -4471,6 +4577,7 @@ impl Vm {
             ));
             return;
         }
+        self.note_jit_call_current();
         self.push_fast_ret(self.pc);
         let base = self.lw_sp;
         self.push_lw_base(base);
@@ -4495,6 +4602,7 @@ impl Vm {
             ));
             return;
         }
+        self.note_jit_call_current();
         self.push_fast_ret(self.pc);
         let base = self.lw_sp;
         self.push_lw_base(base);
@@ -7681,6 +7789,9 @@ impl Vm {
             ));
         }
         let func = self.ensure_func_types_resolved(func)?;
+        if !reenter {
+            self.note_jit_call_func(&func);
+        }
         let args = self.apply_implicit_param_converts(&func, args)?;
         if self.active_exception.is_some() {
             return Ok(());
@@ -7838,6 +7949,7 @@ impl Vm {
             return Err(RuntimeError::msg("stack underflow"));
         }
 
+        self.note_jit_call_func(&func);
         self.func_stack.push(func.clone());
 
         let nslots = func.frame_slots.max(argc);
@@ -9603,6 +9715,7 @@ impl Vm {
             host_cancel: self.host_cancel.clone(),
             metrics: self.metrics.clone(),
             metrics_active: self.metrics_active,
+            jit: self.jit.fork(),
         }
     }
 
@@ -9858,6 +9971,7 @@ impl Vm {
             return;
         }
         self.budget_left = clamp_suspend_budget(self.suspend_budget);
+        self.note_jit_sample();
         if self.metrics_active {
             crate::metrics::sample(self);
         }

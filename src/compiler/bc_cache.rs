@@ -399,6 +399,7 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
             module_env,
             source: None,
             source_file,
+            jit: Arc::new(crate::jit::JitFunction::new()),
         },
     ))
 }
