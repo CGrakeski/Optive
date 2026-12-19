@@ -1576,14 +1576,24 @@ impl Vm {
             kind,
             argc: argc as u64,
         };
-        let entry = self
-            .jit
-            .call_targets
-            .entry(compiled.func_id)
-            .or_insert_with(|| crate::jit::JitCallTargetEntry {
-                func: func.clone(),
-                target: Box::new(target),
-            });
+        // 浅函数每次调用都会走到这里；目标未变化时不重复写 Box 与 HashMap。
+        let entry = match self.jit.call_targets.get(&compiled.func_id) {
+            Some(existing)
+                if existing.target.entry == target.entry
+                    && existing.target.kind == kind
+                    && existing.target.argc == target.argc =>
+            {
+                return &*existing.target as *const JitCallTarget as u64;
+            }
+            _ => self
+                .jit
+                .call_targets
+                .entry(compiled.func_id)
+                .or_insert_with(|| crate::jit::JitCallTargetEntry {
+                    func: func.clone(),
+                    target: Box::new(target),
+                }),
+        };
         entry.func = func.clone();
         // 更新稳定 Box 内的字段（地址不变，已缓存进 IC 的指针仍有效）。
         *entry.target = target;

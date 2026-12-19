@@ -493,6 +493,74 @@ impl<'a, 'b> Emitter<'a, 'b> {
         Ok(self.bcx.block_params(join)[0])
     }
 
+    /// 整数比较快路径：两侧都是内联整数时直接 `icmp` 并产出 tagged bool；
+    /// 其余表示（有理数 / 文本 / 容器）仍走 helper 或按原回退点回解释器。
+    fn lower_inline_int_compare(
+        &mut self,
+        symbol: RuntimeSymbol,
+        a: Value,
+        b: Value,
+        on_fail: BailoutId,
+    ) -> Result<Value, String> {
+        let op = match symbol {
+            RuntimeSymbol::Eq => CmpOp::Eq,
+            RuntimeSymbol::Ne => CmpOp::Ne,
+            RuntimeSymbol::Lt => CmpOp::Lt,
+            RuntimeSymbol::Le => CmpOp::Le,
+            RuntimeSymbol::Gt => CmpOp::Gt,
+            RuntimeSymbol::Ge => CmpOp::Ge,
+            _ => unreachable!("inline compare only handles comparisons"),
+        };
+        let fast = self.bcx.create_block();
+        let slow = self.bcx.create_block();
+        let join = self.bcx.create_block();
+        self.bcx.append_block_param(join, types::I64);
+
+        let a_int = self.bcx.ins().band_imm_s(a, 1);
+        let b_int = self.bcx.ins().band_imm_s(b, 1);
+        let a_is_int = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, a_int, 0);
+        let b_is_int = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, b_int, 0);
+        let both_int = self.bcx.ins().band(a_is_int, b_is_int);
+        self.bcx.ins().brif(both_int, fast, &[], slow, &[]);
+
+        self.bcx.switch_to_block(fast);
+        let x = self.bcx.ins().sshr_imm_s(a, 1);
+        let y = self.bcx.ins().sshr_imm_s(b, 1);
+        let cc = match op {
+            CmpOp::Eq => IntCC::Equal,
+            CmpOp::Ne => IntCC::NotEqual,
+            CmpOp::Lt => IntCC::SignedLessThan,
+            CmpOp::Le => IntCC::SignedLessThanOrEqual,
+            CmpOp::Gt => IntCC::SignedGreaterThan,
+            CmpOp::Ge => IntCC::SignedGreaterThanOrEqual,
+        };
+        let bit = self.bcx.ins().icmp(cc, x, y);
+        let ext = self.bcx.ins().uextend(types::I64, bit);
+        let shifted = self.bcx.ins().ishl_imm_s(ext, 1);
+        let tagged = self.bcx.ins().iadd_imm_s(shifted, 2);
+        self.bcx.ins().jump(join, &[BlockArg::Value(tagged)]);
+
+        self.bcx.switch_to_block(slow);
+        let ctx = self.ctx_ptr;
+        let sym = self.iconst(symbol as u64);
+        let call = self.bcx.ins().call(self.rt_binary, &[ctx, sym, a, b]);
+        let result = self.bcx.inst_results(call)[0];
+        let is_bail = self
+            .bcx
+            .ins()
+            .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
+        let bail_block = self.bcx.create_block();
+        let after = self.bcx.create_block();
+        self.bcx.ins().brif(is_bail, bail_block, &[], after, &[]);
+        self.bcx.switch_to_block(bail_block);
+        self.emit_bail_body(on_fail, None)?;
+        self.bcx.switch_to_block(after);
+        self.bcx.ins().jump(join, &[BlockArg::Value(result)]);
+
+        self.bcx.switch_to_block(join);
+        Ok(self.bcx.block_params(join)[0])
+    }
+
     fn store_slot(&mut self, slot: u32, value: Value) {
         let addr = self
             .bcx
@@ -716,6 +784,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     // 原 helper，保持与解释器完全一致的语义与错误。
                     let result =
                         self.lower_inline_int_runtime(*symbol, vals[0], vals[1], *on_fail)?;
+                    if let Some(dst) = dst {
+                        self.vregs.insert(*dst, result);
+                    }
+                } else if args.len() == 2
+                    && matches!(
+                        *symbol,
+                        RuntimeSymbol::Eq
+                            | RuntimeSymbol::Ne
+                            | RuntimeSymbol::Lt
+                            | RuntimeSymbol::Le
+                            | RuntimeSymbol::Gt
+                            | RuntimeSymbol::Ge
+                    )
+                {
+                    let result =
+                        self.lower_inline_int_compare(*symbol, vals[0], vals[1], *on_fail)?;
                     if let Some(dst) = dst {
                         self.vregs.insert(*dst, result);
                     }
