@@ -1368,14 +1368,20 @@ impl Parser {
             .collect();
         if !inline.is_empty() {
             let loc = expr.loc;
-            let callee = Expr::new(loc, ExprKind::Member {
-                object: Box::new(expr),
-                field: "bind".into(),
-            });
-            expr = Expr::new(loc, ExprKind::Call {
-                callee: Box::new(callee),
-                args: inline,
-            });
+            let callee = Expr::new(
+                loc,
+                ExprKind::Member {
+                    object: Box::new(expr),
+                    field: "bind".into(),
+                },
+            );
+            expr = Expr::new(
+                loc,
+                ExprKind::Call {
+                    callee: Box::new(callee),
+                    args: inline,
+                },
+            );
         }
         Ok(expr)
     }
@@ -1384,7 +1390,10 @@ impl Parser {
     /// with 列表支持语法糖：`name = 表达式` 内联绑定，等价于产物上的
     /// `.bind(name = 表达式)`（§3.4），返回值携带该表达式；卫生名列表
     /// 只允许裸名字，表达式恒为 `None`。
-    fn parse_quote_name_list(&mut self, is_with: bool) -> Result<Vec<(String, Option<Expr>)>, ParseError> {
+    fn parse_quote_name_list(
+        &mut self,
+        is_with: bool,
+    ) -> Result<Vec<(String, Option<Expr>)>, ParseError> {
         if is_with && !self.match_kind(TokenKind::KwWith) {
             return Ok(Vec::new());
         }
@@ -1395,7 +1404,10 @@ impl Parser {
         self.skip_newlines();
         let mut names = Vec::new();
         if !self.check(TokenKind::RParen) {
-            names.push((self.expect(TokenKind::Identifier, "expected name")?.value, None));
+            names.push((
+                self.expect(TokenKind::Identifier, "expected name")?.value,
+                None,
+            ));
             if is_with && self.match_kind(TokenKind::Assign) {
                 let value = self.parse_expr()?;
                 let last = names.last_mut().expect("just pushed");
@@ -1403,7 +1415,10 @@ impl Parser {
             }
             while self.match_kind(TokenKind::Comma) {
                 self.skip_newlines();
-                names.push((self.expect(TokenKind::Identifier, "expected name")?.value, None));
+                names.push((
+                    self.expect(TokenKind::Identifier, "expected name")?.value,
+                    None,
+                ));
                 if is_with && self.match_kind(TokenKind::Assign) {
                     let value = self.parse_expr()?;
                     let last = names.last_mut().expect("just pushed");

@@ -12,8 +12,6 @@ mod common;
 
 use common::{assert_list, assert_num, run_err};
 
-const IMPORTS: &str = "use std.bin.{ pack, unpack, calcsize }\n";
-
 #[test]
 fn calcsize_basic_layouts() {
     assert_num(

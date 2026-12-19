@@ -402,10 +402,10 @@ fn expand_stmt_exprs(ctx: &mut Expander<'_>, stmt: &mut Stmt) -> Result<()> {
         Stmt::Expr(e) => {
             expand_expr(ctx, e)?;
         }
-        Stmt::StructDecl { layout, .. } => {
-            if let Some(e) = layout {
-                expand_expr(ctx, e)?;
-            }
+        Stmt::StructDecl {
+            layout: Some(e), ..
+        } => {
+            expand_expr(ctx, e)?;
         }
         _ => {}
     }
@@ -433,36 +433,36 @@ fn expand_expr(ctx: &mut Expander<'_>, expr: &mut Expr) -> Result<()> {
             let line = expr.loc.line;
             let column = expr.loc.column;
             let product = ctx.expand_call(name, tokens, line, column)?;
-        // 表达式位置接受单表达式产物；单表达式语句产物（quote 模板
-        // `{ t }` 经 ast_from_block 退化为 Stmt）等价解包。
-        let mut e = match product {
-            MacroProduct::Expr(e) => e,
-            MacroProduct::Stmt(s) => match *s {
-                Stmt::Expr(inner) => inner,
-                other => {
-                    let _ = other;
+            // 表达式位置接受单表达式产物；单表达式语句产物（quote 模板
+            // `{ t }` 经 ast_from_block 退化为 Stmt）等价解包。
+            let mut e = match product {
+                MacroProduct::Expr(e) => e,
+                MacroProduct::Stmt(s) => match *s {
+                    Stmt::Expr(inner) => inner,
+                    other => {
+                        let _ = other;
+                        return Err(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
+                    }
+                },
+                MacroProduct::Block(b) => {
+                    // quote 模板总是产 Block 语法：单表达式块在表达式位置解包。
+                    if b.len() == 1 {
+                        if let Stmt::Expr(inner) = &b[0].stmt {
+                            let mut inner = inner.clone();
+                            expand_expr(ctx, &mut inner)?;
+                            expr.kind = inner.kind;
+                            expr.loc = inner.loc;
+                            return Ok(());
+                        }
+                    }
                     return Err(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
                 }
-            },
-            MacroProduct::Block(b) => {
-                // quote 模板总是产 Block 语法：单表达式块在表达式位置解包。
-                if b.len() == 1 {
-                    if let Stmt::Expr(inner) = &b[0].stmt {
-                        let mut inner = inner.clone();
-                        expand_expr(ctx, &mut inner)?;
-                        expr.kind = inner.kind;
-                        expr.loc = inner.loc;
-                        return Ok(());
-                    }
-                }
-                return Err(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
-            }
-        };
-        // 产物中可能仍有 const 调用：继续展开。
-        expand_expr(ctx, &mut e)?;
-        expr.kind = e.kind;
-        expr.loc = e.loc;
-        return Ok(());
+            };
+            // 产物中可能仍有 const 调用：继续展开。
+            expand_expr(ctx, &mut e)?;
+            expr.kind = e.kind;
+            expr.loc = e.loc;
+            return Ok(());
         }
     }
     expand_expr_children(ctx, expr)
