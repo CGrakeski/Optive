@@ -362,6 +362,46 @@ fn bench_function_call(c: &mut Criterion) {
     });
 }
 
+/// P0 护栏：首次编译 + 运行（默认 JIT 阈值下最容易暴露编译延迟）。
+fn bench_cold_start(c: &mut Criterion) {
+    c.bench_function("cold_start(compile+run,fib(30))", |b| {
+        b.iter(|| {
+            let v = run_source(FIB_30).expect("fib30");
+            assert_eq!(v.display_string(), "832040");
+            black_box(v);
+        });
+    });
+}
+
+/// P0 护栏：浅函数调用循环（T1 入口开销最容易抵消收益的场景）。
+fn bench_shallow_call(c: &mut Criterion) {
+    c.bench_function("shallow_call_loop(50_000)", |b| {
+        b.iter(|| {
+            let v = run_source(CALL_LOOP).expect("call loop");
+            assert_eq!(v.display_string(), "50000");
+            black_box(v);
+        });
+    });
+}
+
+/// P0 护栏：顶层脚本循环（M5 OSR 之前的基线，当前仍在解释器执行）。
+fn bench_top_level_loop(c: &mut Criterion) {
+    c.bench_function("top_level_loop(1_000_000)", |b| {
+        b.iter(|| {
+            let v = run_source(EMPTY_LOOP).expect("empty loop");
+            assert_eq!(v.display_string(), "42");
+            black_box(v);
+        });
+    });
+    c.bench_function("top_level_arith_loop(100_000)", |b| {
+        b.iter(|| {
+            let v = run_source(ARITH_LOOP).expect("arith loop");
+            assert_eq!(v.display_string(), "100000");
+            black_box(v);
+        });
+    });
+}
+
 fn bench_fib_vm_only(c: &mut Criterion) {
     let program = optive::compile(FIB_30).expect("compile fib");
     let mut vm = Vm::new();
@@ -571,6 +611,9 @@ criterion_group!(
     bench_empty_loop,
     bench_arith_loop,
     bench_function_call,
+    bench_cold_start,
+    bench_shallow_call,
+    bench_top_level_loop,
     bench_parse_only,
     bench_compile_run_simple,
     bench_nested_loop_vm_only,

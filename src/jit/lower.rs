@@ -11,7 +11,7 @@
 //! - 任何守卫 / helper / 自调用失败都对应一个字节码 PC 的回退点：回退后解释器
 //!   从该 PC 重新执行，JIT 影子帧的局部槽与操作数栈快照即完整状态。
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -474,7 +474,7 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
     }
 
     let max_stack = analysis.max_stack.max(1);
-    let ir = JitIr {
+    let mut ir = JitIr {
         name: func.name.clone(),
         code_len: code.len(),
         entry_pc: func.entry_pc,
@@ -482,16 +482,76 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
         frame_slots,
         stack_slots: max_stack,
         max_stack,
+        init_slots: Vec::new(),
+        tick_slot: frame_slots.saturating_add(max_stack),
         reg_count: lower.reg_count,
         blocks,
         deopts: std::mem::take(&mut lower.deopts),
     };
+    ir.init_slots = compute_init_slots(&ir);
     ir.validate().map_err(|message| Unsupported {
         pc: 0,
         opcode: message,
         kind: UnsupportedKind::UnsupportedOpcode,
     })?;
     Ok(ir)
+}
+
+/// 计算序言必须清零的槽位：从入口的形参槽出发做 must-written 数据流，
+/// 汇合点取交集；任何在首次写入前被 `LoadSlot` 读取的槽都加入结果。
+fn compute_init_slots(ir: &JitIr) -> Vec<u32> {
+    let slot_limit = ir.frame_slots.saturating_add(ir.stack_slots);
+    if slot_limit == 0 {
+        return Vec::new();
+    }
+    let mut entry = BTreeSet::new();
+    for slot in 0..ir.param_count.min(slot_limit as usize) {
+        entry.insert(slot as u32);
+    }
+    let mut block_in: Vec<Option<BTreeSet<u32>>> = vec![None; ir.blocks.len()];
+    block_in[0] = Some(entry);
+    let mut needs_init = BTreeSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (index, block) in ir.blocks.iter().enumerate() {
+            let Some(in_set) = block_in[index].clone() else {
+                continue;
+            };
+            let mut written = in_set;
+            for inst in &block.insts {
+                match inst {
+                    IrInst::LoadSlot { slot, .. } if !written.contains(slot) => {
+                        needs_init.insert(*slot);
+                    }
+                    IrInst::StoreSlot { slot, .. } => {
+                        written.insert(*slot);
+                    }
+                    _ => {}
+                }
+            }
+            for target in block.terminator.block_targets() {
+                let target = target.0 as usize;
+                let next = match &block_in[target] {
+                    None => Some(written.clone()),
+                    Some(existing) => {
+                        let merged: BTreeSet<u32> =
+                            existing.intersection(&written).copied().collect();
+                        if &merged != existing {
+                            Some(merged)
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(next) = next {
+                    block_in[target] = Some(next);
+                    changed = true;
+                }
+            }
+        }
+    }
+    needs_init.into_iter().collect()
 }
 
 /// 扫描块 `start`：返回后继块起始 PC 列表（按字节码顺序）与块内指令范围结束
@@ -770,9 +830,11 @@ impl Lowerer {
         let idx = u32::try_from(idx).map_err(|_| unsupported(pc, ins, UnsupportedKind::Value))?;
         let bail = self.deopt_at(pc, &block.stack);
         let dst = self.alloc_reg();
+        let site = next_call_site();
         block.insts.push(IrInst::LoadGlobal {
             dst,
             idx,
+            site,
             pc,
             on_fail: bail,
         });
@@ -790,8 +852,10 @@ impl Lowerer {
         let idx = u32::try_from(idx).map_err(|_| unsupported(pc, ins, UnsupportedKind::Value))?;
         let bail = self.deopt_at(pc, &block.stack);
         let src = self.pop(block, pc, ins)?;
+        let site = next_call_site();
         block.insts.push(IrInst::StoreGlobal {
             idx,
+            site,
             src,
             pc,
             on_fail: bail,
@@ -827,6 +891,49 @@ impl Lowerer {
         });
         block.stack.push(dst);
         Ok(())
+    }
+
+    /// 把 `IntCompare` + `GotoIf(Not)` 折叠成直接消费原生比较位的终结指令。
+    /// 只在比较结果没有被其它指令或回退栈引用时折叠，避免破坏 deopt 状态。
+    fn try_fold_int_branch(
+        &mut self,
+        block: &mut BlockCtx,
+        cond: VReg,
+        is_not: bool,
+        target_block: BlockId,
+        fallthrough: BlockId,
+    ) -> Option<Terminator> {
+        let (dst, op, lhs, rhs) = match block.insts.last() {
+            Some(IrInst::IntCompare { dst, op, lhs, rhs }) if *dst == cond => {
+                (*dst, *op, *lhs, *rhs)
+            }
+            _ => return None,
+        };
+        if self.deopts.iter().any(|d| d.stack.contains(&dst)) {
+            return None;
+        }
+        if block.insts[..block.insts.len() - 1].iter().any(|inst| {
+            let mut used = false;
+            inst.for_each_use(|reg| {
+                if reg == dst {
+                    used = true;
+                }
+            });
+            used
+        }) {
+            return None;
+        }
+        block.insts.pop();
+        // `negate` 已经把条件取反：`GotoIfNot` 命中时也应跳到 target。
+        let (then_block, else_block) = (target_block, fallthrough);
+        Some(Terminator::BranchInt {
+            op,
+            lhs,
+            rhs,
+            negate: is_not,
+            then_block,
+            else_block,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1192,8 +1299,23 @@ impl Lowerer {
                 }
                 Instruction::GotoIf(target) | Instruction::GotoIfNot(target) => {
                     let is_not = matches!(ins, Instruction::GotoIfNot(_));
-                    let bail = self.deopt_at(pc, &block.stack);
                     let cond = self.pop(&mut block, pc, ins)?;
+                    let target_block = self.target_block(block_of_pc, *target, pc)?;
+                    let fallthrough = self.target_block(block_of_pc, pc + 1, pc)?;
+                    if let Some(folded) = self.try_fold_int_branch(
+                        &mut block,
+                        cond,
+                        is_not,
+                        target_block,
+                        fallthrough,
+                    ) {
+                        self.spill_stack(&mut block);
+                        terminator = folded;
+                        break;
+                    }
+                    let mut stack_with_cond = block.stack.clone();
+                    stack_with_cond.push(cond);
+                    let bail = self.deopt_at(pc, &stack_with_cond);
                     let truthy = self.alloc_reg();
                     block.insts.push(IrInst::ToBool {
                         dst: truthy,
@@ -1201,8 +1323,6 @@ impl Lowerer {
                         on_fail: bail,
                     });
                     self.spill_stack(&mut block);
-                    let target_block = self.target_block(block_of_pc, *target, pc)?;
-                    let fallthrough = self.target_block(block_of_pc, pc + 1, pc)?;
                     terminator = if is_not {
                         Terminator::Branch {
                             cond: truthy,
@@ -1332,6 +1452,22 @@ mod tests {
             .iter()
             .any(|block| matches!(block.terminator, Terminator::Return { .. })));
         println!("{ir}");
+    }
+
+    #[test]
+    fn folds_int_compare_into_direct_branch() {
+        let func = function(
+            "func cmp(n) { if n > 3 { return 1 } return 0 }\ncmp(4)",
+            "cmp",
+        );
+        let ir = lower_function(&func).expect("lower cmp");
+        ir.validate().expect("valid ir");
+        assert!(
+            ir.blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::BranchInt { .. })),
+            "{ir}"
+        );
     }
 
     #[test]

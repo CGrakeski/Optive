@@ -233,12 +233,14 @@ pub enum IrInst {
     LoadGlobal {
         dst: VReg,
         idx: u32,
+        site: u32,
         pc: usize,
         on_fail: BailoutId,
     },
     /// 全局/模块名字写入：把内联值写回全局，helper 失败时从 `on_fail` 回退。
     StoreGlobal {
         idx: u32,
+        site: u32,
         src: VReg,
         pc: usize,
         on_fail: BailoutId,
@@ -340,6 +342,15 @@ pub enum Terminator {
         then_block: BlockId,
         else_block: BlockId,
     },
+    /// 整数比较结果直接驱动分支，不经过 tagged bool / `ToBool`。
+    BranchInt {
+        op: CmpOp,
+        lhs: VReg,
+        rhs: VReg,
+        negate: bool,
+        then_block: BlockId,
+        else_block: BlockId,
+    },
     Return {
         value: Option<VReg>,
     },
@@ -351,6 +362,10 @@ impl Terminator {
         match self {
             Self::Jump(_) | Self::Bailout(_) => {}
             Self::Branch { cond, .. } => f(*cond),
+            Self::BranchInt { lhs, rhs, .. } => {
+                f(*lhs);
+                f(*rhs);
+            }
             Self::Return { value } => {
                 if let Some(value) = value {
                     f(*value);
@@ -364,6 +379,11 @@ impl Terminator {
         match self {
             Self::Jump(target) => vec![*target],
             Self::Branch {
+                then_block,
+                else_block,
+                ..
+            } => vec![*then_block, *else_block],
+            Self::BranchInt {
                 then_block,
                 else_block,
                 ..
@@ -406,6 +426,10 @@ pub struct JitIr {
     pub stack_slots: u32,
     /// 回退操作数栈缓冲所需的最大栈深（含块入口深度 + 块内净增长）。
     pub max_stack: u32,
+    /// 序言必须清零的局部/溢出槽（其余槽保证首次读取前已写入）。
+    pub init_slots: Vec<u32>,
+    /// 每个 native 帧专属的 safepoint 倒计时槽（`total_slots` 的最后一槽）。
+    pub tick_slot: u32,
     pub reg_count: u32,
     /// 块编号与下标一一对应；入口恒为 `bb0`。
     pub blocks: Vec<Block>,
@@ -413,10 +437,12 @@ pub struct JitIr {
 }
 
 impl JitIr {
-    /// 单帧影子槽位总数（局部槽 + 溢出槽）。
+    /// 单帧影子槽位总数（局部槽 + 溢出槽 + 每帧 safepoint 倒计时槽）。
     #[must_use]
     pub fn total_slots(&self) -> u32 {
-        self.frame_slots.saturating_add(self.stack_slots)
+        self.frame_slots
+            .saturating_add(self.stack_slots)
+            .saturating_add(1)
     }
 
     /// 每个 native 帧在解释器轻量帧中的槽位数（与 `call_self_lightweight` /
@@ -458,6 +484,19 @@ impl JitIr {
             // 允许无 vreg 的函数（例如只返回 none）。
         }
         let slot_limit = self.frame_slots.saturating_add(self.stack_slots);
+        if self.tick_slot != slot_limit {
+            return Err(format!(
+                "tick slot {} must equal frame_slots + stack_slots ({slot_limit})",
+                self.tick_slot
+            ));
+        }
+        for &slot in &self.init_slots {
+            if slot >= slot_limit {
+                return Err(format!(
+                    "init slot {slot} out of range (limit {slot_limit})"
+                ));
+            }
+        }
         for (index, block) in self.blocks.iter().enumerate() {
             let expected = BlockId(u32::try_from(index).map_err(|_| "too many blocks")?);
             if block.id != expected {
@@ -617,15 +656,23 @@ impl fmt::Display for JitIr {
                     IrInst::LoadGlobal {
                         dst,
                         idx,
+                        site,
                         pc,
                         on_fail,
-                    } => writeln!(f, "    {dst} = load.global {idx} @pc{pc} else {on_fail}")?,
+                    } => writeln!(
+                        f,
+                        "    {dst} = load.global {idx} (site {site}) @pc{pc} else {on_fail}"
+                    )?,
                     IrInst::StoreGlobal {
                         idx,
+                        site,
                         src,
                         pc,
                         on_fail,
-                    } => writeln!(f, "    store.global {idx}, {src} @pc{pc} else {on_fail}")?,
+                    } => writeln!(
+                        f,
+                        "    store.global {idx} (site {site}), {src} @pc{pc} else {on_fail}"
+                    )?,
                     IrInst::CallGlobal {
                         dst,
                         args,
@@ -653,6 +700,18 @@ impl fmt::Display for JitIr {
                     then_block,
                     else_block,
                 } => writeln!(f, "    branch {cond}, {then_block}, {else_block}")?,
+                Terminator::BranchInt {
+                    op,
+                    lhs,
+                    rhs,
+                    negate,
+                    then_block,
+                    else_block,
+                } => writeln!(
+                    f,
+                    "    branch.int{negate} {} {lhs}, {rhs}, {then_block}, {else_block}",
+                    op.as_str()
+                )?,
                 Terminator::Return { value: Some(value) } => {
                     writeln!(f, "    return {value}")?;
                 }

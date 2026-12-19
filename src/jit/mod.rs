@@ -33,6 +33,8 @@ pub(crate) struct JitCallTargetEntry {
 pub const TIER1_DEFAULT_THRESHOLD: u32 = 1024;
 /// 预算采样（默认每 8192 条指令一次）累计达到该次数时认为函数存在热循环。
 pub const LOOP_SAMPLE_DEFAULT_THRESHOLD: u32 = 64;
+/// 首次进入 JIT 时 scratch 预留的帧数；深度不够时由宿主扩容并由解释器重入。
+pub const JIT_INITIAL_FRAME_CAPACITY: usize = 64;
 
 /// JIT 执行模式。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,12 +345,30 @@ pub struct JitVmState {
     pub enters: u64,
     /// 顶层 JIT 调用回退解释器的次数（含自调用链整体回退）。
     pub bails: u64,
+    /// 因帧深度上限回退的次数（宿主会扩容 scratch 后由解释器重入）。
+    pub depth_bails: u64,
+    /// scratch 帧容量扩容次数。
+    pub frame_grows: u64,
+    /// CallGlobal 调用点 IC 慢路径解析次数。
+    pub ic_misses: u64,
+    /// LoadGlobal IC 命中次数。
+    pub global_ic_hits: u64,
+    /// LoadGlobal IC 未命中次数。
+    pub global_ic_misses: u64,
+    /// 原生循环头安全点检查次数。
+    pub safepoints: u64,
+    /// 成功编译消耗的纳秒数（累计）。
+    pub compile_ns: u64,
     /// 宿主侧复用缓冲。
     pub scratch: JitScratch,
     /// 按编译函数 ID 持有的稳定调用目标（IC 缓存其地址）。
     pub(crate) call_targets: HashMap<u64, JitCallTargetEntry>,
     /// 调用点内联缓存槽（每槽 4 个 `u64`：`epoch`、`target` 与保留字段）。
     pub(crate) call_ic: Vec<u64>,
+    /// LoadGlobal 内联缓存槽（每槽 4 个 `u64`：`epoch`、`val` 与保留字段）。
+    pub(crate) global_ic: Vec<u64>,
+    /// 当前 scratch 允许的 JIT 帧数（按需增长，初值远小于最大调用深度）。
+    pub frame_capacity: usize,
     /// 每个 native 帧的有效模块全局环境（下标 = 帧深度）。
     pub(crate) frame_envs: Vec<Option<Arc<crate::opcode::ModuleGlobalEnv>>>,
 }
@@ -368,9 +388,18 @@ impl JitVmState {
             compiled: 0,
             enters: 0,
             bails: 0,
+            depth_bails: 0,
+            frame_grows: 0,
+            ic_misses: 0,
+            global_ic_hits: 0,
+            global_ic_misses: 0,
+            safepoints: 0,
+            compile_ns: 0,
             scratch: JitScratch::default(),
             call_targets: HashMap::new(),
             call_ic: Vec::new(),
+            global_ic: Vec::new(),
+            frame_capacity: JIT_INITIAL_FRAME_CAPACITY,
             frame_envs: Vec::new(),
         }
     }
@@ -392,6 +421,13 @@ impl JitVmState {
             compiled: self.compiled,
             enters: self.enters,
             bails: self.bails,
+            depth_bails: self.depth_bails,
+            frame_grows: self.frame_grows,
+            ic_misses: self.ic_misses,
+            global_ic_hits: self.global_ic_hits,
+            global_ic_misses: self.global_ic_misses,
+            safepoints: self.safepoints,
+            compile_ns: self.compile_ns,
         }
     }
 }
@@ -408,6 +444,13 @@ pub struct JitStats {
     pub compiled: u64,
     pub enters: u64,
     pub bails: u64,
+    pub depth_bails: u64,
+    pub frame_grows: u64,
+    pub ic_misses: u64,
+    pub global_ic_hits: u64,
+    pub global_ic_misses: u64,
+    pub safepoints: u64,
+    pub compile_ns: u64,
 }
 
 #[cfg(test)]

@@ -101,6 +101,8 @@ pub struct SharedGc {
     /// JIT 绑定纪元（M2）：全局函数/全局槽绑定或编译状态变化时递增。
     /// 所有共享同一 GC 的 worker 看到同一纪元，用于失效原生调用点 IC。
     jit_epoch: AtomicU64,
+    /// JIT 全局访问纪元：任何脚本/模块全局写入都会递增，用于失效 LoadGlobal IC。
+    global_epoch: AtomicU64,
 }
 
 impl Default for SharedGc {
@@ -147,6 +149,7 @@ impl SharedGc {
             total_cleared: AtomicUsize::new(0),
             marker_threads: markers.max(1),
             jit_epoch: AtomicU64::new(0),
+            global_epoch: AtomicU64::new(0),
         }
     }
 
@@ -161,6 +164,20 @@ impl SharedGc {
     #[inline]
     pub fn bump_jit_epoch(&self) {
         self.jit_epoch.fetch_add(1, Ordering::AcqRel);
+        self.global_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 当前 JIT 全局访问纪元。
+    #[inline]
+    #[must_use]
+    pub fn global_epoch(&self) -> u64 {
+        self.global_epoch.load(Ordering::Acquire)
+    }
+
+    /// 递增 JIT 全局访问纪元，使 LoadGlobal 内联缓存失效。
+    #[inline]
+    pub fn bump_global_epoch(&self) {
+        self.global_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// 指向纪元计数的裸指针（native 代码以 `atomic_load` 读取）。
@@ -168,6 +185,15 @@ impl SharedGc {
     #[must_use]
     pub fn jit_epoch_ptr(&self) -> *mut u64 {
         std::ptr::from_ref(&self.jit_epoch).cast_mut().cast::<u64>()
+    }
+
+    /// 指向全局访问纪元的裸指针（native 代码以 `atomic_load` 读取）。
+    #[inline]
+    #[must_use]
+    pub fn global_epoch_ptr(&self) -> *mut u64 {
+        std::ptr::from_ref(&self.global_epoch)
+            .cast_mut()
+            .cast::<u64>()
     }
 
     /// 一次成功收集结束后记账（由 `Vm::gc_collect` 调用）。

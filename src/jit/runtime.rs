@@ -96,22 +96,23 @@ pub unsafe extern "C" fn jit_rt_safepoint(ctx: *mut JitCtx, work: u64) -> u64 {
 
 /// 读取全局槽/名字绑定并转成内联 `JitVal`；不可内联或出错时返回 `JIT_BAIL`
 /// （由解释器在该字节码 PC 重新执行以给出精确语义/错误）。
+/// `site` 为调用点编号，宿主按全局访问纪元维护单值内联缓存。
 ///
 /// # Safety
 /// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
-pub unsafe extern "C" fn jit_rt_load_global(ctx: *mut JitCtx, idx: u64) -> u64 {
+pub unsafe extern "C" fn jit_rt_load_global(ctx: *mut JitCtx, site: u64, idx: u64) -> u64 {
     let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
         return JIT_BAIL;
     };
     if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
         return JIT_BAIL;
     }
-    let Ok(idx) = usize::try_from(idx) else {
+    let (Ok(site), Ok(idx)) = (usize::try_from(site), usize::try_from(idx)) else {
         return JIT_BAIL;
     };
     // SAFETY: 同 [`jit_rt_binary`]。
     let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
-    vm.jit_load_global(ctx, idx).unwrap_or(JIT_BAIL)
+    vm.jit_load_global_ic(ctx, site, idx).unwrap_or(JIT_BAIL)
 }
 
 /// 写入全局槽/名字绑定（值必须是内联 `JitVal`）；返回 0 成功，1 回退。

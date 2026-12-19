@@ -182,6 +182,12 @@ pub struct JitCtx {
     pub call_ic: *mut u8,
     /// 指向共享 JIT 绑定纪元（`AtomicU64` 位模式）；native 代码按原子读校验 IC。
     pub epoch_ptr: *mut u64,
+    /// 指向共享 JIT 全局访问纪元；native 代码按原子读校验 LoadGlobal IC。
+    pub global_epoch_ptr: *mut u64,
+    /// LoadGlobal 内联缓存基址（每槽 32 字节：`epoch`、`val` 与保留字段）。
+    pub global_ic: *mut u8,
+    /// 单次 native 调用中是否因帧深度上限回退（宿主据此扩容 scratch）。
+    pub depth_overflow: u64,
     /// 单帧槽位跨度：所有已编译函数 `total_slots` 的全局最大值。
     pub frame_stride: u64,
     /// 单帧回退操作数栈跨度：所有已编译函数 `max_stack` 的全局最大值。
@@ -211,6 +217,9 @@ impl JitCtx {
             kinds: std::ptr::null_mut(),
             call_ic: std::ptr::null_mut(),
             epoch_ptr: std::ptr::null_mut(),
+            global_epoch_ptr: std::ptr::null_mut(),
+            global_ic: std::ptr::null_mut(),
+            depth_overflow: 0,
             frame_stride: 0,
             stack_stride: 0,
             ret: JIT_NONE,
