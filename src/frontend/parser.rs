@@ -1324,8 +1324,10 @@ impl Parser {
         let loc = self.loc_here();
         let is_token = self.current().value == "quote_token";
         self.advance(); // quote / quote_token 关键字（quote_token 按标识符扫描）
-        let hygienic = self.parse_quote_name_list(false)?;
-        let placeholders = self.parse_quote_name_list(true)?;
+        let hygienic_list = self.parse_quote_name_list(false)?;
+        let placeholder_list = self.parse_quote_name_list(true)?;
+        let hygienic: Vec<String> = hygienic_list.iter().map(|(n, _)| n.clone()).collect();
+        let placeholders: Vec<String> = placeholder_list.iter().map(|(n, _)| n.clone()).collect();
         for name in &hygienic {
             if placeholders.contains(name) {
                 return Err(self.error(&format!("quote 的卫生名与 with 占位符不得同名：{name}")));
@@ -1350,11 +1352,39 @@ impl Parser {
                 body,
             }
         };
-        Ok(Expr::new(loc, kind))
+        let mut expr = Expr::new(loc, kind);
+        // 语法糖：`with(v = e, w)` 中的内联绑定脱糖为 `.bind(v = e, ...)`。
+        // 与显式 `.bind` 完全同链路：后写覆盖同名占位符。
+        let inline: Vec<CallArg> = placeholder_list
+            .into_iter()
+            .filter_map(|(name, value)| {
+                value.map(|v| CallArg {
+                    name: Some(name),
+                    is_splat: false,
+                    is_kwsplat: false,
+                    value: v,
+                })
+            })
+            .collect();
+        if !inline.is_empty() {
+            let loc = expr.loc;
+            let callee = Expr::new(loc, ExprKind::Member {
+                object: Box::new(expr),
+                field: "bind".into(),
+            });
+            expr = Expr::new(loc, ExprKind::Call {
+                callee: Box::new(callee),
+                args: inline,
+            });
+        }
+        Ok(expr)
     }
 
     /// `(...)` 卫生名列表，或 `with (...)` 占位符列表。均可省略。
-    fn parse_quote_name_list(&mut self, is_with: bool) -> Result<Vec<String>, ParseError> {
+    /// with 列表支持语法糖：`name = 表达式` 内联绑定，等价于产物上的
+    /// `.bind(name = 表达式)`（§3.4），返回值携带该表达式；卫生名列表
+    /// 只允许裸名字，表达式恒为 `None`。
+    fn parse_quote_name_list(&mut self, is_with: bool) -> Result<Vec<(String, Option<Expr>)>, ParseError> {
         if is_with && !self.match_kind(TokenKind::KwWith) {
             return Ok(Vec::new());
         }
@@ -1365,10 +1395,20 @@ impl Parser {
         self.skip_newlines();
         let mut names = Vec::new();
         if !self.check(TokenKind::RParen) {
-            names.push(self.expect(TokenKind::Identifier, "expected name")?.value);
+            names.push((self.expect(TokenKind::Identifier, "expected name")?.value, None));
+            if is_with && self.match_kind(TokenKind::Assign) {
+                let value = self.parse_expr()?;
+                let last = names.last_mut().expect("just pushed");
+                last.1 = Some(value);
+            }
             while self.match_kind(TokenKind::Comma) {
                 self.skip_newlines();
-                names.push(self.expect(TokenKind::Identifier, "expected name")?.value);
+                names.push((self.expect(TokenKind::Identifier, "expected name")?.value, None));
+                if is_with && self.match_kind(TokenKind::Assign) {
+                    let value = self.parse_expr()?;
+                    let last = names.last_mut().expect("just pushed");
+                    last.1 = Some(value);
+                }
             }
         }
         self.skip_newlines();

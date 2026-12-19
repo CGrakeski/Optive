@@ -257,3 +257,34 @@ triple{mk{4}}
         err.message()
     );
 }
+
+/// 语法糖：`with(v = e, w)` 内联绑定等价于产物 `.bind(v = e)`；
+/// 糖之后可继续链式 `.bind`（链式 bind 现保持 QuoteExpr 形态）。
+#[test]
+fn quote_with_inline_binding_sugar() {
+    let src = r#"
+macro double(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (v = e) {
+        {
+            let t = v
+            t + t
+        }
+    }
+}
+print(double{21})
+
+macro sugar_then_bind(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (v = e, w) { v + w }.bind(w = 100)
+}
+print(sugar_then_bind{5})
+
+macro chain(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (v, w) { v + w }.bind(v = e).bind(w = 100)
+}
+print(chain{5})
+"#;
+    assert_eq!(stdout_of(src), "42\n105\n105\n");
+}

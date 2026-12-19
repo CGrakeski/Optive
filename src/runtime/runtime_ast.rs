@@ -956,14 +956,22 @@ impl crate::frontend::visit::VisitMut for BindSubst<'_> {
 /// `.bind(...)`：在 quote 产物上替换占位符；后一次 bind 覆盖同名占位符。
 /// 产物与原产物同类型（块 AST）。
 pub fn bind_quote_node(node: &RuntimeAstNode, binds: &[(String, Value)]) -> Result<RuntimeAstNode> {
-    if node.kind != AstNodeKind::QuoteExpr {
+    // QuoteExpr：未绑定的 quote 产物；其他形态：仅当携带 binding_names 时
+    // 接受（bind 的产物，支持链式 `.bind`），否则拒绝。
+    if node.kind != AstNodeKind::QuoteExpr && node.binding_names.is_empty() {
         return Err(RuntimeError::type_err(".bind 只能作用于 quote 产物"));
     }
-    let body_node = node
-        .slot_a
-        .as_deref()
-        .ok_or_else(|| RuntimeError::msg("empty quote AST"))?;
-    let mut body = ast_to_block(body_node)?;
+    // QuoteExpr：体在 slot_a；bind 产物（BlockStmt 形态）：体就是节点本身
+    //（syntax 缓存里有原始 Block）。
+    let mut body = if node.kind == AstNodeKind::QuoteExpr {
+        let body_node = node
+            .slot_a
+            .as_deref()
+            .ok_or_else(|| RuntimeError::msg("empty quote AST"))?;
+        ast_to_block(body_node)?
+    } else {
+        ast_to_block(node)?
+    };
 
     let mut map: HashMap<String, BindSource> = HashMap::new();
     for (name, value) in binds {
@@ -983,7 +991,11 @@ pub fn bind_quote_node(node: &RuntimeAstNode, binds: &[(String, Value)]) -> Resu
     if let Some(err) = subst.error {
         return Err(err);
     }
-    Ok(ast_from_block(&body))
+    // 产物保持 Block 形态（ast_to_* 反向转换与 const 展开器依赖它），
+    // 但携带 binding_names：使链式 `.bind` 能在此产物上继续工作。
+    let mut out = ast_from_block(&body);
+    out.binding_names = node.binding_names.clone();
+    Ok(out)
 }
 
 fn rename_in_node(node: &mut RuntimeAstNode, rename_map: &HashMap<String, String>) {
