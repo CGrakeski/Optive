@@ -106,22 +106,19 @@ name = "embed"
 path = "examples/embed.rs"
 
 [profile.release]
-lto = "thin"
-strip = true
-# 单 CGU 让热分派/栈操作更易跨函数内联，微基准对 CGU=4 极敏感。
-codegen-units = 1
-debug-assertions = false
-# 热循环大量 `-= 1`；溢出检查会给空循环/fib 增加可观开销。语义用 wrapping/显式检查覆盖。
-overflow-checks = false
-
-
-[profile.release-compfast]
-inherits = "release"
 lto = false
 strip = true
 codegen-units = 16
 debug-assertions = false
 overflow-checks = false
+
+
+[profile.extreme]
+inherits = "release"
+lto = "thin"
+strip = true
+# 单 CGU 让热分派/栈操作更易跨函数内联，微基准对 CGU=4 极敏感。
+codegen-units = 1
 
 ## 保留符号，供 samply / ETW 采样定位函数热点。
 [profile.profiling]

@@ -1254,7 +1254,7 @@ mod tests {
         for a in hot.args.iter() {
             bytes.extend_from_slice(&a.to_le_bytes());
         }
-        write_ins_slice(&mut bytes, &body);
+        write_ins_slice(&mut bytes, &body).expect("write body");
         write_usizes(&mut bytes, &[1, 2]); // line_map 比指令数长
         write_usizes(&mut bytes, &[1]);
         let error = read_func(&mut Cursor::new(&bytes))

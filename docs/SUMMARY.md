@@ -38,6 +38,7 @@
 - [调度器与并发实现](dev/scheduler.md)
 - [GC、字节码缓存与生命周期](dev/gc-cache.md)
 - [解释器内部 API](dev/api.md)
+- [JIT 与 AOT 任务交接](dev/jit-handoff.md)
 
 # 开发与扩展
 
