@@ -6,6 +6,7 @@ pub mod codegen;
 pub mod const_effect;
 pub mod const_eval;
 pub mod const_imports;
+pub mod const_macro;
 pub mod free_vars;
 pub mod hot_code;
 pub mod module_interface;

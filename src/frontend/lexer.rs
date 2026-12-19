@@ -346,7 +346,6 @@ impl Lexer {
         skipped
     }
 
-    /// 识别 `//` / `/* */`；非注释返回 `None`（不消耗输入）。
     fn lex_comment(&mut self, line: usize, column: usize) -> Option<Token> {
         if self.source[self.pos..].starts_with("//") {
             self.consume_char();
@@ -396,6 +395,13 @@ impl Lexer {
         if ch == '\n' {
             self.consume_char();
             return Token::new(TokenKind::Newline, "\\n", line, col);
+        }
+
+        // `#`：宏原始界定符标记。每个 `#` 字符产一个独立的 Hash token，
+        // 与 `{` / `}` 的配对完全由 parser 负责；lexer 对宏语法一无所知。
+        if ch == '#' {
+            self.consume_char();
+            return Token::new(TokenKind::Hash, "#", line, col);
         }
 
         if self.source[self.pos..].starts_with("f\"\"\"") {

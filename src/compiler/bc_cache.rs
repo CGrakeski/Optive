@@ -181,6 +181,7 @@ fn encode(prog: &CompiledProgram) -> Result<Vec<u8>> {
     write_usizes(&mut w, &prog.line_map);
     write_usizes(&mut w, &prog.column_map);
     write_strs(&mut w, &prog.global_names);
+    write_strs(&mut w, &prog.const_macro_names);
     write_u32(&mut w, prog.script_frame_slots as u32);
     write_u32(&mut w, prog.script_local_to_global.len() as u32);
     for &(loc, glob) in &prog.script_local_to_global {
@@ -223,6 +224,7 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
     let line_map = read_usizes(&mut r)?;
     let column_map = read_usizes(&mut r)?;
     let global_names = read_strs(&mut r)?;
+    let const_macro_names = read_strs(&mut r)?;
     let script_frame_slots = read_u32(&mut r)? as usize;
     let nflush = read_counted_len(&mut r, MAX_CACHE_ITEMS)?;
     let mut script_local_to_global = Vec::with_capacity(nflush);
@@ -245,6 +247,7 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
     prog.line_map = line_map;
     prog.column_map = column_map;
     prog.global_names = global_names;
+    prog.const_macro_names = const_macro_names;
     prog.script_frame_slots = script_frame_slots;
     prog.script_local_to_global = script_local_to_global;
     prog.functions = functions;

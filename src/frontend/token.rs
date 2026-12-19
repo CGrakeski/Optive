@@ -105,6 +105,9 @@ pub enum TokenKind {
     LBracket,
     RBracket,
     Newline,
+    /// `#`：宏原始界定符标记。单个 `#` 一个 token；
+    /// 与 `{` / `}` 的配对、个数的计数完全由 parser 负责。
+    Hash,
     /// `// ...` 行注释（`value` 为 `//` 之后的文本，不含换行）。
     LineComment,
     /// `/* ... */` 块注释（`value` 为 `/*` 与 `*/` 之间的文本）。

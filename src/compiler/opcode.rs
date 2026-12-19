@@ -835,41 +835,37 @@ pub fn peephole_fuse(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>) {
 #[derive(Clone)]
 pub struct MacroObject {
     pub name: String,
-    pub params: Vec<crate::ast::MacroParam>,
+    /// 宏参数名：调用点传入 `list[token]`。
+    pub param_name: String,
     pub function: Arc<FunctionObject>,
-    pub variadic_param_index: Option<usize>,
 }
 
 impl MacroObject {
     pub fn new(
         name: impl Into<String>,
-        params: Vec<crate::ast::MacroParam>,
+        param_name: impl Into<String>,
         body: Vec<Instruction>,
     ) -> Self {
-        let variadic_param_index = params.iter().position(|p| p.is_variadic);
         let name = name.into();
-        let function_params = params
-            .iter()
-            .map(|param| crate::ast::FuncParam {
-                name: param.name.clone(),
-                pattern: None,
-                is_variadic: false,
-                is_kwvariadic: false,
-                implicit: false,
-                type_expr: None,
-                type_strong: false,
-                default_expr: None,
-            })
-            .collect();
+        let pname = param_name.into();
+        let function_params = vec![crate::ast::FuncParam {
+            name: pname.clone(),
+            pattern: None,
+            is_variadic: false,
+            is_kwvariadic: false,
+            implicit: false,
+            type_expr: None,
+            type_strong: false,
+            default_expr: None,
+        }];
         let mut function = FunctionObject::new(name.clone(), function_params, body);
-        function.frame_slots = params.len();
-        function.fast_locals = params.len();
+        function.frame_slots = 16;
+        function.fast_locals = 1;
         function.set_types_resolved(true);
         Self {
             name,
-            params,
+            param_name: pname,
             function: Arc::new(function),
-            variadic_param_index,
         }
     }
 }
@@ -1222,6 +1218,9 @@ pub struct CompiledProgram {
     pub script_frame_slots: usize,
     /// 脚本快局部 → `global_names` 下标，供 `Ret`/REPL/模块导出 flush。
     pub script_local_to_global: Vec<(usize, usize)>,
+    /// 本编译单元声明的 const macro 名（编译期展开后已移除声明）。
+    /// 运行期 `load_macro` 命中时给出"编译期宏不能在运行期调用"专用错误。
+    pub const_macro_names: Vec<String>,
 }
 
 impl Default for CompiledProgram {
@@ -1249,6 +1248,7 @@ impl CompiledProgram {
             global_names: Vec::new(),
             script_frame_slots: 0,
             script_local_to_global: Vec::new(),
+            const_macro_names: Vec::new(),
         }
     }
 }

@@ -984,6 +984,8 @@ pub enum Value {
     Struct(Arc<StructInstance>),
     Module(Shared<ModuleObject>),
     RuntimeAst(Arc<RuntimeAstNode>),
+    /// 词法 token（宏 token 串的元素）。
+    Token(Arc<crate::frontend::token::Token>),
     Dispatch(Shared<DispatchTable>),
     Cell(Shared<Self>),
     /// 泛型结构体索引得到的特化类型句柄，如用于 `Box[num](v)` 的 `Box[num]`。
@@ -1245,6 +1247,7 @@ impl Value {
             Self::Struct(s) => &s.def.display_name,
             Self::Module(_) => "module",
             Self::RuntimeAst(_) => "AST",
+            Self::Token(_) => "token",
             Self::Cell(_) => "cell",
             Self::TypeSpec(_) => "type",
             Self::EnumMember(m) => m.def.name.as_str(),
@@ -1387,6 +1390,7 @@ impl Value {
                 format!("{}({})", s.def.display_name, parts.join(", "))
             }
             Self::RuntimeAst(_) => "<AST>".to_string(),
+            Self::Token(t) => format!("<token {} {:?}>", t.value, t.kind),
             Self::Cell(c) => c.borrow().display_string(),
             Self::TypeSpec(spec) => {
                 if spec.args.is_empty() {
@@ -1590,6 +1594,7 @@ impl Value {
             (Self::Struct(a), Self::Struct(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::Iterator(a), Self::Iterator(b)) => Ok(Shared::ptr_eq(a, b)),
             (Self::RuntimeAst(a), Self::RuntimeAst(b)) => Ok(Arc::ptr_eq(a, b)),
+            (Self::Token(a), Self::Token(b)) => Ok(a.as_ref() == b.as_ref()),
             (Self::Dispatch(a), Self::Dispatch(b)) => Ok(Shared::ptr_eq(a, b)),
             (Self::Macro(a), Self::Macro(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::Cell(a), Self::Cell(b)) => Ok(Shared::ptr_eq(a, b)),
@@ -1639,6 +1644,7 @@ pub fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::Struct(x), Value::Struct(y)) => Arc::ptr_eq(x, y),
         (Value::Iterator(x), Value::Iterator(y)) => Shared::ptr_eq(x, y),
         (Value::RuntimeAst(x), Value::RuntimeAst(y)) => Arc::ptr_eq(x, y),
+        (Value::Token(x), Value::Token(y)) => x == y,
         (Value::Dispatch(x), Value::Dispatch(y)) => Shared::ptr_eq(x, y),
         (Value::Macro(x), Value::Macro(y)) => Arc::ptr_eq(x, y),
         (Value::Cell(x), Value::Cell(y)) => Shared::ptr_eq(x, y),

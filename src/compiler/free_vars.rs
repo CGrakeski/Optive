@@ -148,12 +148,12 @@ fn collect_stmt_scoped(stmt: &Stmt, locals: &mut HashMap<String, ()>, free: &mut
                 collect_expr(wrapper, &scoped, free);
             }
         }
-        Stmt::MacroDecl { params, body, .. } => {
+        Stmt::MacroDecl {
+            param_name, body, ..
+        } => {
             let mut scoped = locals.clone();
-            for p in params {
-                for name in p.bound_names() {
-                    scoped.insert(name, ());
-                }
+            if !param_name.is_empty() {
+                scoped.insert(param_name.clone(), ());
             }
             collect_block(body, &mut scoped, free);
         }
@@ -585,19 +585,10 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
             collect_expr(type_expr, locals, free);
             collect_expr(value, locals, free);
         }
-        ExprKind::MacroCall { callee, args } => {
-            collect_expr(callee, locals, free);
-            for arg in args {
-                if let Ok(body) = crate::runtime_ast::ast_to_block(&arg.node) {
-                    let bound = locals.keys().cloned().collect();
-                    free.extend(free_vars_in_block(&body, &bound));
-                }
-            }
+        ExprKind::MacroCall { .. } => {
+            // token 串是编译期常量，无自由变量。
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for b in bindings {
-                collect_expr(b, locals, free);
-            }
+        ExprKind::Quote { body, .. } => {
             let mut scoped = locals.clone();
             collect_block(body, &mut scoped, free);
         }
@@ -669,10 +660,12 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
             }
         }
         ExprKind::NamedAssign { name, value } => {
-            let mut scoped = locals.clone();
-            scoped.insert(name.clone(), ());
-            collect_expr(value, &scoped, free);
+            // `x := expr` 是对既有绑定的赋值表达式：目标名与语句级赋值一致，
+            // 作为自由变量向上捕获（否则 eval/quote 内的赋值触不到外层）。
+            collect_expr(value, locals, free);
+            note_var(name, locals, free);
         }
+        ExprKind::QuoteToken { .. } | ExprKind::Const(_) => {}
     }
 }
 
@@ -796,9 +789,14 @@ fn walk_stmt_callables(stmt: &Stmt, free: &mut HashSet<String>) {
                 walk_expr_callables(rt, free);
             }
         }
-        Stmt::MacroDecl { params, body, .. } => {
-            let param_names: HashSet<String> =
-                params.iter().flat_map(|p| p.bound_names()).collect();
+        Stmt::MacroDecl {
+            param_name, body, ..
+        } => {
+            let param_names: HashSet<String> = if param_name.is_empty() {
+                HashSet::new()
+            } else {
+                HashSet::from([param_name.clone()])
+            };
             for n in free_vars_in_block(body, &param_names) {
                 free.insert(n);
             }
@@ -1073,15 +1071,7 @@ fn walk_expr_callables(expr: &Expr, free: &mut HashSet<String>) {
                 walk_expr_callables(&a.value, free);
             }
         }
-        ExprKind::MacroCall { callee, args } => {
-            walk_expr_callables(callee, free);
-            for arg in args {
-                if let Ok(body) = crate::runtime_ast::ast_to_block(&arg.node) {
-                    free.extend(free_vars_in_block(&body, &HashSet::new()));
-                    walk_block_callables(&body, free);
-                }
-            }
-        }
+        ExprKind::MacroCall { .. } => {}
         ExprKind::Index { object, index } => {
             walk_expr_callables(object, free);
             walk_expr_callables(index, free);
@@ -1158,10 +1148,7 @@ fn walk_expr_callables(expr: &Expr, free: &mut HashSet<String>) {
             }
         }
         ExprKind::NamedAssign { value, .. } => walk_expr_callables(value, free),
-        ExprKind::Quote { bindings, body, .. } => {
-            for b in bindings {
-                walk_expr_callables(b, free);
-            }
+        ExprKind::Quote { body, .. } => {
             walk_block_callables(body, free);
         }
         ExprKind::Match {
@@ -1177,6 +1164,7 @@ fn walk_expr_callables(expr: &Expr, free: &mut HashSet<String>) {
                 walk_block_callables(b, free);
             }
         }
+        ExprKind::QuoteToken { .. } | ExprKind::Const(_) => {}
     }
 }
 

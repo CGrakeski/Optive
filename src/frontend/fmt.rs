@@ -15,7 +15,6 @@ use crate::ast::{
 };
 use crate::error::ParseError;
 use crate::parser::Parser;
-use crate::runtime_ast;
 
 const INDENT: &str = "    ";
 const MAX_WIDTH: usize = 100;
@@ -581,27 +580,19 @@ impl Formatter {
             }
             Stmt::MacroDecl {
                 visibility,
+                is_const,
                 name,
-                params,
+                param_name,
                 body,
             } => {
                 self.emit_visibility(*visibility);
+                if *is_const {
+                    self.buf.push_str("const ");
+                }
                 self.buf.push_str("macro ");
                 self.buf.push_str(name);
                 self.buf.push('(');
-                for (i, p) in params.iter().enumerate() {
-                    if i > 0 {
-                        self.buf.push_str(", ");
-                    }
-                    if p.is_variadic {
-                        self.buf.push('*');
-                    }
-                    self.buf.push_str(&p.name);
-                    if let Some(t) = &p.type_expr {
-                        self.buf.push_str(if p.type_strong { " :: " } else { ": " });
-                        self.emit_type(t);
-                    }
-                }
+                self.buf.push_str(param_name);
                 self.buf.push_str(") ");
                 self.emit_block(body, depth);
             }
@@ -1117,17 +1108,23 @@ impl Formatter {
                     this.emit_call_arg(a, d, replace_var, with);
                 });
             }
-            ExprKind::MacroCall { callee, args } => {
-                self.emit_expr_at(callee, depth, replace_var, with, 16);
+            ExprKind::MacroCall {
+                name,
+                tokens,
+                is_raw,
+                ..
+            } => {
+                self.buf.push_str(name);
+                if *is_raw {
+                    self.buf.push('#');
+                }
                 self.buf.push('{');
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        self.buf.push_str(", ");
-                    }
-                    if a.is_splat {
-                        self.buf.push('*');
-                    }
-                    self.buf.push_str(&runtime_ast::ast_to_source(&a.node));
+                for t in tokens {
+                    self.buf.push_str(&t.value);
+                    self.buf.push(' ');
+                }
+                if *is_raw {
+                    self.buf.push('#');
                 }
                 self.buf.push('}');
             }
@@ -1399,8 +1396,9 @@ impl Formatter {
             }
             ExprKind::Quote {
                 hygienic_names,
-                bindings,
+                placeholders,
                 body,
+                ..
             } => {
                 self.buf.push_str("quote");
                 if !hygienic_names.is_empty() {
@@ -1413,13 +1411,13 @@ impl Formatter {
                     }
                     self.buf.push(')');
                 }
-                if !bindings.is_empty() {
+                if !placeholders.is_empty() {
                     self.buf.push_str(" with (");
-                    for (i, b) in bindings.iter().enumerate() {
+                    for (i, b) in placeholders.iter().enumerate() {
                         if i > 0 {
                             self.buf.push_str(", ");
                         }
-                        self.emit_expr_replacing(b, depth, replace_var, with);
+                        self.buf.push_str(b);
                     }
                     self.buf.push(')');
                 }
@@ -1452,6 +1450,31 @@ impl Formatter {
                 self.indent(depth);
                 self.buf.push('}');
             }
+            ExprKind::QuoteToken {
+                tokens,
+                hygienic_names,
+                ..
+            } => {
+                self.buf.push_str("quote_token");
+                if !hygienic_names.is_empty() {
+                    self.buf.push('(');
+                    for (i, n) in hygienic_names.iter().enumerate() {
+                        if i > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str(n);
+                    }
+                    self.buf.push(')');
+                }
+                self.buf.push(' ');
+                self.buf.push('{');
+                for t in tokens {
+                    self.buf.push_str(&t.value);
+                    self.buf.push(' ');
+                }
+                self.buf.push('}');
+            }
+            ExprKind::Const(v) => self.buf.push_str(&v.print_string()),
         }
     }
 

@@ -7,6 +7,18 @@ use crate::vm::ErrorStackFrame;
 
 const CONTEXT_LINES: usize = 2;
 
+/// 卫生名调试呈现（规格 §7.4）：渲染时把 `__q_<id>_<name>` 还原为 `<name>`。
+/// 只作用于错误/traceback 的显示层，不改动真实标识符。
+fn strip_hygienic_names(text: &str) -> String {
+    use std::sync::OnceLock;
+    static RE: OnceLock<regex::Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r"__q_[0-9]+_([A-Za-z_][A-Za-z0-9_]*)")
+            .expect("hygienic name regex is static")
+    });
+    re.replace_all(text, "$1").into_owned()
+}
+
 /// 格式化语法错误：源码上下文 + 插入符行。
 #[must_use]
 pub fn format_parse_error(source: &str, file: &str, err: &ParseError) -> String {
@@ -78,7 +90,7 @@ pub fn format_runtime_at_line(
     message: &str,
 ) -> String {
     let pack = crate::custom::active_pack();
-    let line_text = pack.format_exception_line(kind.type_name(), message);
+    let line_text = pack.format_exception_line(kind.type_name(), &strip_hygienic_names(message));
     format_source_error(
         source,
         file,
@@ -104,6 +116,7 @@ pub fn format_runtime_with_stack(
     }
 
     let pack = crate::custom::active_pack();
+    let message = &strip_hygienic_names(message);
     let mut out = String::new();
     out.push('\n');
     out.push_str(pack.traceback_header());
@@ -119,7 +132,11 @@ pub fn format_runtime_with_stack(
     for (i, frame) in iter {
         let is_innermost = i + 1 == stack.len();
         let line = if frame.line == 0 { 1 } else { frame.line };
-        out.push_str(&pack.format_traceback_frame(&frame.file, line, &frame.func));
+        out.push_str(&pack.format_traceback_frame(
+            &frame.file,
+            line,
+            &strip_hygienic_names(&frame.func),
+        ));
         out.push('\n');
         let src =
             frame

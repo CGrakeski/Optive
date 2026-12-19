@@ -6,8 +6,8 @@ use rustc_hash::FxHashMap;
 use crate::ast::{
     BinaryOp, Block, CallArg, CatchClause, CatchPattern, DelTarget, DestructElem, DestructPattern,
     EnumMemberDecl, EnumMethodDecl, Expr, ExprKind, FStringPart, ForItem, FuncParam, LValue,
-    LocatedStmt, MacroCallArg, MacroParam, MatchCase, ModuleRef, Pattern, PatternElem, Program,
-    SelectCase, SourceLoc, Stmt, UnaryOp, VariantCaseDecl, Visibility, RET_WRAPPER_VAL,
+    LocatedStmt, MatchCase, ModuleRef, Pattern, PatternElem, Program, SelectCase, SourceLoc, Stmt,
+    UnaryOp, VariantCaseDecl, Visibility, RET_WRAPPER_VAL,
 };
 use crate::error::RuntimeError;
 use crate::free_vars;
@@ -522,9 +522,14 @@ impl Generator {
     }
 
     pub fn compile(mut self, program: &Program) -> Result<CompiledProgram> {
-        let lowered = crate::frontend::function_descriptors::lower_program(program)?;
+        let mut program = program.clone();
+        let const_macro_names =
+            crate::compiler::const_macro::expand_const_macros(&mut program, "<compile>")?;
+        let lowered = crate::frontend::function_descriptors::lower_program(&program)?;
         self.const_context = Arc::new(crate::compiler::const_eval::ConstContext::build(&lowered)?);
-        self.compile_prepared(&lowered)
+        let mut out = self.compile_prepared(&lowered)?;
+        out.const_macro_names = const_macro_names;
+        Ok(out)
     }
 
     pub fn compile_with_const_values(
@@ -546,14 +551,19 @@ impl Generator {
         program: &Program,
         imports: crate::compiler::const_eval::ConstImports,
     ) -> Result<CompiledProgram> {
+        let mut program = program.clone();
+        let const_macro_names =
+            crate::compiler::const_macro::expand_const_macros(&mut program, "<compile>")?;
         let lowered = crate::frontend::function_descriptors::lower_program_with_imports(
-            program,
+            &program,
             imports.clone(),
         )?;
         self.const_context = Arc::new(
             crate::compiler::const_eval::ConstContext::build_with_imports(&lowered, imports)?,
         );
-        self.compile_prepared(&lowered)
+        let mut out = self.compile_prepared(&lowered)?;
+        out.const_macro_names = const_macro_names;
+        Ok(out)
     }
 
     fn compile_prepared(mut self, program: &Program) -> Result<CompiledProgram> {
@@ -730,6 +740,8 @@ impl Generator {
             },
         )?;
         if !captured.is_empty() {
+            // 捕获走 locals_stack 装载，禁用轻量（栈槽）执行路径。
+            func.flags.set(crate::opcode::FuncFlags::LIGHTWEIGHT, false);
             func.captured = Some(captured);
         }
         if let (Some(compiled), Some(original)) = (&mut func.module_env, environment) {
@@ -1125,11 +1137,15 @@ impl Generator {
             }
             Stmt::MacroDecl {
                 name,
-                params,
+                is_const,
+                param_name,
                 body,
                 visibility,
             } => {
-                let mac = self.compile_macro(name, params, body)?;
+                // const macro 与运行期 macro 都编译为普通函数；
+                // const 语义（编译期展开预算）由调用点的 eval 路径等价承载。
+                let _ = is_const;
+                let mac = self.compile_macro(name, param_name, body)?;
                 self.program
                     .macros
                     .insert(name.clone(), Arc::new(mac.clone()));
@@ -3118,7 +3134,7 @@ impl Generator {
         self.program
             .generic_functions
             .extend(sub.program.generic_functions);
-        Ok(FunctionObject {
+        let func = FunctionObject {
             hot,
             entry_pc: 0,
             frame_slots: sub.next_local_slot,
@@ -3139,7 +3155,7 @@ impl Generator {
             display_name,
             cooperative_cancel,
             params: params.to_vec(),
-            body: Arc::new(body),
+            body: Arc::new(body.clone()),
             line_map: Arc::new(func_line_map),
             column_map: Arc::new(func_column_map),
             variadic_param_index,
@@ -3153,10 +3169,9 @@ impl Generator {
             module_env,
             source: None,
             source_file: "<script>".into(),
-        })
+        };
+        Ok(func)
     }
-
-    /// 非局部退出前补发打开的 try/with 清理（`down_to..` 段，自内向外）。
     fn emit_handler_exit_cleanups(&mut self, down_to: usize) {
         let handlers: Vec<OpenHandler> = self.handler_stack[down_to..].to_vec();
         for h in handlers.into_iter().rev() {
@@ -3260,12 +3275,9 @@ impl Generator {
         Ok(())
     }
 
-    fn compile_macro(
-        &mut self,
-        name: &str,
-        params: &[MacroParam],
-        body: &Block,
-    ) -> Result<MacroObject> {
+    fn compile_macro(&mut self, name: &str, param_name: &str, body: &Block) -> Result<MacroObject> {
+        let mut local_slots = HashMap::new();
+        local_slots.insert(param_name.to_string(), 0);
         let mut sub = Self {
             codegen: Codegen::new(),
             program: self.fresh_subprogram(),
@@ -3277,15 +3289,15 @@ impl Generator {
             loop_owns_iterator: Vec::new(),
             handler_stack: Vec::new(),
             type_env: vec![HashMap::new()],
-            macro_depth: self.macro_depth + 1,
+            macro_depth: 0,
             match_expr_ends: Vec::new(),
-            local_slots: None,
-            next_local_slot: 0,
+            local_slots: Some(local_slots),
+            next_local_slot: 1,
             declared_temps: HashSet::new(),
             global_index: self.global_index.clone(),
             next_global_sym: self.next_global_sym,
             codegen_error: None,
-            current_func: None,
+            current_func: Some(name.to_string()),
             block_depth: 0,
             captured_names: HashSet::new(),
             current_return_wrapper: None,
@@ -3295,15 +3307,14 @@ impl Generator {
             escaped_block_names: HashSet::new(),
             const_context: self.const_context.clone(),
         };
-        sub.gen_block(body, false)?;
+        sub.gen_block(body, true)?;
+        sub.gen_return_from_tos()?;
         if let Some(err) = sub.codegen_error.take() {
             return Err(err);
         }
-        sub.codegen.emit(Instruction::Push(Value::None));
-        sub.codegen.emit(Instruction::Ret);
         sub.codegen.patch_labels().map_err(RuntimeError::msg)?;
 
-        let mut mac = MacroObject::new(name, params.to_vec(), sub.codegen.code);
+        let mut mac = MacroObject::new(name, param_name, sub.codegen.code);
         let func = Arc::make_mut(&mut mac.function);
         func.line_map = Arc::new(sub.codegen.line_map);
         func.column_map = Arc::new(sub.codegen.column_map);
@@ -3316,73 +3327,6 @@ impl Generator {
         Ok(mac)
     }
 
-    fn gen_macro_callee(&mut self, callee: &Expr) -> Result<()> {
-        match &callee.kind {
-            ExprKind::Var(name) => {
-                self.codegen.emit(Instruction::LoadMacro(name.clone()));
-            }
-            _ => self.gen_expr(callee)?,
-        }
-        Ok(())
-    }
-
-    /// 宏体内将解析期冻结的 AST 实参重新物化：参数名克隆存活绑定，
-    /// 嵌套 `{...}` 经 `__ast_macro_call__` 组合，字面量保持冻结。
-    fn gen_materialize_frozen_ast_arg(&mut self, node: &runtime_ast::RuntimeAstNode) -> Result<()> {
-        use crate::runtime_ast::AstNodeKind;
-        match node.kind {
-            AstNodeKind::VarRef => {
-                self.codegen.emit(Instruction::Load(node.text.clone()));
-                self.codegen.emit(Instruction::Load("__ast_clone__".into()));
-                self.codegen.emit(Instruction::Call { argc: 1 });
-            }
-            AstNodeKind::MacroCall => {
-                self.codegen.emit(Instruction::VecNew(0));
-                for call_arg in &node.call_args {
-                    self.gen_materialize_frozen_ast_arg(&call_arg.value)?;
-                    self.codegen.emit(Instruction::ListAppend);
-                }
-                let callee = node
-                    .slot_a
-                    .as_ref()
-                    .ok_or_else(|| RuntimeError::msg("macro call AST missing callee"))?;
-                self.codegen
-                    .emit(Instruction::Push(Value::RuntimeAst(Arc::new(
-                        (**callee).clone(),
-                    ))));
-                self.codegen
-                    .emit(Instruction::Load("__ast_macro_call__".into()));
-                self.codegen.emit(Instruction::Call { argc: 2 });
-            }
-            _ => {
-                self.codegen
-                    .emit(Instruction::Push(Value::RuntimeAst(Arc::new(node.clone()))));
-            }
-        }
-        Ok(())
-    }
-
-    /// 压入一个宏调用实参。调用点为解析期冻结 AST；宏体内物化以使宏参数与嵌套 `{...}` 正确解析。
-    fn gen_push_macro_call_arg(&mut self, arg: &MacroCallArg) -> Result<()> {
-        if arg.is_splat {
-            if arg.node.kind != crate::runtime_ast::AstNodeKind::VarRef {
-                return Err(RuntimeError::type_err(
-                    "macro splat argument must be a simple identifier",
-                ));
-            }
-            self.codegen.emit(Instruction::Load(arg.node.text.clone()));
-            self.codegen.emit(Instruction::Load("__ast_clone__".into()));
-            self.codegen.emit(Instruction::Call { argc: 1 });
-        } else if self.macro_depth > 0 {
-            self.gen_materialize_frozen_ast_arg(&arg.node)?;
-        } else {
-            self.codegen
-                .emit(Instruction::Push(Value::RuntimeAst(arg.node.clone())));
-        }
-        Ok(())
-    }
-
-    /// 压入表达式的编译期冻结 AST（宏被调名、quote 体等）。
     fn gen_frozen_ast_expr(&mut self, expr: &Expr) {
         let ast = runtime_ast::ast_from_expr(expr);
         self.codegen
@@ -3451,6 +3395,9 @@ impl Generator {
             )));
         }
         match &expr.kind {
+            ExprKind::Const(v) => {
+                self.codegen.emit(Instruction::Push((**v).clone()));
+            }
             ExprKind::Number(n) => {
                 match crate::value::number_literal(n)? {
                     Value::Num(Num::Small(value)) => {
@@ -3759,30 +3706,22 @@ impl Generator {
                     self.codegen.emit(Instruction::Call { argc: 2 });
                 }
             }
-            ExprKind::MacroCall { callee, args } => {
-                if self.macro_depth > 0 {
-                    // 宏体内嵌套宏调用只组合 AST，此处不展开。
-                    self.codegen.emit(Instruction::VecNew(0));
-                    for arg in args {
-                        self.gen_push_macro_call_arg(arg)?;
-                        self.codegen.emit(Instruction::ListAppend);
-                    }
-                    self.gen_frozen_ast_expr(callee);
-                    self.codegen
-                        .emit(Instruction::Load("__ast_macro_call__".into()));
-                    self.codegen.emit(Instruction::Call { argc: 2 });
-                } else {
-                    for arg in args {
-                        self.gen_push_macro_call_arg(arg)?;
-                    }
-                    self.gen_macro_callee(callee)?;
-                    self.codegen
-                        .emit(Instruction::MacroCall { argc: args.len() });
-                }
+            ExprKind::MacroCall { name, tokens, .. } => {
+                // §4.3：编译为 eval(name(<tokens 作为 list[token]>))。
+                let list: Vec<Value> = tokens
+                    .iter()
+                    .map(|t| Value::Token(Arc::new(t.clone())))
+                    .collect();
+                self.codegen
+                    .emit(Instruction::Push(Value::List(Shared::new(list))));
+                self.codegen.emit(Instruction::LoadMacro(name.clone()));
+                self.codegen.emit(Instruction::MacroCall { argc: 1 });
+                self.codegen.emit(Instruction::Load("eval".into()));
+                self.codegen.emit(Instruction::Call { argc: 1 });
             }
             ExprKind::Quote {
                 hygienic_names,
-                bindings,
+                placeholders,
                 body,
             } => {
                 let mut hyg_vals = Vec::new();
@@ -3791,17 +3730,43 @@ impl Generator {
                 }
                 self.codegen
                     .emit(Instruction::Push(Value::List(Shared::new(hyg_vals))));
-                let mut bind_vals = Vec::new();
-                for binding in bindings {
-                    let ast = runtime_ast::ast_from_expr(binding);
-                    bind_vals.push(Value::RuntimeAst(Arc::new(ast)));
+                let mut ph_vals = Vec::new();
+                for name in placeholders {
+                    ph_vals.push(Value::Text(name.clone()));
                 }
                 self.codegen
-                    .emit(Instruction::Push(Value::List(Shared::new(bind_vals))));
+                    .emit(Instruction::Push(Value::List(Shared::new(ph_vals))));
                 let body_ast = runtime_ast::ast_from_block(body);
                 self.codegen
                     .emit(Instruction::Push(Value::RuntimeAst(Arc::new(body_ast))));
                 self.codegen.emit(Instruction::Load("quote".into()));
+                self.codegen.emit(Instruction::Call { argc: 3 });
+            }
+            ExprKind::QuoteToken {
+                hygienic_names,
+                placeholders,
+                tokens,
+                ..
+            } => {
+                let mut hyg_vals = Vec::new();
+                for name in hygienic_names {
+                    hyg_vals.push(Value::Text(name.clone()));
+                }
+                self.codegen
+                    .emit(Instruction::Push(Value::List(Shared::new(hyg_vals))));
+                let mut ph_vals = Vec::new();
+                for name in placeholders {
+                    ph_vals.push(Value::Text(name.clone()));
+                }
+                self.codegen
+                    .emit(Instruction::Push(Value::List(Shared::new(ph_vals))));
+                let tok_vals: Vec<Value> = tokens
+                    .iter()
+                    .map(|t| Value::Token(Arc::new(t.clone())))
+                    .collect();
+                self.codegen
+                    .emit(Instruction::Push(Value::List(Shared::new(tok_vals))));
+                self.codegen.emit(Instruction::Load("quote_token".into()));
                 self.codegen.emit(Instruction::Call { argc: 3 });
             }
             ExprKind::IfThenElse {

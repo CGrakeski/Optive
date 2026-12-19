@@ -28,7 +28,7 @@ pub use frontend::{ast, diagnostics, error, fmt, lexer, parser, token};
 pub use runtime::{
     builtins, c_types, caps, concurrency, coverage, debug, enum_variant, exceptions, ffi,
     ffi_extra, ffi_pool, gc, metrics, module, ptr_registry, runtime_ast, scheduler, shared, sized,
-    traceback, type_registry, types, value, vm,
+    tokens_api, traceback, type_registry, types, value, vm,
 };
 pub use stdlib as std_modules;
 
@@ -88,6 +88,8 @@ pub fn compile_with_context(
 ) -> Result<opcode::CompiledProgram> {
     let program = P::parse(source)
         .map_err(|e| RuntimeError::msg(diagnostics::format_parse_error(source, file, &e)))?;
+    let mut program = program;
+    let const_macro_names = compiler::const_macro::expand_const_macros(&mut program, file)?;
     let imports = const_imports::collect(&program, &VmConstSource(vm), &mut Default::default())
         .map_err(RuntimeError::msg)?;
     let mut compiled = if bc_cache::should_use(file) && !vm.caps.fs_restricted() {
@@ -118,6 +120,11 @@ pub fn compile_with_context(
         Generator::new().compile_with_const_imports(&program, imports)?
     };
     diagnostics::attach_function_sources(&mut compiled, source, file);
+    // codegen 内部的二次 expand_const_macros（此时 const 声明已移除）返回空表；
+    // 用本函数第一次收集的名字回填（缓存命中与否都不受影响）。
+    if compiled.const_macro_names.is_empty() {
+        compiled.const_macro_names = const_macro_names;
+    }
     crate::coverage::note_compiled(vm, file, &compiled);
     Ok(compiled)
 }

@@ -18,6 +18,11 @@ fn module_env_already_finalized(func: &FunctionObject) -> bool {
 }
 
 /// 把模块快照挂到函数（含体内嵌套 `Push(Function)`），使 LoadGlobal/StoreGlobal 解析模块绑定。
+///
+/// 名字解析沿用函数**编译期**的 global_names（编译期已把名字绑定到下标），
+/// 值表用模块加载完成后的快照 `globals`（按名字取运行期值）。
+/// 直接覆盖编译期名字表会在调用脚本自身无全局定义时得到空表，
+/// 导致模块/宏函数的 `LoadGlobal` 校验失败（regression: std.macros）。
 fn function_with_module_env(
     func: &Arc<FunctionObject>,
     env: &Arc<ModuleGlobalEnv>,
@@ -25,13 +30,30 @@ fn function_with_module_env(
     if module_env_already_finalized(func) {
         return func.clone();
     }
+    // 编译期 env 已固化名字表时保留它；值为模块快照（按名字解析）。
+    let effective_env: Arc<ModuleGlobalEnv> = match func
+        .module_env
+        .as_ref()
+        .filter(|prev| !prev.global_names.is_empty())
+    {
+        Some(prev) => Arc::new(ModuleGlobalEnv {
+            global_names: prev.global_names.clone(),
+            globals: env.globals.clone(),
+            package_id: env.package_id.clone(),
+            finalized: env.finalized,
+        }),
+        None => env.clone(),
+    };
     let mut f = (**func).clone();
-    f.module_env = Some(env.clone());
+    f.module_env = Some(effective_env.clone());
     let mut body = (*f.body).clone();
     let mut changed = false;
     for ins in &mut body {
         if let Instruction::Push(Value::Function(inner)) = ins {
-            *ins = Instruction::Push(Value::Function(function_with_module_env(inner, env)));
+            *ins = Instruction::Push(Value::Function(function_with_module_env(
+                inner,
+                &effective_env,
+            )));
             changed = true;
         }
     }

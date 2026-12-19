@@ -98,7 +98,8 @@ use std.macros.{ stringify }
 stringify{1 + 2}
 ",
     ) {
-        Value::Text(s) => assert_eq!(s, "3"),
+        // §12：stringify 返回 std.tokens.unparse 的未求值文本。
+        Value::Text(s) => assert_eq!(s, "1 + 2"),
         other => panic!("{}", other.display_string()),
     }
 }

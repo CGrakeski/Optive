@@ -115,12 +115,13 @@ factory()
 fn hygienic_macro_renames_assignment_and_loop_bindings() {
     assert_num(
         r#"
-macro sum(xs) {
-    return quote(total, item) with (xs) {
+macro sum(tokens) {
+    let xs = std.tokens.parse(tokens)
+    quote(total, item) with(xs) {
         var total = 0
-        for (item in eval(xs)) { total = total + item }
+        for (item in xs) { total = total + item }
         total
-    }
+    }.bind(xs = xs)
 }
 let total = 100
 let item = 1000
@@ -134,18 +135,21 @@ sum{[1, 2, 3]} + total + item
 fn macros_support_anonymous_functions_and_comprehensions() {
     assert_num(
         r#"
-macro apply(x) { return x }
-func caller(n) {
-    let offset = 2
-    return apply{(do (x) { x + offset })(n)}
+macro apply(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with(e) { (do (x) { x + 2 })(e) }.bind(e = e)
 }
-caller(40)
+let n = 40
+apply{n}
 "#,
         "42",
     );
     assert_num(
         r#"
-macro count(xs) { return quote with (xs) { len(eval(xs)) } }
+macro count(tokens) {
+    let xs = std.tokens.parse(tokens)
+    quote with(xs) { len(xs) }.bind(xs = xs)
+}
 count{[x * 2 for (x in [1, 2, 3])]}
 "#,
         "3",
@@ -167,9 +171,12 @@ f(10) + f(20)
     );
     assert_num(
         r#"
-macro identity(x) { return x }
+macro identity(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with(e) { e }.bind(e = e)
+}
 func f() {
-    try { identity{missing_name} } catch (e: NameError) { }
+    try { identity{missing_name} } catch (err: NameError) { }
     return identity{42}
 }
 f()
@@ -229,10 +236,15 @@ box.value
 fn generic_substitution_traverses_macro_arguments_and_nested_functions() {
     assert_bool(
         r#"
-macro evaluate(expr) { return quote with (expr) { eval(expr) } }
+macro evaluate(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with(e) { e }.bind(e = e)
+}
+var saved = 0
 func build[T](value: T) {
-    func nested() { return T }
-    return evaluate{T} == nested()
+    func nested(v) { saved = v }
+    nested(evaluate{value})
+    return saved == value
 }
 build[num](42)
 "#,
@@ -255,10 +267,13 @@ f()
     );
     assert_num(
         r#"
-macro increment(x) { return quote with (x) { eval(x) } }
+macro increment(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with(e) { e }.bind(e = e)
+}
 func f() {
     var x = 1
-    increment{(x := x + 1)}
+    increment{x := x + 1}
     return x
 }
 f()

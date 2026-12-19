@@ -683,9 +683,6 @@ fn check_variant_expr(
         | ExprKind::Member {
             object: operand, ..
         }
-        | ExprKind::MacroCall {
-            callee: operand, ..
-        }
         | ExprKind::NamedAssign { value: operand, .. } => {
             check_variant_expr(operand, variants, values, diags);
         }
@@ -799,10 +796,7 @@ fn check_variant_expr(
                 check_variant_matches(body, variants, values, diags);
             }
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for binding in bindings {
-                check_variant_expr(binding, variants, values, diags);
-            }
+        ExprKind::Quote { body, .. } => {
             check_variant_matches(body, variants, values, diags);
         }
         ExprKind::FString(parts) => {
@@ -824,6 +818,7 @@ fn check_variant_expr(
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Bytes(_) => {}
+        ExprKind::MacroCall { .. } | ExprKind::QuoteToken { .. } | ExprKind::Const(_) => {}
     }
 }
 
@@ -1729,10 +1724,7 @@ fn check_try_expr(
                 check_try_block(body, return_channel, generator, diags);
             }
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for binding in bindings {
-                check_try_expr(binding, return_channel, generator, diags);
-            }
+        ExprKind::Quote { body, .. } => {
             check_try_block(body, None, false, diags);
         }
         ExprKind::IfThenElse {
@@ -2106,7 +2098,6 @@ fn walk_expr_uses(expr: &Expr, used: &mut HashSet<String>) {
                 walk_expr_uses(&a.value, used);
             }
         }
-        ExprKind::MacroCall { callee, .. } => walk_expr_uses(callee, used),
         ExprKind::Member { object, .. } => walk_expr_uses(object, used),
         ExprKind::Index { object, index } => {
             walk_expr_uses(object, used);
@@ -2215,10 +2206,7 @@ fn walk_expr_uses(expr: &Expr, used: &mut HashSet<String>) {
                 walk_block_uses(b, used);
             }
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for e in bindings {
-                walk_expr_uses(e, used);
-            }
+        ExprKind::Quote { body, .. } => {
             walk_block_uses(body, used);
         }
         ExprKind::Match {
@@ -2251,6 +2239,7 @@ fn walk_expr_uses(expr: &Expr, used: &mut HashSet<String>) {
         | ExprKind::Bool(_)
         | ExprKind::None
         | ExprKind::Bytes(_) => {}
+        ExprKind::MacroCall { .. } | ExprKind::QuoteToken { .. } | ExprKind::Const(_) => {}
     }
 }
 
@@ -2804,20 +2793,12 @@ fn walk_stmt_extra(
                 }
             }
         }
-        Stmt::MacroDecl { params, body, .. } => {
-            check_duplicate_names(
-                "macro parameter",
-                params.iter().map(|param| param.name.as_str()),
-                st.line,
-                st.column,
-                diags,
-            );
+        Stmt::MacroDecl {
+            param_name, body, ..
+        } => {
             let mut inner = scope.clone();
-            for param in params {
-                inner.extend(param.bound_names());
-                if let Some(type_expr) = &param.type_expr {
-                    walk_expr_extra(type_expr, scope, types, diags);
-                }
+            if !param_name.is_empty() {
+                inner.insert(param_name.clone());
             }
             walk_block_extra(body, &inner, types, diags);
         }
@@ -3506,12 +3487,9 @@ fn walk_expr_extra(
         }
         ExprKind::Quote {
             hygienic_names,
-            bindings,
             body,
+            ..
         } => {
-            for binding in bindings {
-                walk_expr_extra(binding, scope, types, diags);
-            }
             let mut inner = scope.clone();
             inner.extend(hygienic_names.iter().cloned());
             walk_block_extra(body, &inner, types, diags);
@@ -3532,7 +3510,6 @@ fn walk_expr_extra(
                 walk_block_extra(else_block, scope, types, diags);
             }
         }
-        ExprKind::MacroCall { callee, .. } => walk_expr_extra(callee, scope, types, diags),
         _ => {}
     }
 }
@@ -4183,7 +4160,6 @@ variant Outcome {
                 "protocol P { func run(self) { }\nfunc run(self) { } }\n",
                 "duplicate protocol member",
             ),
-            ("macro m(x, x) { return x }\n", "duplicate macro parameter"),
         ] {
             let diagnostics = msgs(source);
             assert!(

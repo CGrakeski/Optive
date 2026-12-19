@@ -33,34 +33,44 @@ type(m)
 
 #[test]
 fn macro_pow4_returns_nested_macro_call() {
+    // 新语义：嵌套 AST 组合经 token 串拼接后 parse 成嵌套宏调用节点。
     assert_num(
-        r"
-macro sq(x) {
-    return quote(ex) with (x) {
-        var ex = eval(x)
+        r#"
+macro sq(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (e) {
+        var ex = e
         ex * ex
-    }
+    }.bind(e = e)
 }
-macro pow4(x) {
-    return sq{sq{x}}
+macro pow4(tokens) {
+    let once = "sq{" + std.tokens.unparse(tokens) + "}"
+    let nested = "sq{" + once + "}"
+    let e = std.tokens.parse(std.tokens.lex(nested))
+    quote with (e) {
+        let v = e
+        v
+    }.bind(e = e)
 }
 pow4{2}
-",
+"#,
         "16",
     );
 }
 
 #[test]
 fn macro_variadic_log() {
+    // 新规格：宏参数恰好 1 个 token 串；切分由宏体 split_commas 完成。
     assert_num(
-        r"
-macro COUNT(*msg) {
-    return quote with (msg) {
-        len(msg)
-    }
+        r#"
+macro COUNT(tokens) {
+    let parts = std.tokens.split_commas(tokens)
+    quote with (p) {
+        len(p)
+    }.bind(p = parts)
 }
 COUNT{1, 2, 3}
-",
+"#,
         "3",
     );
 }

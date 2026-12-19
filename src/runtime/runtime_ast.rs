@@ -4,9 +4,10 @@ use std::collections::HashMap;
 
 use crate::ast::{
     BinaryOp, Block, CallArg, CatchClause, CatchPattern, Expr, ExprKind, ForItem, LValue,
-    LocatedStmt, MacroCallArg, MatchCase, Pattern, PatternElem, Stmt, UnaryOp, Visibility,
+    LocatedStmt, MatchCase, Pattern, PatternElem, Stmt, UnaryOp, Visibility,
 };
 use crate::error::RuntimeError;
+use crate::frontend::token::Token;
 use crate::parser::Parser;
 use crate::shared::Shared;
 use crate::value::{FieldTypeInfo, Num, StructDef, StructInstance, Value};
@@ -17,6 +18,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AstNodeKind {
     Unknown,
+    /// 绑定捕获的单个 token。
+    TokenValue,
     Expression,
     Statement,
     Number,
@@ -24,6 +27,8 @@ pub enum AstNodeKind {
     FString,
     Bool,
     NoneLit,
+    /// 绑定绑定到运行时值（可能为共享 Cell，保持与创建作用域的活性连接）。
+    LiveValue,
     VarRef,
     Placeholder,
     Unary,
@@ -136,6 +141,10 @@ pub struct RuntimeAstNode {
     pub binding_names: Vec<String>,
     pub bindings: Vec<Self>,
     pub call_args: Vec<AstCallArg>,
+    /// `name{...}` 调用点固化的 token 串。
+    pub macro_tokens: Vec<Token>,
+    /// 绑定携带的运行时值（如 `LiveValue` 的共享 Cell）。
+    pub const_value: Option<Value>,
 }
 
 impl RuntimeAstNode {
@@ -293,15 +302,17 @@ fn ast_from_expr_view(expr: &Expr) -> RuntimeAstNode {
             node.call_args = args.iter().map(ast_from_call_arg).collect();
             node
         }
-        ExprKind::MacroCall { callee, args } => {
-            let mut node = RuntimeAstNode {
-                kind: AstNodeKind::MacroCall,
-                slot_a: Some(Box::new(ast_from_expr_view(callee))),
-                ..default_node()
-            };
-            node.call_args = args.iter().map(ast_from_macro_call_arg).collect();
-            node
-        }
+        ExprKind::MacroCall {
+            name,
+            tokens,
+            is_raw,
+        } => RuntimeAstNode {
+            kind: AstNodeKind::MacroCall,
+            text: name.clone(),
+            bool_val: *is_raw,
+            macro_tokens: tokens.clone(),
+            ..default_node()
+        },
         ExprKind::Member { object, field } => RuntimeAstNode {
             kind: AstNodeKind::MemberAccess,
             text: field.clone(),
@@ -358,26 +369,19 @@ fn ast_from_expr_view(expr: &Expr) -> RuntimeAstNode {
         }
         ExprKind::Quote {
             hygienic_names,
-            bindings,
+            placeholders,
             body,
         } => RuntimeAstNode {
             kind: AstNodeKind::QuoteExpr,
             hygienic_names: hygienic_names.clone(),
-            bindings: bindings.iter().map(ast_from_expr_view).collect(),
-            binding_names: bindings
-                .iter()
-                .filter_map(|e| {
-                    if let ExprKind::Var(n) = &e.kind {
-                        Some(n.clone())
-                    } else {
-                        None
-                    }
-                })
-                .collect(),
+            binding_names: placeholders.clone(),
+            bindings: Vec::new(),
             slot_a: Some(Box::new(ast_from_block_view(body))),
             ..default_node()
         },
         ExprKind::DoFunc { .. }
+        | ExprKind::QuoteToken { .. }
+        | ExprKind::Const(_)
         | ExprKind::Pipeline { .. }
         | ExprKind::ListComp { .. }
         | ExprKind::SetComp { .. }
@@ -411,15 +415,6 @@ fn ast_from_call_arg(arg: &CallArg) -> AstCallArg {
         is_splat: arg.is_splat,
         is_kwsplat: arg.is_kwsplat,
         value: ast_from_expr_view(&arg.value),
-    }
-}
-
-fn ast_from_macro_call_arg(arg: &MacroCallArg) -> AstCallArg {
-    AstCallArg {
-        kw_name: String::new(),
-        is_kwsplat: false,
-        is_splat: arg.is_splat,
-        value: (*arg.node).clone(),
     }
 }
 
@@ -771,6 +766,8 @@ const fn default_node() -> RuntimeAstNode {
         binding_names: Vec::new(),
         bindings: Vec::new(),
         call_args: Vec::new(),
+        macro_tokens: Vec::new(),
+        const_value: None,
     }
 }
 
@@ -811,27 +808,182 @@ const fn binary_op_text(op: BinaryOp) -> &'static str {
 }
 
 #[must_use]
+/// quote 产物：卫生名重命名后的模板（占位符未绑定时保持普通标识符）。
 pub fn quote_ast(
     hygienic_names: Vec<String>,
-    captured_bindings: Vec<(String, RuntimeAstNode)>,
+    placeholder_names: Vec<String>,
     mut body: RuntimeAstNode,
 ) -> RuntimeAstNode {
     static NEXT_QUOTE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let quote_id = NEXT_QUOTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut rename_map = HashMap::new();
-    for (i, name) in hygienic_names.iter().enumerate() {
-        rename_map.insert(name.clone(), format!("__q_{quote_id}_{name}_{i}"));
+    for name in &hygienic_names {
+        rename_map.insert(name.clone(), format!("__q_{quote_id}_{name}"));
     }
     rename_in_node(&mut body, &rename_map);
 
     RuntimeAstNode {
         kind: AstNodeKind::QuoteExpr,
         hygienic_names,
-        binding_names: captured_bindings.iter().map(|(n, _)| n.clone()).collect(),
-        bindings: captured_bindings.into_iter().map(|(_, v)| v).collect(),
+        binding_names: placeholder_names,
+        bindings: Vec::new(),
         slot_a: Some(Box::new(body)),
         ..default_node()
     }
+}
+
+/// bind 的绑定源：表达式，或语句块（用于语句位置的整体替换）。
+#[derive(Debug, Clone)]
+pub enum BindSource {
+    Expr(Expr),
+    Stmts(Block),
+}
+
+/// §3.4 值 → AST 转换规则。
+pub fn bind_value_to_source(value: &Value) -> Result<BindSource> {
+    match value {
+        Value::RuntimeAst(node) => {
+            if let Some(AstSyntax::Block(block)) = node.syntax.as_deref() {
+                // 单表达式块退化为表达式绑定，允许出现在表达式位置。
+                if block.len() == 1 {
+                    if let crate::ast::Stmt::Expr(e) = &block[0].stmt {
+                        return Ok(BindSource::Expr(e.clone()));
+                    }
+                }
+                return Ok(BindSource::Stmts(block.clone()));
+            }
+            if let Some(AstSyntax::Stmt(stmt)) = node.syntax.as_deref() {
+                return Ok(BindSource::Stmts(vec![LocatedStmt {
+                    line: node.line.max(1),
+                    column: 1,
+                    stmt: (**stmt).clone(),
+                }]));
+            }
+            Ok(BindSource::Expr(ast_to_expr(node)?))
+        }
+        Value::List(items) => {
+            let all_tokens = items.borrow().iter().all(|v| matches!(v, Value::Token(_)));
+            if all_tokens {
+                let tokens: Vec<Token> = items
+                    .borrow()
+                    .iter()
+                    .map(|v| match v {
+                        Value::Token(t) => (**t).clone(),
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                let program = crate::parser::Parser::parse_tokens(tokens)
+                    .map_err(|e| RuntimeError::msg(format!("std.tokens.parse: {e}")))?;
+                return Ok(BindSource::Stmts(program.stmts));
+            }
+            // list 常量节点：codegen 时按常量求值，不产生构造代码。
+            Ok(BindSource::Expr(Expr::at(
+                1,
+                1,
+                ExprKind::Const(Arc::new(value.clone())),
+            )))
+        }
+        Value::Num(n) => Ok(BindSource::Expr(Expr::at(
+            1,
+            1,
+            ExprKind::Number(n.to_string()),
+        ))),
+        Value::Text(s) => Ok(BindSource::Expr(Expr::at(
+            1,
+            1,
+            ExprKind::String(s.clone()),
+        ))),
+        Value::Bool(b) => Ok(BindSource::Expr(Expr::at(1, 1, ExprKind::Bool(*b)))),
+        Value::None => Ok(BindSource::Expr(Expr::at(1, 1, ExprKind::None))),
+        // dict / set / struct / variant / tuple 等一律常量节点。
+        _ => Ok(BindSource::Expr(Expr::at(
+            1,
+            1,
+            ExprKind::Const(Arc::new(value.clone())),
+        ))),
+    }
+}
+
+struct BindSubst<'a> {
+    binds: &'a HashMap<String, BindSource>,
+    error: Option<RuntimeError>,
+}
+
+impl crate::frontend::visit::VisitMut for BindSubst<'_> {
+    fn expr(&mut self, expr: &mut Expr) {
+        if self.error.is_some() {
+            return;
+        }
+        if let ExprKind::Var(name) = &expr.kind {
+            if let Some(source) = self.binds.get(name) {
+                match source {
+                    BindSource::Expr(e) => {
+                        *expr = e.clone();
+                    }
+                    BindSource::Stmts(_) => {
+                        self.error = Some(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
+                    }
+                }
+                return;
+            }
+        }
+        // 不进入嵌套 quote / quote_token 体：其占位符属于内层模板。
+        if matches!(
+            expr.kind,
+            ExprKind::Quote { .. } | ExprKind::QuoteToken { .. }
+        ) {
+            return;
+        }
+        crate::frontend::visit::walk_expr(self, expr);
+    }
+
+    fn stmt(&mut self, stmt: &mut Stmt) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Stmt::Expr(e) = stmt {
+            if let ExprKind::Var(name) = &e.kind {
+                if let Some(BindSource::Stmts(b)) = self.binds.get(name) {
+                    *stmt = Stmt::Block(b.clone());
+                    return;
+                }
+            }
+        }
+        crate::frontend::visit::walk_stmt(self, stmt);
+    }
+}
+
+/// `.bind(...)`：在 quote 产物上替换占位符；后一次 bind 覆盖同名占位符。
+/// 产物与原产物同类型（块 AST）。
+pub fn bind_quote_node(node: &RuntimeAstNode, binds: &[(String, Value)]) -> Result<RuntimeAstNode> {
+    if node.kind != AstNodeKind::QuoteExpr {
+        return Err(RuntimeError::type_err(".bind 只能作用于 quote 产物"));
+    }
+    let body_node = node
+        .slot_a
+        .as_deref()
+        .ok_or_else(|| RuntimeError::msg("empty quote AST"))?;
+    let mut body = ast_to_block(body_node)?;
+
+    let mut map: HashMap<String, BindSource> = HashMap::new();
+    for (name, value) in binds {
+        if !node.binding_names.contains(name) {
+            return Err(RuntimeError::msg(format!(
+                ".bind 的占位符 {name} 未在 with 中声明"
+            )));
+        }
+        let source = bind_value_to_source(value)?;
+        map.insert(name.clone(), source);
+    }
+    let mut subst = BindSubst {
+        binds: &map,
+        error: None,
+    };
+    crate::frontend::visit::block(&mut subst, &mut body);
+    if let Some(err) = subst.error {
+        return Err(err);
+    }
+    Ok(ast_from_block(&body))
 }
 
 fn rename_in_node(node: &mut RuntimeAstNode, rename_map: &HashMap<String, String>) {
@@ -895,6 +1047,16 @@ pub fn value_to_quote_binding_ast(value: &Value) -> Result<RuntimeAstNode> {
                 ..default_node()
             })
         }
+        Value::Cell(c) => Ok(RuntimeAstNode {
+            kind: AstNodeKind::LiveValue,
+            const_value: Some(Value::Cell(c.clone())),
+            ..default_node()
+        }),
+        Value::Token(t) => Ok(RuntimeAstNode {
+            kind: AstNodeKind::TokenValue,
+            macro_tokens: vec![(**t).clone()],
+            ..default_node()
+        }),
         other => Err(RuntimeError::type_err(format!(
             "quote binding value must be AST or literal, got {}",
             other.type_name()
@@ -915,6 +1077,17 @@ pub fn quote_binding_to_value(node: &RuntimeAstNode) -> Result<Value> {
                 .as_ref()
                 .ok_or_else(|| RuntimeError::msg("FrozenAst binding missing payload"))?;
             Ok(Value::RuntimeAst(Arc::new((**inner).clone())))
+        }
+        AstNodeKind::LiveValue => node
+            .const_value
+            .clone()
+            .ok_or_else(|| RuntimeError::msg("live binding missing payload")),
+        AstNodeKind::TokenValue => {
+            let t = node
+                .macro_tokens
+                .first()
+                .ok_or_else(|| RuntimeError::msg("token binding missing payload"))?;
+            Ok(Value::Token(Arc::new(t.clone())))
         }
         AstNodeKind::Vector => {
             let items: Vec<Value> = node
@@ -1007,11 +1180,7 @@ pub fn ast_to_source(node: &RuntimeAstNode) -> String {
                     1,
                     ExprKind::Quote {
                         hygienic_names: node.hygienic_names.clone(),
-                        bindings: node
-                            .binding_names
-                            .iter()
-                            .map(|name| Expr::at(node.line, 1, ExprKind::Var(name.clone())))
-                            .collect(),
+                        placeholders: node.binding_names.clone(),
                         body,
                     },
                 );
@@ -1043,7 +1212,8 @@ pub fn eval_ast_value(vm: &mut Vm, node: &RuntimeAstNode) -> Result<Value> {
     let mut bindings = HashMap::new();
     if node.kind == AstNodeKind::QuoteExpr {
         for (name, value) in node.binding_names.iter().zip(&node.bindings) {
-            bindings.insert(name.clone(), quote_binding_to_value(value)?);
+            let v = quote_binding_to_value(value)?;
+            bindings.insert(name.clone(), v);
         }
     }
     vm.eval_runtime_block(&block, bindings)
@@ -1417,7 +1587,7 @@ fn ast_to_lvalue(node: &RuntimeAstNode) -> Result<LValue> {
     }
 }
 
-fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
+pub(crate) fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
     if let Some(AstSyntax::Expr(expr)) = node.syntax.as_deref() {
         return Ok(expr.clone());
     }
@@ -1500,16 +1670,9 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             node.line.max(1),
             1,
             ExprKind::MacroCall {
-                callee: Box::new(ast_to_expr(
-                    node.slot_a
-                        .as_deref()
-                        .ok_or_else(|| RuntimeError::msg("macro call missing callee"))?,
-                )?),
-                args: node
-                    .call_args
-                    .iter()
-                    .map(ast_to_macro_call_arg)
-                    .collect::<Result<_>>()?,
+                name: node.text.clone(),
+                tokens: node.macro_tokens.clone(),
+                is_raw: node.bool_val,
             },
         )),
         AstNodeKind::MemberAccess => Ok(Expr::at(
@@ -1580,12 +1743,7 @@ fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
             1,
             ExprKind::Quote {
                 hygienic_names: node.hygienic_names.clone(),
-                bindings: node
-                    .binding_names
-                    .iter()
-                    .zip(node.bindings.iter())
-                    .map(|(name, _)| Ok(Expr::at(node.line.max(1), 1, ExprKind::Var(name.clone()))))
-                    .collect::<Result<_>>()?,
+                placeholders: node.binding_names.clone(),
                 body: ast_to_block(
                     node.slot_a
                         .as_deref()
@@ -1610,13 +1768,6 @@ fn ast_to_call_arg(arg: &AstCallArg) -> Result<CallArg> {
         is_splat: arg.is_splat,
         is_kwsplat: arg.is_kwsplat,
         value: ast_to_expr(&arg.value)?,
-    })
-}
-
-fn ast_to_macro_call_arg(arg: &AstCallArg) -> Result<MacroCallArg> {
-    Ok(MacroCallArg {
-        is_splat: arg.is_splat,
-        node: Arc::new(arg.value.clone()),
     })
 }
 

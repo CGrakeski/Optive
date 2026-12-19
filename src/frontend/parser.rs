@@ -1,16 +1,13 @@
 use crate::ast::{
     fill_placeholders, BinaryOp, Block, CallArg, CatchClause, CatchPattern, DelTarget,
     DestructElem, DestructPattern, DictDestructEntry, EnumMemberDecl, EnumMethodDecl, Expr,
-    ExprKind, FStringPart, ForItem, FuncParam, LValue, LocatedStmt, MacroCallArg, MacroParam,
-    MatchCase, ModuleRef, Pattern, PatternElem, Program, ProtocolMember, SelectCase, SourceLoc,
-    Stmt, StructField, StructMethod, UnaryOp, UseItem, VariantCaseDecl, Visibility,
-    RET_WRAPPER_VAL,
+    ExprKind, FStringPart, ForItem, FuncParam, LValue, LocatedStmt, MatchCase, ModuleRef, Pattern,
+    PatternElem, Program, ProtocolMember, SelectCase, SourceLoc, Stmt, StructField, StructMethod,
+    UnaryOp, UseItem, VariantCaseDecl, Visibility, RET_WRAPPER_VAL,
 };
 use crate::error::ParseError;
 use crate::lexer::Lexer;
-use crate::runtime_ast;
 use crate::token::{Token, TokenKind};
-use std::sync::Arc;
 
 pub struct Parser {
     tokens: Vec<Token>,
@@ -28,6 +25,34 @@ pub struct Parser {
 impl Parser {
     pub fn parse(source: &str) -> Result<Program, ParseError> {
         let tokens = Self::lex(source)?;
+        let mut p = Self {
+            tokens,
+            pos: 0,
+            paren_depth: 0,
+            bracket_depth: 0,
+            brace_depth: 0,
+            allow_placeholder: false,
+            next_pipe_id: 0,
+            parsing_decorator_expr: false,
+        };
+        let mut stmts = Vec::new();
+        p.skip_newlines_only();
+        while !p.is_at_end() {
+            stmts.push(p.parse_stmt()?);
+            if !p.at_top_level_stmt_boundary() {
+                return Err(p.error("unexpected token; statements must be separated by a newline"));
+            }
+            p.skip_newlines_only();
+        }
+        Ok(Program { stmts })
+    }
+
+    /// 既有 token 串 → Program（`std.tokens.parse` 与 bind 的 token 路径）。
+    pub fn parse_tokens(mut tokens: Vec<Token>) -> Result<Program, ParseError> {
+        if tokens.last().map(|t| t.kind) != Some(TokenKind::End) {
+            let (line, column) = tokens.last().map(|t| (t.line, t.column)).unwrap_or((1, 1));
+            tokens.push(Token::new(TokenKind::End, String::new(), line, column));
+        }
         let mut p = Self {
             tokens,
             pos: 0,
@@ -81,11 +106,11 @@ impl Parser {
         Ok(expr)
     }
 
-    fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
+    pub fn lex(source: &str) -> Result<Vec<Token>, ParseError> {
         Self::lex_at(source, SourceLoc::new(1, 1))
     }
 
-    fn lex_at(source: &str, start: SourceLoc) -> Result<Vec<Token>, ParseError> {
+    pub fn lex_at(source: &str, start: SourceLoc) -> Result<Vec<Token>, ParseError> {
         Lexer::new_at(source, start.line, start.column)
             .tokenize()
             .map_err(|e| match e {
@@ -379,6 +404,9 @@ impl Parser {
         }
 
         if is_const {
+            if self.match_kind(TokenKind::KwMacro) {
+                return self.parse_macro_decl(vis, true);
+            }
             if self.match_kind(TokenKind::KwFunc) {
                 return self.parse_func_decl(vis, decorators, false, true);
             }
@@ -403,7 +431,7 @@ impl Parser {
             return Err(self.error("decorators must precede func or do"));
         }
         if self.match_kind(TokenKind::KwMacro) {
-            return self.parse_macro_decl(vis);
+            return self.parse_macro_decl(vis, false);
         }
         if self.match_kind(TokenKind::KwFriend) {
             return self.parse_friend_func_decl(vis);
@@ -438,14 +466,14 @@ impl Parser {
             self.advance();
             let cond = self.parse_is_ex(false)?;
             if self.check_block_start() {
-                let then_block = self.parse_block()?;
+                let then_block = self.parse_body_block()?;
                 let mut elifs = Vec::new();
                 loop {
                     if self.match_kind(TokenKind::KwElif) {
                         self.expect(TokenKind::LParen, "expected '(' after elif")?;
                         let c = self.parse_is_ex(false)?;
                         self.expect(TokenKind::RParen, "expected ')'")?;
-                        elifs.push((c, self.parse_block()?));
+                        elifs.push((c, self.parse_body_block()?));
                         continue;
                     }
                     if self.match_kind(TokenKind::KwElse) {
@@ -454,14 +482,14 @@ impl Parser {
                             if !self.check_block_start() {
                                 return Err(self.error("expected '{' after else-if condition"));
                             }
-                            elifs.push((c, self.parse_block()?));
+                            elifs.push((c, self.parse_body_block()?));
                             continue;
                         }
                         return Ok(Stmt::If {
                             cond,
                             then_block,
                             elifs,
-                            else_block: Some(self.parse_block()?),
+                            else_block: Some(self.parse_body_block()?),
                         });
                     }
                     break;
@@ -493,7 +521,7 @@ impl Parser {
             self.expect(TokenKind::LParen, "expected '(' after while")?;
             let cond = self.parse_expr()?;
             self.expect(TokenKind::RParen, "expected ')'")?;
-            let body = self.parse_block()?;
+            let body = self.parse_body_block()?;
             return Ok(Stmt::While {
                 label: loop_label,
                 cond,
@@ -1199,18 +1227,35 @@ impl Parser {
             })
     }
 
-    fn parse_macro_decl(&mut self, visibility: Visibility) -> Result<Stmt, ParseError> {
+    /// `macro name(tokens) { body }` / `const macro name(tokens) { body }`。
+    /// 参数必须恰好 1 个（token 串），不带类型注解。
+    fn parse_macro_decl(
+        &mut self,
+        visibility: Visibility,
+        is_const: bool,
+    ) -> Result<Stmt, ParseError> {
         let name = self
             .expect(TokenKind::Identifier, "expected macro name")?
             .value;
         self.expect(TokenKind::LParen, "expected '('")?;
-        let params = self.parse_macro_param_list()?;
+        let param_name = if self.check(TokenKind::RParen) {
+            String::new()
+        } else {
+            let first = self
+                .expect(TokenKind::Identifier, "expected macro parameter name")?
+                .value;
+            if self.match_kind(TokenKind::Comma) {
+                return Err(self.error("宏必须恰好声明 1 个参数（token 串）"));
+            }
+            first
+        };
         self.expect(TokenKind::RParen, "expected ')'")?;
         let body = self.parse_block()?;
         Ok(Stmt::MacroDecl {
             visibility,
+            is_const,
             name,
-            params,
+            param_name,
             body,
         })
     }
@@ -1236,24 +1281,6 @@ impl Parser {
         // 无尾逗号时也跳过换行，允许右括号/结束符落在下一行。
         self.skip_newlines();
         Ok(items)
-    }
-
-    fn parse_macro_param_list(&mut self) -> Result<Vec<MacroParam>, ParseError> {
-        self.parse_comma_list_until(TokenKind::RParen, Self::parse_macro_param)
-    }
-
-    fn parse_macro_param(&mut self) -> Result<MacroParam, ParseError> {
-        let is_variadic = self.match_kind(TokenKind::Star);
-        let name = self
-            .expect(TokenKind::Identifier, "expected parameter name")?
-            .value;
-        let (type_expr, type_strong) = self.parse_optional_type()?;
-        Ok(MacroParam {
-            name,
-            is_variadic,
-            type_expr,
-            type_strong,
-        })
     }
 
     fn parse_friend_func_decl(&mut self, visibility: Visibility) -> Result<Stmt, ParseError> {
@@ -1290,51 +1317,63 @@ impl Parser {
         }
     }
 
+    /// `quote (hyg...) with(ph...) { body }` 与
+    /// `quote_token (hyg...) with(ph...) { body }`。
+    /// 卫生名与占位符均只声明名字；同名出现在两个列表是编译错误。
     fn parse_quote_expr(&mut self) -> Result<Expr, ParseError> {
         let loc = self.loc_here();
-        self.advance(); // quote 关键字
-        let mut hygienic = Vec::new();
-        if self.match_kind(TokenKind::LParen) {
-            self.skip_newlines();
-            if !self.check(TokenKind::RParen) {
-                hygienic.push(
-                    self.expect(TokenKind::Identifier, "expected hygienic name")?
-                        .value,
-                );
-                while self.match_kind(TokenKind::Comma) {
-                    self.skip_newlines();
-                    hygienic.push(
-                        self.expect(TokenKind::Identifier, "expected hygienic name")?
-                            .value,
-                    );
-                }
+        let is_token = self.current().value == "quote_token";
+        self.advance(); // quote / quote_token 关键字（quote_token 按标识符扫描）
+        let hygienic = self.parse_quote_name_list(false)?;
+        let placeholders = self.parse_quote_name_list(true)?;
+        for name in &hygienic {
+            if placeholders.contains(name) {
+                return Err(self.error(&format!("quote 的卫生名与 with 占位符不得同名：{name}")));
             }
-            self.skip_newlines();
-            self.expect(TokenKind::RParen, "expected ')'")?;
         }
-        let mut bindings = Vec::new();
-        if self.match_kind(TokenKind::KwWith) {
-            self.expect(TokenKind::LParen, "expected '(' after with")?;
-            self.skip_newlines();
-            if !self.check(TokenKind::RParen) {
-                bindings.push(self.parse_expr()?);
-                while self.match_kind(TokenKind::Comma) {
-                    self.skip_newlines();
-                    bindings.push(self.parse_expr()?);
-                }
-            }
-            self.skip_newlines();
-            self.expect(TokenKind::RParen, "expected ')'")?;
-        }
+        let body_start = self.pos;
         let body = self.parse_block()?;
-        Ok(Expr::new(
-            loc,
+        let kind = if is_token {
+            // 捕获体内原始 token 串：`{`（body_start）与收括号（parse_block 消费的最后
+            // 一个 token）之间的全部 token。
+            let tokens: Vec<Token> = self.tokens[body_start + 1..self.pos - 1].to_vec();
+            ExprKind::QuoteToken {
+                hygienic_names: hygienic,
+                placeholders,
+                body,
+                tokens,
+            }
+        } else {
             ExprKind::Quote {
                 hygienic_names: hygienic,
-                bindings,
+                placeholders,
                 body,
-            },
-        ))
+            }
+        };
+        Ok(Expr::new(loc, kind))
+    }
+
+    /// `(...)` 卫生名列表，或 `with (...)` 占位符列表。均可省略。
+    fn parse_quote_name_list(&mut self, is_with: bool) -> Result<Vec<String>, ParseError> {
+        if is_with && !self.match_kind(TokenKind::KwWith) {
+            return Ok(Vec::new());
+        }
+        if !is_with && !self.check(TokenKind::LParen) {
+            return Ok(Vec::new());
+        }
+        self.expect(TokenKind::LParen, "expected '('")?;
+        self.skip_newlines();
+        let mut names = Vec::new();
+        if !self.check(TokenKind::RParen) {
+            names.push(self.expect(TokenKind::Identifier, "expected name")?.value);
+            while self.match_kind(TokenKind::Comma) {
+                self.skip_newlines();
+                names.push(self.expect(TokenKind::Identifier, "expected name")?.value);
+            }
+        }
+        self.skip_newlines();
+        self.expect(TokenKind::RParen, "expected ')'")?;
+        Ok(names)
     }
 
     fn parse_optional_return(&mut self) -> Result<(Option<Expr>, bool, Option<Expr>), ParseError> {
@@ -1498,26 +1537,36 @@ impl Parser {
         Ok(cond)
     }
 
+    /// 块体：`{ ... }`，或单语句体（如 `if (c) b` / `for (x in xs) body`，
+    /// 供 quote 模板中的占位符语句使用）。
+    fn parse_body_block(&mut self) -> Result<Block, ParseError> {
+        if self.check_block_start() {
+            self.parse_block()
+        } else {
+            Ok(vec![self.parse_stmt()?])
+        }
+    }
+
     fn parse_if(&mut self) -> Result<Stmt, ParseError> {
         self.expect(TokenKind::KwIf, "expected 'if'")?;
         let cond = self.parse_if_paren_cond()?;
-        let then_block = self.parse_block()?;
+        let then_block = self.parse_body_block()?;
         let mut elifs = Vec::new();
         loop {
             if self.match_kind(TokenKind::KwElif) {
-                elifs.push((self.parse_if_paren_cond()?, self.parse_block()?));
+                elifs.push((self.parse_if_paren_cond()?, self.parse_body_block()?));
                 continue;
             }
             if self.match_kind(TokenKind::KwElse) {
                 if self.match_kind(TokenKind::KwIf) {
-                    elifs.push((self.parse_if_paren_cond()?, self.parse_block()?));
+                    elifs.push((self.parse_if_paren_cond()?, self.parse_body_block()?));
                     continue;
                 }
                 return Ok(Stmt::If {
                     cond,
                     then_block,
                     elifs,
-                    else_block: Some(self.parse_block()?),
+                    else_block: Some(self.parse_body_block()?),
                 });
             }
             break;
@@ -1557,7 +1606,7 @@ impl Parser {
 
     fn parse_for(&mut self, label: Option<String>) -> Result<Stmt, ParseError> {
         let items = self.parse_for_items_in_parens()?;
-        let body = self.parse_block()?;
+        let body = self.parse_body_block()?;
         let else_block = if self.match_kind(TokenKind::KwElse) {
             Some(self.parse_block()?)
         } else {
@@ -2862,16 +2911,56 @@ impl Parser {
                         },
                     );
                 }
-            } else if allow_macro && self.match_kind(TokenKind::LBrace) {
-                let args = self.parse_macro_call_args()?;
-                self.expect(TokenKind::RBrace, "expected '}'")?;
+            } else if allow_macro && (self.check(TokenKind::Hash) || self.check(TokenKind::LBrace))
+            {
+                let name = match &expr.kind {
+                    ExprKind::Var(n) => n.clone(),
+                    _ => {
+                        if self.check(TokenKind::Hash) {
+                            return Err(self.error(
+                                "`#` 只能用于宏调用的原始界定符（name#{...}#），宏调用的目标必须是简单标识符",
+                            ));
+                        }
+                        return Err(self.error("宏调用的目标必须是简单标识符"));
+                    }
+                };
+                // 连续多个 `{...}` 组合为一次宏调用；组间以逗号连接，
+                // 供宏体 `std.tokens.split_commas` 切分（如 `unless{x > 0} { body }`）。
+                let mut tokens: Vec<Token> = Vec::new();
+                let mut is_raw = false;
+                let mut first = true;
+                loop {
+                    if self.check(TokenKind::Hash) {
+                        // `#{n}{ ... }#{n}`：数连续 `#` 的个数 n，闭合需要
+                        // `}` 后紧跟恰好 n 个 `#`；个数不一致报 E_RAW_DELIM_MISMATCH。
+                        let n = self.count_hash_run();
+                        self.expect(TokenKind::LBrace, "expected '{' after raw macro delimiter")?;
+                        let group = self.collect_raw_macro_tokens(name.clone(), n)?;
+                        if !first {
+                            tokens.push(Token::new(TokenKind::Comma, ",", 0, 0));
+                        }
+                        tokens.extend(group);
+                        is_raw = true;
+                    } else if self.check(TokenKind::LBrace) {
+                        self.advance(); // `{`
+                        let group = self.collect_balanced_macro_tokens(name.clone())?;
+                        if !first {
+                            tokens.push(Token::new(TokenKind::Comma, ",", 0, 0));
+                        }
+                        tokens.extend(group);
+                    } else {
+                        break;
+                    }
+                    first = false;
+                }
                 {
                     let __loc = expr.loc;
                     expr = Expr::new(
                         __loc,
                         ExprKind::MacroCall {
-                            callee: Box::new(expr),
-                            args,
+                            name,
+                            tokens,
+                            is_raw,
                         },
                     );
                 }
@@ -3013,16 +3102,79 @@ impl Parser {
         Ok(expr)
     }
 
-    fn parse_macro_call_args(&mut self) -> Result<Vec<MacroCallArg>, ParseError> {
-        self.parse_comma_list_until(TokenKind::RBrace, Self::parse_macro_call_arg)
+    /// `name{ ... }`：平衡收集到匹配的 `}`；内部 `()`/`[]`/`{}` 配平。
+    /// 不配平是 `E_UNBALANCED_MACRO_ARGS`。
+    fn collect_balanced_macro_tokens(&mut self, name: String) -> Result<Vec<Token>, ParseError> {
+        let mut out = Vec::new();
+        let mut depth: usize = 0;
+        loop {
+            let kind = self.current().kind;
+            if kind == TokenKind::End {
+                return Err(self.error(&format!("宏 {name} 的实参括号不配平")));
+            }
+            match kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    // 不平衡的收括号：视为内容的一部分继续收集？规格要求配平，
+                    // 但 `}` 是唯一终止符；`)`/`]` 未配平同样报错。
+                    if depth == 0 {
+                        return Err(self.error(&format!("宏 {name} 的实参括号不配平")));
+                    }
+                    depth -= 1;
+                }
+                TokenKind::RBrace => {
+                    if depth == 0 {
+                        self.advance(); // 消费终止 `}`
+                        return Ok(out);
+                    }
+                    depth -= 1;
+                }
+                _ => {}
+            }
+            out.push(self.advance().clone());
+        }
     }
 
-    fn parse_macro_call_arg(&mut self) -> Result<MacroCallArg, ParseError> {
-        let is_splat = self.match_kind(TokenKind::Star);
-        // 解析期将实参表达式冻结为 AST；宏实参不是运行时 Expr。
-        let expr = self.parse_expr()?;
-        let node = Arc::new(runtime_ast::ast_from_expr(&expr));
-        Ok(MacroCallArg { is_splat, node })
+    /// 数当前连续 `#`（Hash）token 的个数并全部消费。
+    fn count_hash_run(&mut self) -> usize {
+        let mut n = 0;
+        while self.check(TokenKind::Hash) {
+            self.advance();
+            n += 1;
+        }
+        n
+    }
+
+    /// `name#{n}{ ... }#{n}`：不做括号配平，收到 `}` 后紧跟恰好 n 个 `#` 为止；
+    /// `#` 个数不一致是 `E_RAW_DELIM_MISMATCH`。
+    fn collect_raw_macro_tokens(
+        &mut self,
+        name: String,
+        n: usize,
+    ) -> Result<Vec<Token>, ParseError> {
+        let mut out = Vec::new();
+        loop {
+            if self.current().kind == TokenKind::End {
+                return Err(self.error(&format!("宏 {name} 的原始界定符 # 个数不匹配")));
+            }
+            if self.current().kind == TokenKind::RBrace {
+                // 数 `}` 之后的连续 `#`；必须恰好等于 n（多算到非 Hash 为止）。
+                let mut close_count = 0;
+                while self.tokens.get(self.pos + 1 + close_count).map(|t| t.kind)
+                    == Some(TokenKind::Hash)
+                {
+                    close_count += 1;
+                }
+                if close_count == n && n > 0 {
+                    self.advance(); // `}`
+                    for _ in 0..n {
+                        self.advance(); // `#` × n
+                    }
+                    return Ok(out);
+                }
+            }
+            out.push(self.advance().clone());
+        }
     }
 
     fn parse_call_args(&mut self, allow_named: bool) -> Result<Vec<CallArg>, ParseError> {
@@ -3139,6 +3291,16 @@ impl Parser {
                     "true" => Ok(Expr::new(loc, ExprKind::Bool(true))),
                     "false" => Ok(Expr::new(loc, ExprKind::Bool(false))),
                     "none" => Ok(Expr::new(loc, ExprKind::None)),
+                    // `quote_token`：非保留字，但后随 `(`/`with`/`{` 时按 quote_token 表达式处理。
+                    "quote_token"
+                        if matches!(
+                            self.current().kind,
+                            TokenKind::LParen | TokenKind::KwWith | TokenKind::LBrace
+                        ) =>
+                    {
+                        self.pos -= 1;
+                        self.parse_quote_expr()
+                    }
                     _ => Ok(Expr::new(loc, ExprKind::Var(v))),
                 }
             }

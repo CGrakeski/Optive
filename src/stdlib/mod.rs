@@ -65,6 +65,7 @@ pub fn build_std_module() -> Shared<ModuleObject> {
     std_children.insert("iter".into(), iter);
     std_children.insert("dict".into(), dict);
     std_children.insert("ast".into(), ast);
+    std_children.insert("tokens".into(), build_tokens_module());
     std_children.insert("decos".into(), decos);
     std_children.insert("variants".into(), variants);
     std_children.insert("typing".into(), build_typing_module());
@@ -2066,6 +2067,43 @@ fn build_xml_module() -> Shared<ModuleObject> {
 }
 
 /// `std.ast`：AST 构造、遍历与 parse/unparse。
+fn build_tokens_module() -> Shared<ModuleObject> {
+    use crate::runtime::tokens_api as t;
+    submodule(
+        "tokens",
+        &[
+            ("ident", builtin(t::ident)),
+            ("keyword", builtin(t::keyword)),
+            ("num", builtin(t::num)),
+            ("text", builtin(t::text)),
+            ("op", builtin(t::op)),
+            ("punct", builtin(t::punct)),
+            ("newline", builtin(t::newline)),
+            ("kind", builtin(t::kind)),
+            ("value", builtin(t::value)),
+            ("line", builtin(t::line)),
+            ("column", builtin(t::column)),
+            ("is_ident", builtin(t::is_ident)),
+            ("is_keyword", builtin(t::is_keyword)),
+            ("is_literal", builtin(t::is_literal)),
+            ("is_op", builtin(t::is_op)),
+            ("is_punct", builtin(t::is_punct)),
+            ("is_newline", builtin(t::is_newline)),
+            ("split_commas", builtin(t::split_commas)),
+            ("split_by", builtin(t::split_by)),
+            ("group_brackets", builtin(t::group_brackets)),
+            ("find", builtin(t::find)),
+            ("trim", builtin(t::trim)),
+            ("concat", builtin(t::concat)),
+            ("lex", builtin(t::lex)),
+            ("parse", builtin(t::parse)),
+            ("unparse", builtin(t::unparse)),
+            ("len", builtin(t::len)),
+            ("get", builtin(t::get)),
+        ],
+    )
+}
+
 fn build_ast_module() -> Shared<ModuleObject> {
     submodule(
         "ast",

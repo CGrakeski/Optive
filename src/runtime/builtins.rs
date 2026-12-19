@@ -31,6 +31,8 @@ pub fn install_globals(vm: &mut Vm) {
         ("repr", builtin_repr),
         ("eval", builtin_eval),
         ("quote", builtin_quote),
+        ("quote_token", builtin_quote_token),
+        ("eval_token", builtin_eval_token),
         ("ast_struct", builtin_ast_struct),
         ("__ast_clone__", builtin_ast_clone),
         ("__ast_type_convert__", builtin_ast_type_convert),
@@ -230,8 +232,18 @@ fn builtin_eval(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             "eval requires 1 argument",
         ));
     }
-    let ast = runtime_ast::value_as_ast(&args[0])?;
-    runtime_ast::eval_ast_value(vm, &ast)
+    let mut ast = runtime_ast::value_as_ast(&args[0])?;
+    let mut result = runtime_ast::eval_ast_value(vm, &ast)?;
+    // 级联求值：块结果本身是 AST（如 quote 体内 `std.tokens.parse(tokens)`
+    // 的产物、或绑定占位符的值）时继续求值到具体值（§10.6）。
+    for _ in 0..128 {
+        let Value::RuntimeAst(next) = &result else {
+            break;
+        };
+        ast = (**next).clone();
+        result = runtime_ast::eval_ast_value(vm, &ast)?;
+    }
+    Ok(result)
 }
 
 fn builtin_quote(vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -245,12 +257,13 @@ fn builtin_quote(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             "quote expects a list of hygienic names",
         ));
     };
-    let Value::List(bind_exprs) = &args[1] else {
+    let Value::List(phs) = &args[1] else {
         return Err(crate::error::RuntimeError::type_err(
-            "quote expects a list of binding expressions",
+            "quote expects a list of placeholder names",
         ));
     };
     let body = runtime_ast::value_as_ast(&args[2])?;
+    let _ = vm;
 
     let hygienic: Vec<String> = hyg
         .borrow()
@@ -262,16 +275,105 @@ fn builtin_quote(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             )),
         })
         .collect::<Result<_>>()?;
+    let placeholders: Vec<String> = phs
+        .borrow()
+        .iter()
+        .map(|v| match v {
+            Value::Text(s) => Ok(s.clone()),
+            _ => Err(crate::error::RuntimeError::type_err(
+                "placeholder names must be text",
+            )),
+        })
+        .collect::<Result<_>>()?;
 
-    let mut captured = Vec::new();
-    for elem in bind_exprs.borrow().iter() {
-        let bind_expr = runtime_ast::value_as_ast(elem)?;
-        let name = runtime_ast::binding_var_name_for_quote(&bind_expr)?;
-        let bound = runtime_ast::capture_quote_binding_value(vm, &bind_expr)?;
-        captured.push((name, runtime_ast::value_to_quote_binding_ast(&bound)?));
+    let mut node = runtime_ast::quote_ast(hygienic.clone(), placeholders.clone(), body);
+    // 闭包语义：模板中引用的创建作用域局部变量按值捕获（§10.6 中 tokens 即宏参数）。
+    if let Some(body_node) = node.slot_a.as_deref() {
+        if let Ok(template) = runtime_ast::ast_to_block(body_node) {
+            let mut bound = hygienic
+                .iter()
+                .cloned()
+                .collect::<std::collections::HashSet<_>>();
+            bound.extend(placeholders.iter().cloned());
+            let free: std::collections::HashSet<String> =
+                crate::free_vars::free_vars_in_block(&template, &bound)
+                    .into_iter()
+                    .collect();
+            let captured = vm.eval_local_bindings(Some(&free));
+            for (name, value) in captured {
+                // Cell 原样透传（LiveValue 绑定），保持与创建作用域的活性连接。
+                node.binding_names.push(name);
+                node.bindings
+                    .push(runtime_ast::value_to_quote_binding_ast(&value)?);
+            }
+        }
     }
+    Ok(node.into_value())
+}
 
-    Ok(runtime_ast::quote_ast(hygienic, captured, body).into_value())
+/// `quote_token`：hyg 名列表、占位符名列表、token 串 → 卫生重命名后的 token 串。
+fn builtin_quote_token(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    use crate::frontend::token::TokenKind;
+    if args.len() != 3 {
+        return Err(crate::error::RuntimeError::type_err(
+            "quote_token requires 3 arguments",
+        ));
+    }
+    let Value::List(hyg) = &args[0] else {
+        return Err(crate::error::RuntimeError::type_err(
+            "quote_token expects a list of hygienic names",
+        ));
+    };
+    let Value::List(_) = &args[1] else {
+        return Err(crate::error::RuntimeError::type_err(
+            "quote_token expects a list of placeholder names",
+        ));
+    };
+    let toks = crate::tokens_api::expect_tokens("quote_token", &args[2])?;
+
+    let hygienic: Vec<String> = hyg
+        .borrow()
+        .iter()
+        .map(|v| match v {
+            Value::Text(s) => Ok(s.clone()),
+            _ => Err(crate::error::RuntimeError::type_err(
+                "hygienic names must be text",
+            )),
+        })
+        .collect::<Result<_>>()?;
+    let out: Vec<Value> = toks
+        .iter()
+        .map(|t| {
+            let mut t = (**t).clone();
+            if t.kind == TokenKind::Identifier {
+                if let Some(i) = hygienic.iter().position(|n| *n == t.value) {
+                    t.value = format!("__qt_{i}_{}", t.value);
+                }
+            }
+            Value::Token(std::sync::Arc::new(t))
+        })
+        .collect();
+    Ok(Value::List(crate::shared::Shared::new(out)))
+}
+
+/// `eval_token(x)`：list[token] → parse → 调用处作用域执行。
+fn builtin_eval_token(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    if args.len() != 1 {
+        return Err(crate::error::RuntimeError::type_err(
+            "eval_token requires 1 argument",
+        ));
+    }
+    let toks = crate::tokens_api::expect_tokens("eval_token", &args[0]).map_err(|_| {
+        crate::error::RuntimeError::type_err(format!(
+            "`eval_token` 需要 list[token]，收到 {}",
+            args[0].type_name()
+        ))
+    })?;
+    let owned: Vec<crate::frontend::token::Token> = toks.iter().map(|t| (**t).clone()).collect();
+    let program = crate::parser::Parser::parse_tokens(owned)
+        .map_err(|e| crate::error::RuntimeError::msg(format!("std.tokens.parse: {e}")))?;
+    let ast = runtime_ast::ast_from_block(&program.stmts);
+    runtime_ast::eval_ast_value(vm, &ast)
 }
 
 fn builtin_ast_struct(vm: &mut Vm, args: &[Value]) -> Result<Value> {

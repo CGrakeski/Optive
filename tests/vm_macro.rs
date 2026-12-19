@@ -14,11 +14,12 @@ use common::{assert_bool, assert_num, assert_text, run_err};
 fn macro_sq_expands_at_call_site() {
     assert_num(
         r"
-macro sq(x) {
-    return quote(ex) with (x) {
-        var ex = eval(x)
+macro sq(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote(ex) with (e) {
+        var ex = e
         ex * ex
-    }
+    }.bind(e = e)
 }
 n = 6
 sq{n}
@@ -31,8 +32,9 @@ sq{n}
 fn macro_identity_returns_ast_param() {
     assert_num(
         r"
-macro identity(x) {
-    return x
+macro identity(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (e) { e }.bind(e = e)
 }
 identity{6}
 ",
@@ -44,8 +46,9 @@ identity{6}
 fn macro_identity_preserves_fstring() {
     assert_text(
         r#"
-macro identity(x) {
-    return x
+macro identity(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (e) { e }.bind(e = e)
 }
 identity{ f"n={1 + 1}" }
 "#,
@@ -68,10 +71,9 @@ fn quote_with_binding() {
     assert_num(
         r"
 x = 5
-macro inc(v) {
-    return quote with (v) {
-        eval(v) + 1
-    }
+macro inc(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with (e) { e + 1 }.bind(e = e)
 }
 inc{x}
 ",
@@ -83,11 +85,12 @@ inc{x}
 fn quote_hygienic_name() {
     assert_num(
         r"
-macro double_it(x) {
-    return quote(a) with (x) {
-        var a = eval(x)
+macro double_it(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote(a) with (e) {
+        var a = e
         a + a
-    }
+    }.bind(e = e)
 }
 double_it{5}
 ",
@@ -114,11 +117,12 @@ forty_two{}
 fn macro_nested_call() {
     assert_num(
         r"
-macro sq(x) {
-    return quote(ex) with (x) {
-        var ex = eval(x)
+macro sq(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote(ex) with (e) {
+        var ex = e
         ex * ex
-    }
+    }.bind(e = e)
 }
 sq{sq{2}}
 ",
@@ -141,16 +145,16 @@ eval(quote { a })
 fn ast_struct_var_ref() {
     assert_text(
         r#"
-macro inspect(x) {
-    return quote(ex) with (x) {
-        match (ast_struct(x)) {
-            case AstVarRef { name } {
-                return name
-            }
-        } else {
-            return "other"
+macro inspect(tokens) {
+    let e = std.tokens.parse(tokens)
+    let nm = match (ast_struct(e)) {
+        case AstVarRef { name } {
+            name
         }
+    } else {
+        "other"
     }
+    quote with(r) { r }.bind(r = nm)
 }
 let v = 99
 inspect{v}

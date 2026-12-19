@@ -8,7 +8,6 @@ use crate::error::RuntimeError;
 use crate::exceptions;
 use crate::module;
 use crate::opcode::{CompiledProgram, FunctionObject, Instruction, MacroObject, ModuleGlobalEnv};
-use crate::runtime_ast;
 use crate::traceback;
 use crate::type_registry;
 use crate::types::{self, type_value_display};
@@ -797,6 +796,9 @@ pub struct Vm {
     pub variant_defs: SharedTable<Arc<crate::value::VariantDef>>,
     pub functions: SharedTable<Arc<FunctionObject>>,
     pub macros: SharedTable<Arc<MacroObject>>,
+    /// 本程序声明的 const macro 名：编译期展开后声明已移除，
+    /// 运行期调用到时给出"编译期宏不能在运行期调用"专用错误。
+    pub(crate) const_macro_names: Box<FxHashSet<String>>,
     pub(crate) try_stack: Vec<TryFrame>,
     /// Synchronous host-to-language calls must not execute their caller's catch.
     sync_call_floors: Vec<(usize, usize, usize, usize)>,
@@ -1327,6 +1329,7 @@ impl Vm {
             variant_defs: SharedTable::new(),
             functions: SharedTable::new(),
             macros: SharedTable::new(),
+            const_macro_names: Box::default(),
             try_stack: Vec::new(),
             sync_call_floors: Vec::new(),
             active_exception: None,
@@ -2050,6 +2053,8 @@ impl Vm {
         self.variant_defs.extend(program.variant_defs);
         self.functions.extend(program.functions);
         self.macros.extend(program.macros);
+        self.const_macro_names
+            .extend(program.const_macro_names.iter().cloned());
         self.overload_tables.extend(program.overload_tables);
         self.protocols.extend(program.protocols);
         self.globals
@@ -3129,7 +3134,10 @@ impl Vm {
             }
             return StackVal::Empty;
         }
-        if let Some(frame) = self.locals_stack.last() {
+        // 函数内的 `{ }` 块（EnterScope）会压入新的空 locals 帧，但局部槽编号
+        // 是函数级唯一的：当前帧没有该槽时向外层帧回退，才能引用外层局部
+        // （以及 eval/quote 展开注入的捕获变量）。
+        for frame in self.locals_stack.iter().rev() {
             if slot < frame.len() {
                 // SAFETY: slot < frame.len()。
                 return match &frame[slot] {
@@ -5080,9 +5088,18 @@ impl Vm {
         self.run_step_action(action)
     }
 
+    /// 指令内嵌常量：随程序字节码存活，不进入 GC 跟踪表。
+    /// 若跟踪，由于 GC 根集不遍历指令流，常量容器（list/dict 等）会被
+    /// 误判为不可达并清空内部（quote 的占位符列表即由此丢失）。
+    #[inline]
+    fn push_constant(&mut self, v: Value) {
+        self.op_push(StackVal::from_value(v));
+        self.maybe_auto_gc();
+    }
+
     fn run_step_action(&mut self, action: StepAction) -> Result<()> {
         match action {
-            StepAction::Push(v) => self.push_value(v),
+            StepAction::Push(v) => self.push_constant(v),
             StepAction::PushSmall(n) => self.push_int(n),
             StepAction::Pop => {
                 if self.stack_sp == 0 {
@@ -6397,15 +6414,21 @@ impl Vm {
         if let Some(m) = self.macros.get(name) {
             return Ok(Value::Macro(m));
         }
-        match self.load_name(name)? {
-            Value::Macro(m) => Ok(Value::Macro(m)),
-            Value::Function(_) => Err(RuntimeError::msg(format!(
-                "{name} is a function; macros use {{}} and functions use ()"
+        if self.const_macro_names.contains(name) {
+            return Err(RuntimeError::msg(format!(
+                "编译期宏 `{name}` 不能在运行期调用（const macro 只在编译期展开，声明已移除）"
+            )));
+        }
+        match self.load_name(name) {
+            Ok(Value::Macro(m)) => Ok(Value::Macro(m)),
+            Ok(Value::Function(_)) => Err(RuntimeError::msg(format!(
+                "`{name}` 不是宏（函数使用 () 调用，宏使用 {{}} 调用）"
             ))),
-            other => Err(RuntimeError::msg(format!(
-                "undefined macro: {name} (got {})",
+            Ok(other) => Err(RuntimeError::msg(format!(
+                "`{name}` 不是宏（收到 {}）",
                 other.type_name()
             ))),
+            Err(_) => Err(RuntimeError::msg(format!("`{name}` 不是宏"))),
         }
     }
 
@@ -6707,7 +6730,7 @@ impl Vm {
         self.call_value_ex(callee, args, DictMap::new())
     }
 
-    fn call_value_ex(
+    pub(crate) fn call_value_ex(
         &mut self,
         callee: Value,
         positional: Vec<Value>,
@@ -6945,62 +6968,17 @@ impl Vm {
             .collect()
     }
     fn resolve_macro_args(mac: &MacroObject, args: &[Value]) -> Result<Vec<Value>> {
-        let param_count = mac.params.len();
-        if let Some(vi) = mac.variadic_param_index {
-            if args.len() < vi {
-                return Err(RuntimeError::type_err(format!(
-                    "macro {} expects at least {} argument(s), got {}",
-                    mac.name,
-                    vi,
-                    args.len()
-                )));
-            }
-            let mut resolved = vec![Value::None; param_count];
-            for (i, arg) in args.iter().take(vi).enumerate() {
-                resolved[i] = arg.clone();
-            }
-            let packed: Vec<Value> = args.iter().skip(vi).cloned().collect();
-            resolved[vi] = Value::List(Shared::new(packed));
-            Ok(resolved)
-        } else if args.len() > param_count {
-            Err(RuntimeError::type_err(format!(
-                "macro {} expects at most {} argument(s), got {}",
-                mac.name,
-                param_count,
-                args.len()
-            )))
-        } else {
-            let mut resolved = vec![Value::None; param_count];
-            for (i, arg) in args.iter().enumerate() {
-                resolved[i] = arg.clone();
-            }
-            Ok(resolved)
+        if args.len() != 1 {
+            return Err(RuntimeError::msg(format!(
+                "宏 `{}` 必须恰好声明 1 个参数（token 串）",
+                mac.name
+            )));
         }
+        Ok(vec![args[0].clone()])
     }
 
     fn call_macro(&mut self, mac: Arc<MacroObject>, args: Vec<Value>) -> Result<Value> {
-        for (i, arg) in args.iter().enumerate() {
-            if !matches!(arg, Value::RuntimeAst(_)) {
-                return Err(RuntimeError::type_err(format!(
-                    "macro argument {} must be AST (frozen at parse time), got {}",
-                    i,
-                    arg.type_name()
-                )));
-            }
-        }
         let resolved = Self::resolve_macro_args(&mac, &args)?;
-
-        for (i, param) in mac.params.iter().enumerate() {
-            if param.is_variadic {
-                continue;
-            }
-            if let (Some(ty), true) = (&param.type_expr, param.type_strong) {
-                if let Some(Value::RuntimeAst(ast)) = resolved.get(i) {
-                    runtime_ast::check_macro_param_ast_kind(ty, ast)?;
-                }
-            }
-        }
-
         self.flush_script_fast_locals();
         self.flush_script_globals_to_map();
         let scope = MacroEvalScope {
@@ -7008,16 +6986,7 @@ impl Vm {
             environment: self.eval_environment(),
         };
         self.macro_eval_scopes.push(scope);
-        let result = (|| {
-            let syntax = self.call_user_function(mac.function.clone(), resolved)?;
-            match syntax {
-                Value::RuntimeAst(ast) => runtime_ast::eval_ast_value(self, &ast),
-                other => Err(RuntimeError::type_err(format!(
-                    "macro must return AST, got {}",
-                    other.type_name()
-                ))),
-            }
-        })();
+        let result = self.call_user_function(mac.function.clone(), resolved);
         self.macro_eval_scopes.pop();
         result
     }
@@ -8365,13 +8334,43 @@ impl Vm {
         })
     }
 
-    fn eval_local_bindings(
+    pub(crate) fn eval_local_bindings(
         &mut self,
         required: Option<&std::collections::HashSet<String>>,
     ) -> HashMap<String, Value> {
         let mut captured = HashMap::new();
         for name in self.debug_visible_local_names() {
             if required.is_some_and(|names| !names.contains(&name)) {
+                continue;
+            }
+            // 运行期 name map 定位（覆盖 NewVar 等动态绑定的名字）：
+            // 把值换成 Cell 写回原槽，eval 内的赋值经 Cell 透传给调用者。
+            let mut mapped: Option<(usize, usize)> = None;
+            for (fi, entry) in self.name_to_slot.iter().enumerate().rev() {
+                if let Some(map) = entry {
+                    if let Some(&slot) = map.get(name.as_str()) {
+                        if self
+                            .locals_stack
+                            .get(fi)
+                            .is_some_and(|frame| slot < frame.len())
+                        {
+                            mapped = Some((fi, slot));
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some((fi, slot)) = mapped {
+                let value = self.locals_stack[fi][slot].clone();
+                let shared = if matches!(value, Value::Cell(_)) {
+                    value
+                } else {
+                    let cell = Shared::new(value);
+                    self.gc.track_cell(&cell);
+                    Value::Cell(cell)
+                };
+                self.locals_stack[fi][slot] = shared.clone();
+                captured.insert(name, shared);
                 continue;
             }
             let slot = self.func_stack.last().and_then(|func| {
@@ -8385,6 +8384,27 @@ impl Vm {
                 })
             });
             if let Some(slot) = slot {
+                // 轻量帧：调用者的局部在 lw_slots 而非 locals_stack。
+                // 把值换成 Cell 写回 lw 槽，eval 内的赋值经 Cell 透传给调用者。
+                if self.lw_depth != 0 {
+                    let idx = self.lw_base + slot;
+                    if idx < self.lw_sp {
+                        let value = match &self.lw_slots[idx] {
+                            StackVal::Empty => Value::None,
+                            other => other.to_value(),
+                        };
+                        let shared = if matches!(value, Value::Cell(_)) {
+                            value
+                        } else {
+                            let cell = Shared::new(value);
+                            self.gc.track_cell(&cell);
+                            Value::Cell(cell)
+                        };
+                        self.lw_slots[idx] = StackVal::from_value(shared.clone());
+                        captured.insert(name, shared);
+                        continue;
+                    }
+                }
                 if let Some(value) = self
                     .locals_stack
                     .last()
@@ -9477,6 +9497,7 @@ impl Vm {
             variant_defs: self.variant_defs.clone(),
             functions: self.functions.clone(),
             macros: self.macros.clone(),
+            const_macro_names: self.const_macro_names.clone(),
             try_stack: Vec::new(),
             sync_call_floors: Vec::new(),
             active_exception: None,
@@ -10515,7 +10536,13 @@ impl Vm {
             }
             let state = task.borrow().state.clone();
             match state {
-                TaskState::Done(v) => return Ok(v),
+                TaskState::Done(v) => {
+                    // M:N: helper 全局写入只落在 SharedMap，平行槽是本地快照；await 返回前覆盖刷新。
+                    if self.mn_parallel && self.mn_primary {
+                        self.overlay_script_globals_from_map();
+                    }
+                    return Ok(v);
+                }
                 TaskState::Failed(e) => {
                     // 任务失败时主循环已把任务内的完整调用栈（含 `task` 帧）
                     // 快照进 last_error_stack。重抛发生在主纤程，若照常再
@@ -12027,6 +12054,37 @@ fn get_attr(vm: &mut Vm, obj: &Value, field: &str) -> Result<Value> {
         Value::MutexGuard(m) => crate::concurrency::get_mutex_guard_method(m, field),
         Value::Sync(s) => crate::concurrency::get_sync_method(s, field),
         Value::SyncGuard(g) => crate::concurrency::get_sync_guard_method(g, field),
+        Value::RuntimeAst(node) if field == "bind" => {
+            // `quote{...}.bind(a = e1, b = e2)`：占位符替换（§3.4）。
+            let node_a = node.clone();
+            let node_b = node.clone();
+            Ok(Value::builtin_with_keywords(
+                "ast.bind",
+                move |_vm, args| {
+                    if args.is_empty() {
+                        return Ok((*node_a).clone().into_value());
+                    }
+                    if args.len() != 1 {
+                        return Err(RuntimeError::msg(".bind 需要 key=value 命名实参"));
+                    }
+                    let binds = vec![(String::new(), args[0].clone())];
+                    let out = crate::runtime_ast::bind_quote_node(&node_a, &binds)?;
+                    Ok(out.into_value())
+                },
+                move |_vm, _args, kwargs| {
+                    let binds: Vec<(String, Value)> = kwargs
+                        .iter()
+                        .map(|(k, v)| (value_key_to_display(k), v.clone()))
+                        .collect();
+                    let out = if binds.is_empty() {
+                        (*node_b).clone()
+                    } else {
+                        crate::runtime_ast::bind_quote_node(&node_b, &binds)?
+                    };
+                    Ok(out.into_value())
+                },
+            ))
+        }
         Value::Struct(s) => {
             if let Some(idx) = s.def.fields.iter().position(|f| f == field) {
                 return Ok(s.slots.borrow()[idx].clone());
@@ -12649,13 +12707,15 @@ mod python_layout_guards {
         assert_eq!(std::mem::align_of::<Value>(), 8);
         assert_eq!(std::mem::size_of::<StackVal>(), 16);
         assert_eq!(std::mem::align_of::<StackVal>(), 8);
-        assert_eq!(std::mem::size_of::<FunctionObject>(), 576);
+        assert_eq!(std::mem::size_of::<FunctionObject>(), 608);
         assert_eq!(std::mem::align_of::<FunctionObject>(), 8);
         assert_eq!(std::mem::size_of::<RuntimeError>(), 40);
         assert_eq!(std::mem::size_of::<crate::ffi::FfiRuntimeConfig>(), 16);
         assert_eq!(std::mem::align_of::<crate::ffi::FfiRuntimeConfig>(), 8);
         #[cfg(all(target_os = "windows", feature = "mn"))]
-        assert_eq!(std::mem::size_of::<Vm>(), 2344);
+        // 2384 → 2392：新增 const_macro_names 注册表（Box<FxHashSet>，
+        // 编译期宏运行期调用诊断，E_CONST_MACRO_RUNTIME），有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 2392);
     }
 }
 

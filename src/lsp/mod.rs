@@ -1275,7 +1275,7 @@ fn walk_expr_calls(
                 collect_call_hints(b, uri, docs, idx, out);
             }
         }
-        ExprKind::MacroCall { callee, .. } => walk_expr_calls(callee, uri, docs, idx, out),
+        ExprKind::MacroCall { .. } => {}
         ExprKind::ParFor { items, body } => {
             for it in items {
                 walk_expr_calls(&it.iterable, uri, docs, idx, out);
@@ -1296,10 +1296,7 @@ fn walk_expr_calls(
                 collect_call_hints(b, uri, docs, idx, out);
             }
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for e in bindings {
-                walk_expr_calls(e, uri, docs, idx, out);
-            }
+        ExprKind::Quote { body, .. } => {
             collect_call_hints(body, uri, docs, idx, out);
         }
         ExprKind::Placeholder
@@ -1310,6 +1307,7 @@ fn walk_expr_calls(
         | ExprKind::None
         | ExprKind::Bytes(_)
         | ExprKind::Var(_) => {}
+        ExprKind::QuoteToken { .. } | ExprKind::Const(_) => {}
     }
 }
 

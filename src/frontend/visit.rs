@@ -198,12 +198,7 @@ pub fn walk_expr<V: VisitMut + ?Sized>(v: &mut V, expr: &mut Expr) {
                 v.expr(&mut arg.value);
             }
         }
-        ExprKind::MacroCall { callee, args } => {
-            v.expr(callee);
-            for arg in args {
-                std::sync::Arc::make_mut(&mut arg.node).visit_syntax_mut(v);
-            }
-        }
+        ExprKind::MacroCall { .. } | ExprKind::Const(_) => {}
         ExprKind::Member { object, .. } => v.expr(object),
         ExprKind::Index { object, index } => {
             v.expr(object);
@@ -313,10 +308,7 @@ pub fn walk_expr<V: VisitMut + ?Sized>(v: &mut V, expr: &mut Expr) {
             boxed(v, return_wrapper);
             block(v, body);
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for binding in bindings {
-                v.expr(binding);
-            }
+        ExprKind::Quote { body, .. } | ExprKind::QuoteToken { body, .. } => {
             block(v, body);
         }
         ExprKind::Match {
@@ -525,14 +517,8 @@ pub fn walk_stmt<V: VisitMut + ?Sized>(v: &mut V, stmt: &mut Stmt) {
                 block(v, &mut method.body);
             }
         }
-        Stmt::MacroDecl {
-            name, params, body, ..
-        } => {
+        Stmt::MacroDecl { name, body, .. } => {
             v.identifier(name);
-            for p in params {
-                v.identifier(&mut p.name);
-                optional(v, &mut p.type_expr);
-            }
             block(v, body);
         }
         Stmt::FriendFuncDecl {

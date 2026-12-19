@@ -255,3 +255,78 @@ fn bench_primes_seq_vm_only() {
     });
     stats.report();
 }
+
+// ---------------------------------------------------------------------------
+// token 宏基准（docs/design-token-macros.md §16）
+// ---------------------------------------------------------------------------
+
+const MACRO_CALL_SRC: &str = r#"
+macro double(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with(v) {
+        {
+            let t = v
+            t + t
+        }
+    }.bind(v = e)
+}
+var s = 0
+loop (1000) {
+    s = s + double{21}
+}
+s
+"#;
+
+/// 运行期宏调用：每次执行走 parse(quote/bind 构造) → eval 全链路。
+/// Run with: cargo test --test benchmarks bench_macro_call_runtime -- --ignored --nocapture
+#[test]
+#[ignore = "slow benchmark; run with --ignored"]
+fn bench_macro_call_runtime() {
+    run_assert_bench("macro_call(1000 calls)", 10, MACRO_CALL_SRC, "42000");
+}
+
+const CONST_MACRO_COMPILE_SRC: &str = r#"
+const macro mk(tokens) {
+    let n = std.tokens.parse(tokens)
+    quote with(v) { v * 2 }.bind(v = n)
+}
+let a = mk{1} + mk{2} + mk{3} + mk{4} + mk{5}
+let b = mk{6} + mk{7} + mk{8} + mk{9} + mk{10}
+let c = mk{11} + mk{12} + mk{13} + mk{14} + mk{15}
+a + b + c
+"#;
+
+/// const macro 编译期展开成本：只测 compile（展开发生在编译期）。
+/// Run with: cargo test --test benchmarks bench_const_macro_expand_compile -- --ignored --nocapture
+#[test]
+#[ignore = "slow benchmark; run with --ignored"]
+fn bench_const_macro_expand_compile() {
+    let stats = BenchStats::run("const_macro compile (15 expansions)", 30, || {
+        let v = run_source(CONST_MACRO_COMPILE_SRC).expect("run");
+        assert_eq!(v.display_string(), "240", "const macro result");
+    });
+    stats.report();
+}
+
+const QUOTE_BIND_SRC: &str = r#"
+macro wrap(tokens) {
+    let body = std.tokens.parse(tokens)
+    quote(f) with(b) {
+        func f(x) { return b }
+    }.bind(b = body)
+}
+wrap{x + 1}
+wrap{x + 2}
+wrap{x + 3}
+"#;
+
+/// quote + 卫生重命名 + bind 的构造成本（3 次展开，单次 run_source 含编译）。
+/// Run with: cargo test --test benchmarks bench_quote_bind_runtime -- --ignored --nocapture
+#[test]
+#[ignore = "slow benchmark; run with --ignored"]
+fn bench_quote_bind_runtime() {
+    let stats = BenchStats::run("quote+bind (3 expansions)", 30, || {
+        run_source(QUOTE_BIND_SRC).expect("run");
+    });
+    stats.report();
+}

@@ -620,12 +620,12 @@ fn walk_stmt(st: &LocatedStmt, cx: &mut Cx) {
         }
         Stmt::Del(t) => walk_del_target(t, cx),
         Stmt::Block(b) | Stmt::Defer(b) => walk_block(b, cx),
-        Stmt::MacroDecl { params, body, .. } => {
+        Stmt::MacroDecl {
+            param_name, body, ..
+        } => {
             cx.push();
-            for p in params {
-                for name in p.bound_names() {
-                    cx.define_user(name);
-                }
+            if !param_name.is_empty() {
+                cx.define_user(param_name.clone());
             }
             walk_block(body, cx);
             cx.pop();
@@ -914,13 +914,9 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
         }
         ExprKind::Quote {
             hygienic_names,
-            bindings,
             body,
             ..
         } => {
-            for e in bindings {
-                walk_expr(e, cx);
-            }
             cx.push();
             for n in hygienic_names {
                 cx.define(n.clone());
@@ -928,7 +924,7 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
             walk_block(body, cx);
             cx.pop();
         }
-        ExprKind::MacroCall { callee, .. } => walk_expr(callee, cx),
+        ExprKind::MacroCall { .. } => {}
         ExprKind::Placeholder | ExprKind::Suspend => {}
         _ => {}
     }

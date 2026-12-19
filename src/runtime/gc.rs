@@ -790,6 +790,7 @@ pub type GcTracker = SharedGc;
 /// 将 `val` 及其子对象加入标记工作表。
 pub fn mark_value(val: &Value, marked: &mut FxHashSet<usize>, worklist: &mut Vec<Value>) {
     match val {
+        Value::Token(_) => {}
         Value::List(rc) => {
             let addr = rc.as_ptr() as usize;
             if marked.insert(addr) {

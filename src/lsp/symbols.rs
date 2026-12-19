@@ -1442,13 +1442,10 @@ fn walk_expr(expr: &Expr, idx: &mut FileIndex) {
                 walk_block(b, expr.loc.line, block_hi(b, expr.loc.line), idx);
             }
         }
-        ExprKind::Quote { bindings, body, .. } => {
-            for e in bindings {
-                walk_expr(e, idx);
-            }
+        ExprKind::Quote { body, .. } => {
             walk_block(body, expr.loc.line, block_hi(body, expr.loc.line), idx);
         }
-        ExprKind::MacroCall { callee, .. } => walk_expr(callee, idx),
+        ExprKind::MacroCall { .. } => {}
         ExprKind::Placeholder | ExprKind::Suspend => {}
         _ => {}
     }

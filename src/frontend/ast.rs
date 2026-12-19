@@ -34,27 +34,6 @@ pub struct CallArg {
     pub value: Expr,
 }
 
-/// 宏调用参数：解析期冻结的 AST（`m{arg}`），不是运行时 `Expr`。
-#[derive(Debug, Clone)]
-pub struct MacroCallArg {
-    pub is_splat: bool,
-    pub node: std::sync::Arc<crate::runtime_ast::RuntimeAstNode>,
-}
-
-#[derive(Debug, Clone)]
-pub struct MacroParam {
-    pub name: String,
-    pub is_variadic: bool,
-    pub type_expr: Option<Expr>,
-    pub type_strong: bool,
-}
-
-impl MacroParam {
-    pub fn bound_names(&self) -> Vec<String> {
-        vec![self.name.clone()]
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Pattern {
     Destruct(DestructPattern),
@@ -338,10 +317,13 @@ pub enum Stmt {
         /// 尾部注解，如 `} : C.layout`（经属性链解析到一等 Layout）。
         layout: Option<Expr>,
     },
+    /// `macro` / `const macro` 声明（恰好 1 个 token 串参数）。
+    /// 仅作为解析期载体：声明收集阶段处理后不再进入 codegen。
     MacroDecl {
         visibility: Visibility,
+        is_const: bool,
         name: String,
-        params: Vec<MacroParam>,
+        param_name: String,
         body: Block,
     },
     FriendFuncDecl {
@@ -561,9 +543,13 @@ pub enum ExprKind {
         callee: Box<Expr>,
         args: Vec<CallArg>,
     },
+    /// `name{tokens}` / `name#{n}{tokens}#{n}` 宏调用。
+    /// `tokens` 是解析期整体收集的原始 token 串（不做表达式解析）。
     MacroCall {
-        callee: Box<Expr>,
-        args: Vec<MacroCallArg>,
+        name: String,
+        tokens: Vec<crate::frontend::token::Token>,
+        /// `name#{n}{...}#{n}` 原始界定符形态。
+        is_raw: bool,
     },
     Member {
         object: Box<Expr>,
@@ -673,11 +659,23 @@ pub enum ExprKind {
         right: Box<Expr>,
         pipe_name: String,
     },
+    /// `quote (hyg) with(a, b) { body }` → AST 产物（占位符保持普通标识符）。
     Quote {
         hygienic_names: Vec<String>,
-        bindings: Vec<Expr>,
+        /// `with(...)` 声明的占位符名（只声明，不携带值）。
+        placeholders: Vec<String>,
         body: Block,
     },
+    /// `quote_token (hyg) with(a, b) { body }` → `list[token]` 产物。
+    QuoteToken {
+        hygienic_names: Vec<String>,
+        placeholders: Vec<String>,
+        body: Block,
+        /// 解析期捕获的体内原始 token 串（不含外层花括号）。
+        tokens: Vec<crate::frontend::token::Token>,
+    },
+    /// bind/常量替换产生的常量节点：codegen 直接 `Push`，不产生构造代码。
+    Const(std::sync::Arc<crate::value::Value>),
     Match {
         subject: Box<Expr>,
         cases: Vec<MatchCase>,
@@ -749,26 +747,31 @@ pub fn fill_placeholders(expr: &Expr, repl: &Expr) -> Expr {
         ExprKind::DoFunc { .. } => expr.clone(),
         ExprKind::Quote {
             hygienic_names,
-            bindings,
+            placeholders,
             body,
         } => Expr::new(
             expr.loc,
             ExprKind::Quote {
                 hygienic_names: hygienic_names.clone(),
-                bindings: bindings
-                    .iter()
-                    .map(|b| fill_placeholders(b, repl))
-                    .collect(),
+                placeholders: placeholders.clone(),
                 body: body.clone(),
             },
         ),
-        ExprKind::MacroCall { callee, args } => Expr::new(
+        ExprKind::QuoteToken {
+            hygienic_names,
+            placeholders,
+            body,
+            tokens,
+        } => Expr::new(
             expr.loc,
-            ExprKind::MacroCall {
-                callee: Box::new(fill_placeholders(callee, repl)),
-                args: args.clone(),
+            ExprKind::QuoteToken {
+                hygienic_names: hygienic_names.clone(),
+                placeholders: placeholders.clone(),
+                body: body.clone(),
+                tokens: tokens.clone(),
             },
         ),
+        ExprKind::MacroCall { .. } | ExprKind::Const(_) => expr.clone(),
         ExprKind::FString(parts) => Expr::new(
             expr.loc,
             ExprKind::FString(
