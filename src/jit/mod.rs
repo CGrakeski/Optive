@@ -1,17 +1,23 @@
-//! Optive JIT 基础设施（M0 骨架）。
+//! Optive JIT：配置、热点状态机与 T1 baseline 编译入口（M1）。
 //!
-//! M0 落地三件事，尚不生成机器码、不改变执行语义：
 //! - `OPTIVE_JIT` 模式与阈值配置（`off` / `baseline` / `auto`，分支默认 `auto`）；
 //! - 轻量热点计数：函数入口调用计数 + 预算耗尽的循环采样（每函数原子计数，关闭时零开销）；
-//! - 解释器字节码到 Optive IR 的资格判定与直线代码 lowering 骨架（见 [`ir`]、[`lower`]）。
-//!
-//! M1 起由 Cranelift 后端消费 [`ir::JitIr`]，并把热点函数的编译入口挂到
-//! [`JitFunction`] 状态机上；解释器始终是参考语义。
+//! - 热点升级时用 [`lower::lower_function`] 生成 [`ir::JitIr`]，再由 Cranelift
+//!   后端（[`codegen::compile_ir`]）编译为 native 入口并挂到 [`JitFunction`]；
+//! - 解释器调用点（轻量调用 / 自调用）优先进入已编译函数，失败或遇到快路径之外的
+//!   情况按 [`ir::DeoptPoint`] 回退解释器；解释器始终是参考语义。
 
+pub mod codegen;
 pub mod ir;
 pub mod lower;
+pub mod runtime;
+pub mod values;
 
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use codegen::CompiledFunction;
+use lower::{Unsupported, UnsupportedKind};
 
 /// `auto` 模式下函数入口触发 T1 编译的默认调用次数。
 pub const TIER1_DEFAULT_THRESHOLD: u32 = 1024;
@@ -142,18 +148,21 @@ pub struct JitFunction {
     samples: AtomicU32,
     state: AtomicU8,
     last_sample_pc: AtomicU32,
+    compiled: OnceLock<Arc<CompiledFunction>>,
 }
 
-/// 函数 JIT 状态机（M0 停在 `Hot`/`Unsupported`；M1 增加 `Compiled` 入口）。
+/// 函数 JIT 状态机：`Cold → Hot → Compiled | Unsupported`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum JitFunctionState {
     /// 尚未达到热点阈值。
     Cold = 0,
-    /// 已达到热点阈值，等待编译（M0 只做资格判定并记录）。
+    /// 已达到热点阈值，正在或等待编译（同步编译期间短暂可见）。
     Hot = 1,
-    /// 存在当前不支持的形状，留在解释器执行；不再重复判定。
+    /// 存在当前不支持的形状或编译失败，留在解释器执行；不再重复判定。
     Unsupported = 2,
+    /// 已编译，可在调用点进入 native 入口。
+    Compiled = 3,
 }
 
 impl JitFunctionState {
@@ -161,6 +170,7 @@ impl JitFunctionState {
         match value {
             1 => Self::Hot,
             2 => Self::Unsupported,
+            3 => Self::Compiled,
             _ => Self::Cold,
         }
     }
@@ -174,6 +184,7 @@ impl JitFunction {
             samples: AtomicU32::new(0),
             state: AtomicU8::new(JitFunctionState::Cold as u8),
             last_sample_pc: AtomicU32::new(0),
+            compiled: OnceLock::new(),
         }
     }
 
@@ -245,12 +256,55 @@ impl JitFunction {
         self.state
             .store(JitFunctionState::Unsupported as u8, Ordering::Relaxed);
     }
+
+    /// 已编译入口；`None` 表示尚未编译（或已判定不支持）。
+    #[inline]
+    #[must_use]
+    pub fn compiled(&self) -> Option<&Arc<CompiledFunction>> {
+        self.compiled.get()
+    }
+
+    /// 安装编译结果并切换到 `Compiled`（只应调用一次）。
+    pub fn install_compiled(&self, compiled: Arc<CompiledFunction>) {
+        let _ = self.compiled.set(compiled);
+        self.state
+            .store(JitFunctionState::Compiled as u8, Ordering::Release);
+    }
+}
+
+/// 把函数 lowering + 编译为 native 入口（由热点升级点调用）。
+pub fn compile_function(func: &crate::opcode::FunctionObject) -> Result<Arc<CompiledFunction>, Unsupported> {
+    let ir = lower::lower_function(func)?;
+    let ir = Arc::new(ir);
+    match codegen::compile_ir(Arc::clone(&ir)) {
+        Ok(compiled) => Ok(Arc::new(compiled)),
+        Err(message) => Err(Unsupported {
+            pc: 0,
+            opcode: message,
+            kind: UnsupportedKind::UnsupportedOpcode,
+        }),
+    }
 }
 
 impl Default for JitFunction {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 单次顶层 JIT 调用的宿主侧复用缓冲（按活跃帧下标索引）。
+#[derive(Debug, Default)]
+pub struct JitScratch {
+    /// 影子帧槽位：`frames[frame * frame_stride ..]`。
+    pub frames: Vec<u64>,
+    /// 回退操作数栈：`stacks[frame * stack_stride ..]`。
+    pub stacks: Vec<u64>,
+    /// 每帧回退 PC。
+    pub pcs: Vec<u64>,
+    /// 每帧回退操作数栈长度。
+    pub lens: Vec<u64>,
+    /// 每帧自调用实参数。
+    pub argcs: Vec<u64>,
 }
 
 /// 单个 `Vm` 的 JIT 运行期状态与统计。
@@ -264,6 +318,14 @@ pub struct JitVmState {
     pub promotions: u64,
     pub eligible_hot: u64,
     pub unsupported_hot: u64,
+    /// 成功编译为 native 的函数数。
+    pub compiled: u64,
+    /// 成功进入 JIT 的顶层调用次数。
+    pub enters: u64,
+    /// 顶层 JIT 调用回退解释器的次数（含自调用链整体回退）。
+    pub bails: u64,
+    /// 宿主侧复用缓冲。
+    pub scratch: JitScratch,
 }
 
 impl JitVmState {
@@ -278,6 +340,10 @@ impl JitVmState {
             promotions: 0,
             eligible_hot: 0,
             unsupported_hot: 0,
+            compiled: 0,
+            enters: 0,
+            bails: 0,
+            scratch: JitScratch::default(),
         }
     }
 
@@ -295,6 +361,9 @@ impl JitVmState {
             promotions: self.promotions,
             eligible_hot: self.eligible_hot,
             unsupported_hot: self.unsupported_hot,
+            compiled: self.compiled,
+            enters: self.enters,
+            bails: self.bails,
         }
     }
 }
@@ -308,6 +377,9 @@ pub struct JitStats {
     pub promotions: u64,
     pub eligible_hot: u64,
     pub unsupported_hot: u64,
+    pub compiled: u64,
+    pub enters: u64,
+    pub bails: u64,
 }
 
 #[cfg(test)]

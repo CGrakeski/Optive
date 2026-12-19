@@ -91,6 +91,55 @@ enum StackVal {
     Heap(Box<Value>),
 }
 
+/// JIT 顶层调用结果（[`Vm::jit_invoke`]）。
+enum JitInvokeOutcome {
+    /// 正常返回，值为 `JitVal`。
+    Returned(u64),
+    /// 回退解释器；`total` 为活跃 native 帧数（记录已写入 scratch）。
+    Bailed { total: usize },
+    /// 内部一致性错误。
+    Corrupt(String),
+}
+
+/// 解释器栈槽 → [crate::jit::values] 内联值；堆值返回 `None`（不能进入 JIT）。
+fn stackval_to_jitval(sv: &StackVal) -> Option<u64> {
+    use crate::jit::values::{encode_bool, encode_int, JIT_NONE};
+    match sv {
+        StackVal::Empty => Some(JIT_NONE),
+        StackVal::Bool(b) => Some(encode_bool(*b)),
+        StackVal::Int(n) => encode_int(*n),
+        _ => None,
+    }
+}
+
+/// [crate::jit::values] 内联值 → 解释器栈槽；非法编码返回 `None`。
+fn jitval_to_stackval(v: u64) -> Option<StackVal> {
+    use crate::jit::values::{decode_int, is_int, JIT_FALSE, JIT_NONE, JIT_TRUE};
+    if is_int(v) {
+        return Some(StackVal::Int(decode_int(v)));
+    }
+    match v {
+        JIT_NONE => Some(StackVal::Empty),
+        JIT_FALSE => Some(StackVal::Bool(false)),
+        JIT_TRUE => Some(StackVal::Bool(true)),
+        _ => None,
+    }
+}
+
+/// scratch 缓冲是否足以容纳 `total` 帧的回退记录。
+fn scratch_too_small(
+    scratch: &crate::jit::JitScratch,
+    total: usize,
+    total_slots: usize,
+    max_stack: usize,
+) -> bool {
+    scratch.pcs.len() < total
+        || scratch.lens.len() < total
+        || scratch.argcs.len() < total
+        || scratch.frames.len() < total * total_slots
+        || scratch.stacks.len() < total * max_stack
+}
+
 /// 热循环控制流（模块级；不可放在 impl 内）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -1321,18 +1370,23 @@ impl Vm {
         }
     }
 
-    /// 热点升级点：M0 只做资格判定并记录状态；M1 在此提交编译请求。
+    /// 热点升级点：lowering + Cranelift 编译；成功则安装 native 入口并切到 `Compiled`。
     fn promote_jit_function(&mut self, func: &Arc<FunctionObject>) {
         self.jit.promotions = self.jit.promotions.saturating_add(1);
-        match crate::jit::lower::check_eligibility(func) {
-            Ok(()) => {
+        match crate::jit::compile_function(func) {
+            Ok(compiled) => {
+                func.jit.install_compiled(Arc::clone(&compiled));
                 self.jit.eligible_hot = self.jit.eligible_hot.saturating_add(1);
+                self.jit.compiled = self.jit.compiled.saturating_add(1);
                 if self.jit.config.trace {
                     eprintln!(
-                        "[jit] hot function `{}` (calls={}, samples={}) eligible for lowering (backend pending)",
+                        "[jit] compiled `{}` (calls={}, samples={}, frame_slots={}, stack_slots={}, max_stack={})",
                         func.name,
                         func.jit.calls(),
-                        func.jit.samples()
+                        func.jit.samples(),
+                        compiled.frame_slots,
+                        compiled.total_slots - compiled.frame_slots,
+                        compiled.max_stack
                     );
                 }
             }
@@ -1349,6 +1403,338 @@ impl Vm {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------------
+    // JIT 宿主桥接（M1）
+    // ------------------------------------------------------------------
+
+    /// JIT 入口总开关：配置开启且未挂调试 / 覆盖率 / debug eval 预算。
+    #[inline]
+    fn jit_entry_allowed(&self) -> bool {
+        self.jit.enabled
+            && !self.debug_active
+            && self.debug.is_none()
+            && !self.cover_active
+            && self.debug_eval_budget.is_none()
+    }
+
+    /// 在 scratch 的帧 0 槽位填入本次调用实参（从操作数栈顶 `argc` 项读取），
+    /// 其余槽位清为 `none`。任一实参不可内联表示时返回 `false`（走解释器）。
+    fn jit_prepare_frame0(
+        &mut self,
+        compiled: &crate::jit::codegen::CompiledFunction,
+        argc: usize,
+    ) -> bool {
+        use crate::jit::values::JIT_NONE;
+        let total_slots = compiled.total_slots as usize;
+        let max_stack = compiled.max_stack as usize;
+        if argc > total_slots || argc > compiled.frame_slots as usize {
+            return false;
+        }
+        let max_frames = self.cached_max_depth.max(1);
+        let sp = self.stack_sp;
+        if sp < argc {
+            return false;
+        }
+        let stack_len = max_frames * max_stack;
+        let frames_len = max_frames * total_slots;
+        let scratch = &mut self.jit.scratch;
+        if scratch.frames.len() < frames_len {
+            scratch.frames.resize(frames_len, JIT_NONE);
+        }
+        if scratch.stacks.len() < stack_len {
+            scratch.stacks.resize(stack_len, JIT_NONE);
+        }
+        if scratch.pcs.len() < max_frames {
+            scratch.pcs.resize(max_frames, 0);
+        }
+        if scratch.lens.len() < max_frames {
+            scratch.lens.resize(max_frames, 0);
+        }
+        if scratch.argcs.len() < max_frames {
+            scratch.argcs.resize(max_frames, 0);
+        }
+        scratch.frames[..total_slots].fill(JIT_NONE);
+        for i in 0..argc {
+            let Some(v) = stackval_to_jitval(&self.stack[sp - argc + i]) else {
+                return false;
+            };
+            scratch.frames[i] = v;
+        }
+        true
+    }
+
+    /// 调用 native 入口；返回结果或回退帧数（活跃帧总数，最内层下标 = total - 1）。
+    fn jit_invoke(
+        &mut self,
+        compiled: &crate::jit::codegen::CompiledFunction,
+        max_frames: usize,
+    ) -> JitInvokeOutcome {
+        use crate::jit::values::{JitCtx, JIT_NONE, JIT_STATUS_BAIL, JIT_STATUS_OK};
+        let mut ctx = JitCtx::zeroed();
+        {
+            let scratch = &mut self.jit.scratch;
+            ctx.frames = scratch.frames.as_mut_ptr();
+            ctx.stacks = scratch.stacks.as_mut_ptr();
+            ctx.pcs = scratch.pcs.as_mut_ptr();
+            ctx.lens = scratch.lens.as_mut_ptr();
+            ctx.argcs = scratch.argcs.as_mut_ptr();
+        }
+        ctx.frame_stride = u64::from(compiled.total_slots);
+        ctx.stack_stride = u64::from(compiled.max_stack);
+        ctx.max_frames = max_frames as u64;
+        ctx.depth = 0;
+        ctx.tick = 0;
+        ctx.ret = JIT_NONE;
+        ctx.vm = std::ptr::from_mut(self).cast::<u8>();
+        // SAFETY: scratch 缓冲区在本调用期间不再 realloc；helper 只通过 `ctx.vm`
+        // 短暂借用 `Vm` 计算纯运算 / 安全点，不会重入 JIT。
+        let status = (compiled.entry)(std::ptr::addr_of_mut!(ctx));
+        if status == JIT_STATUS_OK {
+            JitInvokeOutcome::Returned(ctx.ret)
+        } else if status == JIT_STATUS_BAIL {
+            let total = ctx.depth as usize;
+            if total == 0 || total > max_frames {
+                JitInvokeOutcome::Corrupt(format!(
+                    "bad bail depth {total} (max_frames={max_frames})"
+                ))
+            } else {
+                JitInvokeOutcome::Bailed { total }
+            }
+        } else {
+            JitInvokeOutcome::Corrupt(format!("unknown status {status}"))
+        }
+    }
+
+    /// 解释器调用点进入已编译函数（`Call` / `CallGlobal` 轻量路径）。
+    /// 调用方已设置 `self.pc = call_pc + 1`，实参在操作数栈顶 `argc` 项。
+    #[inline]
+    fn try_jit_light_call(
+        &mut self,
+        func: &Arc<FunctionObject>,
+        argc: usize,
+        call_pc: usize,
+    ) -> Option<HotFlow> {
+        if !self.jit_entry_allowed() || !func.lightweight() {
+            return None;
+        }
+        let compiled = func.jit.compiled()?.clone();
+        if self.stack_sp < argc
+            || self.lw_depth >= self.cached_max_depth
+            || self.user_call_frames.len() >= self.cached_max_depth
+        {
+            return None;
+        }
+        let base = self.lw_depth.max(self.user_call_frames.len());
+        let max_frames = self.cached_max_depth - base;
+        if !self.jit_prepare_frame0(&compiled, argc) {
+            return None;
+        }
+        self.note_jit_call_func(func);
+        self.jit.enters = self.jit.enters.saturating_add(1);
+        match self.jit_invoke(&compiled, max_frames) {
+            JitInvokeOutcome::Returned(value) => {
+                let Some(sv) = jitval_to_stackval(value) else {
+                    self.set_hot_error(RuntimeError::msg("jit internal error: invalid return value"));
+                    return Some(HotFlow::Fail);
+                };
+                self.op_truncate(self.stack_sp - argc);
+                self.op_push(sv);
+                Some(HotFlow::Cont)
+            }
+            JitInvokeOutcome::Bailed { total } => {
+                self.jit.bails = self.jit.bails.saturating_add(1);
+                match self.materialize_jit_bail(func, &compiled, true, call_pc, argc, total) {
+                    Ok(()) => Some(HotFlow::Switched),
+                    Err(e) => {
+                        self.set_hot_error(e);
+                        Some(HotFlow::Fail)
+                    }
+                }
+            }
+            JitInvokeOutcome::Corrupt(message) => {
+                self.set_hot_error(RuntimeError::msg(format!("jit internal error: {message}")));
+                Some(HotFlow::Fail)
+            }
+        }
+    }
+
+    /// 轻量 `CallSelf` 调用点进入已编译函数。实参在操作数栈顶 `argc` 项。
+    #[inline]
+    fn try_jit_self_call(&mut self, argc: usize, call_pc: usize) -> Option<HotFlow> {
+        if !self.jit_entry_allowed() {
+            return None;
+        }
+        let func = self.current_code_function()?.clone();
+        if !func.lightweight() || self.stack_sp < argc {
+            return None;
+        }
+        let compiled = func.jit.compiled()?.clone();
+        if self.lw_depth >= self.cached_max_depth {
+            return None;
+        }
+        let max_frames = self.cached_max_depth - self.lw_depth;
+        if !self.jit_prepare_frame0(&compiled, argc) {
+            return None;
+        }
+        self.note_jit_call_current();
+        self.jit.enters = self.jit.enters.saturating_add(1);
+        match self.jit_invoke(&compiled, max_frames) {
+            JitInvokeOutcome::Returned(value) => {
+                let Some(sv) = jitval_to_stackval(value) else {
+                    self.set_hot_error(RuntimeError::msg("jit internal error: invalid return value"));
+                    return Some(HotFlow::Fail);
+                };
+                self.op_truncate(self.stack_sp - argc);
+                self.op_push(sv);
+                Some(HotFlow::Cont)
+            }
+            JitInvokeOutcome::Bailed { total } => {
+                self.jit.bails = self.jit.bails.saturating_add(1);
+                match self.materialize_jit_bail(&func, &compiled, false, call_pc, argc, total) {
+                    // 同一轻量函数的自调用帧链，外层 `'hot` 循环的 ops 仍有效。
+                    Ok(()) => Some(HotFlow::Cont),
+                    Err(e) => {
+                        self.set_hot_error(e);
+                        Some(HotFlow::Fail)
+                    }
+                }
+            }
+            JitInvokeOutcome::Corrupt(message) => {
+                self.set_hot_error(RuntimeError::msg(format!("jit internal error: {message}")));
+                Some(HotFlow::Fail)
+            }
+        }
+    }
+
+    /// 把一次回退的 JIT native 调用链物化为解释器轻量帧链。
+    ///
+    /// 记录按帧下标（0 = 最外层进入的帧，`total - 1` = 最内层回退帧）：
+    /// - 每帧局部槽在 `scratch.frames[k * total_slots ..]`；
+    /// - 每帧操作数栈快照在 `scratch.stacks[k * max_stack ..]`；
+    /// - 外层帧（`k < total - 1`）暂停在 `pcs[k]` 的 `CallSelf`，其栈快照为
+    ///   「调用方栈前缀 + 实参（`argcs[k]` 个）」；最内层帧从 `pcs[k]` 继续。
+    #[allow(clippy::too_many_arguments)]
+    fn materialize_jit_bail(
+        &mut self,
+        func: &Arc<FunctionObject>,
+        compiled: &crate::jit::codegen::CompiledFunction,
+        light_call: bool,
+        call_pc: usize,
+        argc: usize,
+        total: usize,
+    ) -> Result<()> {
+        use crate::jit::values::JIT_NONE;
+        let total_slots = compiled.total_slots as usize;
+        let max_stack = compiled.max_stack as usize;
+        let frame_slots = compiled.frame_slots as usize;
+        let lw_nslots = compiled.lw_slots as usize;
+        if total == 0
+            || lw_nslots > total_slots
+            || scratch_too_small(&self.jit.scratch, total, total_slots, max_stack)
+        {
+            return Err(RuntimeError::msg(
+                "internal: jit bail buffers inconsistent",
+            ));
+        }
+        let scratch = std::mem::take(&mut self.jit.scratch);
+        let result = (|| -> Result<()> {
+            let mut records: Vec<(usize, usize, usize)> = Vec::with_capacity(total);
+            for k in 0..total {
+                let pc = scratch.pcs[k] as usize;
+                let len = scratch.lens[k] as usize;
+                let args_k = scratch.argcs[k] as usize;
+                if len > max_stack {
+                    return Err(RuntimeError::msg(
+                        "internal: jit bail stack snapshot out of range",
+                    ));
+                }
+                records.push((pc, len, args_k));
+            }
+            if self.stack_sp < argc {
+                return Err(RuntimeError::msg("internal: jit bail missing call args"));
+            }
+            // 实参已归属 callee 帧槽位，从调用方操作数栈移除。
+            self.op_truncate(self.stack_sp - argc);
+            // 还原共享操作数栈：prefix_0 ++ prefix_1 ++ ... ++ stack_innermost。
+            for (k, &(_, len, args_k)) in records.iter().enumerate() {
+                let prefix = if k + 1 == total {
+                    len
+                } else {
+                    if args_k > len {
+                        return Err(RuntimeError::msg(
+                            "internal: jit bail argc exceeds snapshot",
+                        ));
+                    }
+                    len - args_k
+                };
+                let base = k * max_stack;
+                for i in 0..prefix {
+                    let v = scratch.stacks[base + i];
+                    let Some(sv) = jitval_to_stackval(v) else {
+                        return Err(RuntimeError::msg(
+                            "internal: jit bail stack value invalid",
+                        ));
+                    };
+                    self.op_push(sv);
+                }
+            }
+            if light_call {
+                self.func_stack.push(func.clone());
+                let saved_lw_depth = self.lw_depth;
+                let saved_lw_base = self.lw_base;
+                let saved_lightweight = self.active_lightweight_func.replace(func.clone());
+                self.user_call_frames.push(UserCallFrame {
+                    saved_code: None,
+                    saved_hot_ops: None,
+                    saved_hot_args: None,
+                    saved_pc: self.pc,
+                    saved_line_map: None,
+                    saved_column_map: None,
+                    saved_lightweight_func: saved_lightweight,
+                    func: func.clone(),
+                    pushed_func_stack: true,
+                    pushed_name_frame: false,
+                    saved_lw_depth,
+                    saved_lw_base,
+                });
+                self.lw_entry_pc = func.entry_pc;
+                self.lw_frame_slots = func.frame_slots;
+            }
+            for k in 0..total {
+                if k > 0 {
+                    self.push_fast_ret(records[k - 1].0 + 1);
+                } else if !light_call {
+                    self.push_fast_ret(call_pc + 1);
+                }
+                let base = self.lw_sp;
+                self.push_lw_base(base);
+                self.lw_base = base;
+                self.lw_depth += 1;
+                let need = base + lw_nslots;
+                if need > self.lw_slots.len() {
+                    self.lw_slots.resize(need, StackVal::Empty);
+                }
+                let slots_base = k * total_slots;
+                for i in 0..lw_nslots {
+                    let v = if i < frame_slots {
+                        scratch.frames[slots_base + i]
+                    } else {
+                        JIT_NONE
+                    };
+                    let Some(sv) = jitval_to_stackval(v) else {
+                        return Err(RuntimeError::msg("internal: jit bail slot value invalid"));
+                    };
+                    self.lw_slots[base + i] = sv;
+                }
+                self.lw_sp = need;
+            }
+            self.pc = records[total - 1].0;
+            Ok(())
+        })();
+        self.jit.scratch = scratch;
+        result
     }
 
     /// 覆盖协作切片预算（测试用；勿用进程级 `OPTIVE_SUSPEND_BUDGET`，以免污染并行测试）。
@@ -4173,6 +4559,9 @@ impl Vm {
                 let argc = arg as usize;
                 if self.lw_depth != 0 {
                     self.pc = pc + 1;
+                    if let Some(flow) = self.try_jit_self_call(argc, pc) {
+                        return flow;
+                    }
                     if argc == 1 {
                         self.call_self_lw1(self.lw_entry_pc);
                     } else {
@@ -4187,13 +4576,18 @@ impl Vm {
                     if !func.lightweight() || self.debug_active {
                         return HotFlow::Cold;
                     }
-                    self.lw_entry_pc = func.entry_pc;
-                    self.lw_frame_slots = func.frame_slots;
+                    let entry_pc = func.entry_pc;
+                    let frame_slots = func.frame_slots;
+                    self.lw_entry_pc = entry_pc;
+                    self.lw_frame_slots = frame_slots;
                     self.pc = pc + 1;
+                    if let Some(flow) = self.try_jit_self_call(argc, pc) {
+                        return flow;
+                    }
                     if argc == 1 {
-                        self.call_self_lw1(func.entry_pc);
+                        self.call_self_lw1(entry_pc);
                     } else {
-                        self.call_self_lightweight(argc, func.entry_pc, func.frame_slots);
+                        self.call_self_lightweight(argc, entry_pc, frame_slots);
                     }
                 }
                 HotFlow::Cont
@@ -4392,6 +4786,9 @@ impl Vm {
         if self.try_elide_ret_fast_call(&func, argc) {
             return HotFlow::Cont;
         }
+        if let Some(flow) = self.try_jit_light_call(&func, argc, pc) {
+            return flow;
+        }
         if let Err(e) = self.setup_lightweight_user_call_stack(func, argc) {
             self.set_hot_error(e);
             return HotFlow::Fail;
@@ -4415,6 +4812,9 @@ impl Vm {
                 if self.try_elide_ret_fast_call(&func, argc) {
                     return HotFlow::Cont;
                 }
+                if let Some(flow) = self.try_jit_light_call(&func, argc, pc) {
+                    return flow;
+                }
                 if let Err(e) = self.setup_lightweight_user_call_stack(func, argc) {
                     self.set_hot_error(e);
                     return HotFlow::Fail;
@@ -4434,6 +4834,9 @@ impl Vm {
         // `return x` / `RetFast(0)` 单指令体：就地整理参数栈，不切代码。
         if self.try_elide_ret_fast_call(&func, argc) {
             return HotFlow::Cont;
+        }
+        if let Some(flow) = self.try_jit_light_call(&func, argc, pc) {
+            return flow;
         }
         if let Err(e) = self.setup_lightweight_user_call_stack(func, argc) {
             self.set_hot_error(e);
@@ -9960,6 +10363,112 @@ impl Vm {
         Value::Task(Shared::new(TaskInner::done(value)))
     }
 
+    /// JIT 运行时二元运算 helper：与解释器 `step` 同源语义；错误/异常由调用方
+    /// 回退解释器重新执行该指令后按原语义抛出。
+    pub(crate) fn jit_binary_op(
+        &self,
+        symbol: crate::jit::ir::RuntimeSymbol,
+        a: Value,
+        b: Value,
+    ) -> Result<Value> {
+        use crate::jit::ir::RuntimeSymbol as S;
+        let both_num = matches!((&a, &b), (Value::Num(_), Value::Num(_)));
+        let scalar = |v: &Value| {
+            matches!(
+                v,
+                Value::Num(_) | Value::Bool(_) | Value::None | Value::Text(_)
+            )
+        };
+        let bail = || RuntimeError::msg("jit: helper bailout");
+        match symbol {
+            S::Add if both_num => a.add(&b),
+            S::Sub if both_num => a.sub(&b),
+            S::Mul if both_num => a.mul(&b),
+            S::Div if both_num => a.div(&b),
+            S::Pow if both_num => a.pow(&b),
+            S::Mod if both_num => a.rem(&b),
+            // 只对纯标量做相等比较；容器 / 结构体的相等与比较可能触发用户代码
+            // 或分配，一律回退解释器执行。
+            S::Eq if scalar(&a) && scalar(&b) => a.eq(&b).map(Value::Bool),
+            S::Ne if scalar(&a) && scalar(&b) => a.eq(&b).map(|eq| Value::Bool(!eq)),
+            S::Lt if both_num || matches!((&a, &b), (Value::Text(_), Value::Text(_))) => {
+                Ok(Value::Bool(compare_values(&a, &b)? == std::cmp::Ordering::Less))
+            }
+            S::Le if both_num || matches!((&a, &b), (Value::Text(_), Value::Text(_))) => {
+                Ok(Value::Bool(
+                    compare_values(&a, &b)? != std::cmp::Ordering::Greater,
+                ))
+            }
+            S::Gt if both_num || matches!((&a, &b), (Value::Text(_), Value::Text(_))) => {
+                Ok(Value::Bool(
+                    compare_values(&a, &b)? == std::cmp::Ordering::Greater,
+                ))
+            }
+            S::Ge if both_num || matches!((&a, &b), (Value::Text(_), Value::Text(_))) => {
+                Ok(Value::Bool(
+                    compare_values(&a, &b)? != std::cmp::Ordering::Less,
+                ))
+            }
+            S::Neg | S::Not => Err(bail()),
+            _ => Err(bail()),
+        }
+    }
+
+    /// JIT 运行时一元运算 helper（只处理无副作用的内联表示标量，其余回退）。
+    pub(crate) fn jit_unary_op(
+        &self,
+        symbol: crate::jit::ir::RuntimeSymbol,
+        a: Value,
+    ) -> Result<Value> {
+        use crate::jit::ir::RuntimeSymbol as S;
+        let bail = || RuntimeError::msg("jit: helper bailout");
+        match symbol {
+            S::Neg if matches!(a, Value::Num(_)) => a.neg(),
+            S::Not => match a {
+                Value::Bool(b) => Ok(Value::Bool(!b)),
+                _ => Err(bail()),
+            },
+            _ => Err(bail()),
+        }
+    }
+
+    /// JIT 循环头安全点：按 `work` 条指令扣预算；预算耗尽时复用解释器的
+    /// 采样 / GC 轮询 / 让出逻辑。返回 `true` 表示需要回退解释器让出或挂起。
+    pub(crate) fn jit_safepoint(&mut self, work: u64) -> bool {
+        let work = usize::try_from(work).unwrap_or(1).max(1);
+        if self.budget_left > work {
+            self.budget_left -= work;
+            return false;
+        }
+        self.budget_left = clamp_suspend_budget(self.suspend_budget);
+        self.note_jit_sample();
+        if self.metrics_active {
+            crate::metrics::sample(self);
+        }
+        if self.mn_parallel {
+            self.poll_gc_safepoint();
+            if self.mn_primary && self.mn.gc_request_pending() {
+                self.maybe_auto_gc();
+            }
+        }
+        if self
+            .host_cancel
+            .as_ref()
+            .is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return true;
+        }
+        if !self.should_timeslice_preempt() {
+            return false;
+        }
+        if self.task_ctx.is_some() {
+            self.pending_suspend = true;
+        } else if self.mn_parallel || !self.ready_tasks.is_empty() {
+            self.pending_main_yield = true;
+        }
+        true
+    }
+
     #[inline(always)]
     fn tick_budget(&mut self) {
         // wrapping_sub: avoid per-insn overflow-check branches; refill when exhausted.
@@ -12821,7 +13330,8 @@ mod python_layout_guards {
         assert_eq!(std::mem::align_of::<Value>(), 8);
         assert_eq!(std::mem::size_of::<StackVal>(), 16);
         assert_eq!(std::mem::align_of::<StackVal>(), 8);
-        assert_eq!(std::mem::size_of::<FunctionObject>(), 608);
+        // 608 → 616：新增 `jit: Arc<JitFunction>` 热点状态（M0）。
+        assert_eq!(std::mem::size_of::<FunctionObject>(), 616);
         assert_eq!(std::mem::align_of::<FunctionObject>(), 8);
         assert_eq!(std::mem::size_of::<RuntimeError>(), 40);
         assert_eq!(std::mem::size_of::<crate::ffi::FfiRuntimeConfig>(), 16);
@@ -12829,7 +13339,9 @@ mod python_layout_guards {
         #[cfg(all(target_os = "windows", feature = "mn"))]
         // 2384 → 2392：新增 const_macro_names 注册表（Box<FxHashSet>，
         // 编译期宏运行期调用诊断，E_CONST_MACRO_RUNTIME），有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 2392);
+        // 2392 → 2592：新增 JIT 运行期状态（`JitVmState`：配置、统计与
+        // 回退缓冲 `JitScratch` 的 5 个 `Vec`），有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 2592);
     }
 }
 

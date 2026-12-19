@@ -1,0 +1,222 @@
+//! JIT 值编码与 native 调用约定（M1）。
+//!
+//! JIT 寄存器 / 影子帧槽位里只存放可内联表示的原始值（`JitVal`，`u64`）：
+//!
+//! - 奇数：63 位有符号小整数 `(n << 1) | 1`，`n ∈ [-2^62, 2^62 - 1]`；
+//! - `0`：`none`；`2`：`false`；`4`：`true`；
+//! - 其它偶数（含 [`JIT_BAIL`] = `6`）：无效 / 回退哨兵。
+//!
+//! 任何无法表示的值（装箱整数、有理数、字符串、容器……）都在生成代码的守卫处
+//! 或运行时 helper 返回 [`JIT_BAIL`] 时回退到解释器，由解释器按原语义重新执行该
+//! 字节码指令。因此 JIT 帧内不存在堆引用，GC 无需扫描 JIT 帧。
+
+/// `none` 的编码。
+pub const JIT_NONE: u64 = 0;
+/// `false` 的编码。
+pub const JIT_FALSE: u64 = 2;
+/// `true` 的编码。
+pub const JIT_TRUE: u64 = 4;
+/// 运行时 helper 无法以内联值表示结果时的哨兵（触发回退）。
+pub const JIT_BAIL: u64 = 6;
+
+/// 可内联表示的最小整数（包含）。
+pub const JIT_INT_MIN: i64 = -(1i64 << 62);
+/// 可内联表示的最大整数（包含）。
+pub const JIT_INT_MAX: i64 = (1i64 << 62) - 1;
+
+/// native 函数返回值：正常返回，结果在 [`JitCtx::ret`]。
+pub const JIT_STATUS_OK: u64 = 0;
+/// native 函数返回值：回退解释器；回退帧记录已写入 `ctx` 的按深度数组。
+pub const JIT_STATUS_BAIL: u64 = 1;
+
+/// 把整数编码为 `JitVal`；超出 63 位可表示范围时返回 `None`（调用方回退）。
+#[inline]
+#[must_use]
+pub fn encode_int(n: i64) -> Option<u64> {
+    if (JIT_INT_MIN..=JIT_INT_MAX).contains(&n) {
+        Some(((n as u64) << 1) | 1)
+    } else {
+        None
+    }
+}
+
+/// 解码 `JitVal` 整数（调用方保证 `v` 为奇数编码）。
+#[inline]
+#[must_use]
+pub fn decode_int(v: u64) -> i64 {
+    (v as i64) >> 1
+}
+
+/// `v` 是否为内联整数编码。
+#[inline]
+#[must_use]
+pub fn is_int(v: u64) -> bool {
+    (v & 1) == 1
+}
+
+/// 编码布尔值。
+#[inline]
+#[must_use]
+pub fn encode_bool(b: bool) -> u64 {
+    if b {
+        JIT_TRUE
+    } else {
+        JIT_FALSE
+    }
+}
+
+/// `JitVal` → 运行时 `Value`；非法编码返回 `None`。
+#[must_use]
+pub fn jitval_to_value(v: u64) -> Option<crate::value::Value> {
+    match v {
+        JIT_NONE => Some(crate::value::Value::None),
+        JIT_FALSE => Some(crate::value::Value::Bool(false)),
+        JIT_TRUE => Some(crate::value::Value::Bool(true)),
+        _ if is_int(v) => Some(crate::value::Value::Num(crate::value::Num::Small(
+            decode_int(v),
+        ))),
+        _ => None,
+    }
+}
+
+/// 运行时 `Value` → `JitVal`；装箱值返回 `None`（调用方回退）。
+#[must_use]
+pub fn value_to_jitval(value: &crate::value::Value) -> Option<u64> {
+    use crate::value::{Num, Value};
+    match value {
+        Value::None => Some(JIT_NONE),
+        Value::Bool(b) => Some(encode_bool(*b)),
+        Value::Num(Num::Small(n)) => encode_int(*n),
+        _ => None,
+    }
+}
+
+/// `JitVal` → 解释器栈槽语义。整数越界不可能（`encode_int` 已保证范围），
+/// 非法编码返回 `None`。
+#[must_use]
+pub fn is_valid(v: u64) -> bool {
+    is_int(v) || matches!(v, JIT_NONE | JIT_FALSE | JIT_TRUE)
+}
+
+/// native JIT 代码入口签名。
+pub type JitEntryFn = extern "C" fn(ctx: *mut JitCtx) -> u64;
+
+/// JIT ↔ 宿主共享的调用上下文（`#[repr(C)]`，字段偏移由后端用
+/// `core::mem::offset_of!` 读取）。
+///
+/// 一次顶层 JIT 调用可能包含多个 native 递归帧（`CallSelf`）。第 `k` 帧：
+/// - 影子局部槽 + 操作数栈溢出槽位于 `frames[k * frame_stride ..]`；
+/// - 回退快照的操作数栈位于 `stacks[k * stack_stride ..]`，长度 `lens[k]`，
+///   回退字节码 PC 位于 `pcs[k]`，该帧发起自调用时的实参数位于 `argcs[k]`。
+///
+/// 宿主在调用前把 `depth` 清零；生成代码进入帧时 `my = depth; depth = my + 1`，
+/// 正常返回前恢复 `depth = my`；回退路径不恢复，因此宿主可从 `depth` 读出
+/// 活跃帧数（最内层回退帧的下标 = `depth - 1`）。
+#[repr(C)]
+pub struct JitCtx {
+    /// `*mut Vm`（只由运行时 helper 解引用）。
+    pub vm: *mut u8,
+    /// 影子帧存储：`max_frames * frame_stride` 个 `u64`。
+    pub frames: *mut u64,
+    /// 回退操作数栈存储：`max_frames * stack_stride` 个 `u64`。
+    pub stacks: *mut u64,
+    /// 每帧回退 PC。
+    pub pcs: *mut u64,
+    /// 每帧回退操作数栈长度。
+    pub lens: *mut u64,
+    /// 每帧 `CallSelf` 实参数（用于物化调用链）。
+    pub argcs: *mut u64,
+    /// 单帧槽位跨度：`frame_slots + stack_slots`。
+    pub frame_stride: u64,
+    /// 单帧回退操作数栈跨度：`max_stack`。
+    pub stack_stride: u64,
+    /// 正常返回值（`JitVal`）。
+    pub ret: u64,
+    /// 当前活跃帧数（入口 0；进入帧 +1，正常返回 -1）。
+    pub depth: u64,
+    /// 本次顶层调用允许的最大帧数（达到后自调用在调用点回退）。
+    pub max_frames: u64,
+    /// 循环头安全点倒计时（各帧共享，0 表示下一安全点立即检查）。
+    pub tick: u64,
+}
+
+impl JitCtx {
+    /// 创建全零上下文（由宿主填写指针与容量后调用 native 入口）。
+    #[must_use]
+    pub fn zeroed() -> Self {
+        Self {
+            vm: std::ptr::null_mut(),
+            frames: std::ptr::null_mut(),
+            stacks: std::ptr::null_mut(),
+            pcs: std::ptr::null_mut(),
+            lens: std::ptr::null_mut(),
+            argcs: std::ptr::null_mut(),
+            frame_stride: 0,
+            stack_stride: 0,
+            ret: JIT_NONE,
+            depth: 0,
+            max_frames: 0,
+            tick: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::{Num, Value};
+
+    #[test]
+    fn int_encoding_roundtrip_and_bounds() {
+        for n in [
+            0i64,
+            1,
+            -1,
+            42,
+            -42,
+            JIT_INT_MAX,
+            JIT_INT_MIN,
+            1i64 << 40,
+            -(1i64 << 40),
+        ] {
+            let v = encode_int(n).expect("representable");
+            assert!(is_int(v));
+            assert_eq!(decode_int(v), n);
+            assert!(matches!(jitval_to_value(v), Some(Value::Num(Num::Small(m))) if m == n));
+        }
+        assert_eq!(encode_int(JIT_INT_MAX + 1), None);
+        assert_eq!(encode_int(JIT_INT_MIN - 1), None);
+        assert_eq!(encode_int(i64::MAX), None);
+        assert_eq!(encode_int(i64::MIN), None);
+    }
+
+    #[test]
+    fn primitive_encodings() {
+        assert_eq!(encode_bool(false), JIT_FALSE);
+        assert_eq!(encode_bool(true), JIT_TRUE);
+        assert_eq!(value_to_jitval(&Value::None), Some(JIT_NONE));
+        assert_eq!(value_to_jitval(&Value::Bool(true)), Some(JIT_TRUE));
+        assert_eq!(
+            value_to_jitval(&Value::Num(Num::Small(-7))),
+            encode_int(-7)
+        );
+        assert_eq!(value_to_jitval(&Value::Text("x".into())), None);
+        assert!(is_valid(JIT_NONE));
+        assert!(is_valid(JIT_FALSE));
+        assert!(is_valid(JIT_TRUE));
+        assert!(is_valid(encode_int(3).unwrap()));
+        assert!(!is_valid(JIT_BAIL));
+    }
+
+    #[test]
+    fn ordering_is_preserved_by_tagged_ints() {
+        let samples = [-100i64, -1, 0, 1, 2, 100, JIT_INT_MAX, JIT_INT_MIN];
+        for &a in &samples {
+            for &b in &samples {
+                let ta = encode_int(a).unwrap() as i64;
+                let tb = encode_int(b).unwrap() as i64;
+                assert_eq!(ta.cmp(&tb), a.cmp(&b), "a={a} b={b}");
+            }
+        }
+    }
+}

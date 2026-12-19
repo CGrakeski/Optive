@@ -1,14 +1,14 @@
-//! Optive JIT IR 骨架（M0）：虚拟寄存器 SSA、基本块与回退点。
+//! Optive JIT IR（M1）：虚拟寄存器、基本块、回退点与自调用。
 //!
-//! M0 只定义数据结构、不变量与可读打印；控制流、调用、异常、OSR 在后续里程碑扩展。
-//!
-//! 约定：
-//! - `LoadSlot { slot }` 读取解释器帧槽，结果是一个未定型的值；
-//! - 精确数值的慢路径不在 IR 内联实现：`UnboxInt` 与 `CheckedIntOp` 通过
-//!   `BailoutId` 回到对应字节码 PC，由解释器按原语义执行；`CallRuntime`
-//!   表示调用运行时 helper（M1 由后端绑定到同一个 Rust 实现）；
-//! - 局部槽由 JIT 即时写回解释器帧（影子帧），deopt 时只需把操作数栈的
-//!   [`DeoptPoint::stack`] 写回解释器栈。
+//! 约定（M1）：
+//! - 所有 vreg 都持有 [`super::values`] 中的 `JitVal` 原始 `u64`（内联整数 /
+//!   布尔 / none）；JIT 帧内没有堆引用，GC 不需要扫描 JIT 帧；
+//! - `LoadSlot`/`StoreSlot` 直接读写 JIT 影子帧槽位内存：`slot < frame_slots`
+//!   是局部槽，`slot >= frame_slots` 是操作数栈在控制流汇合点的溢出槽；
+//! - 每个可能失败的点都带 `on_fail` 回退点：回退到解释器在该字节码 PC 重新
+//!   执行，回退时影子帧内存与 `DeoptPoint::stack` 给出的操作数栈即完整状态；
+//! - 基本块内的 vreg 定义都先于使用（跨块的值经溢出槽传递，在目标块入口重新
+//!   `LoadSlot` 定义），后端可直接按块内 SSA 发射。
 
 use std::fmt;
 
@@ -42,7 +42,7 @@ impl fmt::Display for BailoutId {
     }
 }
 
-/// 可内联快路径的精确整数运算；溢出时通过 `on_fail` 回退。
+/// 可内联快路径的精确整数运算；溢出或越出内联范围时通过 `on_fail` 回退。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IntOp {
     Add,
@@ -87,22 +87,24 @@ impl CmpOp {
 }
 
 /// 需要由运行时 helper 完整实现的通用运算（允许任意 Value 类型与错误/异常语义）。
+/// helper 只对内联可表示的结果返回成功，否则返回 `JIT_BAIL` 触发回退。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
 pub enum RuntimeSymbol {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Mod,
-    Pow,
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Neg,
-    Not,
+    Add = 0,
+    Sub = 1,
+    Mul = 2,
+    Div = 3,
+    Mod = 4,
+    Pow = 5,
+    Eq = 6,
+    Ne = 7,
+    Lt = 8,
+    Le = 9,
+    Gt = 10,
+    Ge = 11,
+    Neg = 12,
+    Not = 13,
 }
 
 impl RuntimeSymbol {
@@ -125,11 +127,40 @@ impl RuntimeSymbol {
             Self::Not => "rt.not",
         }
     }
+
+    /// 该符号是否为一元运算。
+    #[must_use]
+    pub const fn is_unary(self) -> bool {
+        matches!(self, Self::Neg | Self::Not)
+    }
+
+    /// 由 helper 传入的编码还原符号；未知编码返回 `None`。
+    #[must_use]
+    pub const fn from_u64(raw: u64) -> Option<Self> {
+        Some(match raw {
+            0 => Self::Add,
+            1 => Self::Sub,
+            2 => Self::Mul,
+            3 => Self::Div,
+            4 => Self::Mod,
+            5 => Self::Pow,
+            6 => Self::Eq,
+            7 => Self::Ne,
+            8 => Self::Lt,
+            9 => Self::Le,
+            10 => Self::Gt,
+            11 => Self::Ge,
+            12 => Self::Neg,
+            13 => Self::Not,
+            _ => return None,
+        })
+    }
 }
 
 /// 一条 IR 指令（块内顺序执行）。
 #[derive(Clone, Debug, PartialEq)]
 pub enum IrInst {
+    /// 构造内联整数（`value` 必须落在可表示范围内，lowering 已保证）。
     ConstInt {
         dst: VReg,
         value: i64,
@@ -141,12 +172,12 @@ pub enum IrInst {
     ConstNone {
         dst: VReg,
     },
-    /// 读取当前解释器帧槽（局部槽同步由后端保证）。
+    /// 读取 JIT 影子帧槽位（局部槽或操作数栈溢出槽）。
     LoadSlot {
         dst: VReg,
         slot: u32,
     },
-    /// 写入解释器帧槽（即时生效，影子帧）。
+    /// 写入 JIT 影子帧槽位（立即生效；回退时宿主据此物化局部槽）。
     StoreSlot {
         slot: u32,
         src: VReg,
@@ -156,12 +187,13 @@ pub enum IrInst {
         src: VReg,
     },
     /// 守卫：`src` 必须是内联整数，否则从 `on_fail` 回退解释器。
+    /// 成功时 `dst` 与 `src` 同为已校验的整数编码。
     UnboxInt {
         dst: VReg,
         src: VReg,
         on_fail: BailoutId,
     },
-    /// checked 整数运算；溢出（需要 BigInt 提升）时从 `on_fail` 回退。
+    /// checked 整数运算（输入为已校验整数编码）；结果越界时从 `on_fail` 回退。
     CheckedIntOp {
         dst: VReg,
         op: IntOp,
@@ -169,19 +201,39 @@ pub enum IrInst {
         rhs: VReg,
         on_fail: BailoutId,
     },
-    /// 整数比较，输入已由 [`IrInst::UnboxInt`] 定型。
+    /// 整数比较；输入为已校验整数编码，输出布尔 `JitVal`。
     IntCompare {
         dst: VReg,
         op: CmpOp,
         lhs: VReg,
         rhs: VReg,
     },
-    /// 通用慢路径：调用运行时 helper，由解释器语义实现负责类型、错误与异常。
+    /// 把值规范化为布尔 `JitVal`；不支持的表示从 `on_fail` 回退。
+    ToBool {
+        dst: VReg,
+        src: VReg,
+        on_fail: BailoutId,
+    },
+    /// 通用慢路径：调用运行时 helper；helper 返回 `JIT_BAIL` 时从 `on_fail` 回退。
     CallRuntime {
         dst: Option<VReg>,
         symbol: RuntimeSymbol,
         args: Vec<VReg>,
         pc: usize,
+        on_fail: BailoutId,
+    },
+    /// 自递归调用（`CallSelf`）：原生调用同一编译函数。
+    /// 深度达到上限或子帧回退时从 `on_fail` 回退（物化调用链交解释器）。
+    CallSelf {
+        dst: VReg,
+        args: Vec<VReg>,
+        on_fail: BailoutId,
+    },
+    /// 循环头协作安全点：计数到 `work` 次后调用运行时检查挂起 / GC / 采样；
+    /// 需要让出时从 `on_fail` 回退解释器（在循环头重新执行）。
+    Safepoint {
+        work: u64,
+        on_fail: BailoutId,
     },
 }
 
@@ -196,24 +248,29 @@ impl IrInst {
             | Self::LoadSlot { dst, .. }
             | Self::UnboxInt { dst, .. }
             | Self::CheckedIntOp { dst, .. }
-            | Self::IntCompare { dst, .. } => Some(*dst),
+            | Self::IntCompare { dst, .. }
+            | Self::ToBool { dst, .. }
+            | Self::CallSelf { dst, .. } => Some(*dst),
             Self::CallRuntime { dst, .. } => *dst,
-            Self::StoreSlot { .. } | Self::Drop { .. } => None,
+            Self::StoreSlot { .. } | Self::Drop { .. } | Self::Safepoint { .. } => None,
         }
     }
 
     /// 遍历本指令读取的虚拟寄存器。
     pub fn for_each_use(&self, mut f: impl FnMut(VReg)) {
         match self {
-            Self::ConstInt { .. } | Self::ConstBool { .. } | Self::ConstNone { .. } => {}
-            Self::LoadSlot { .. } => {}
+            Self::ConstInt { .. }
+            | Self::ConstBool { .. }
+            | Self::ConstNone { .. }
+            | Self::LoadSlot { .. }
+            | Self::Safepoint { .. } => {}
             Self::StoreSlot { src, .. } | Self::Drop { src } => f(*src),
-            Self::UnboxInt { src, .. } => f(*src),
+            Self::UnboxInt { src, .. } | Self::ToBool { src, .. } => f(*src),
             Self::CheckedIntOp { lhs, rhs, .. } | Self::IntCompare { lhs, rhs, .. } => {
                 f(*lhs);
                 f(*rhs);
             }
-            Self::CallRuntime { args, .. } => {
+            Self::CallRuntime { args, .. } | Self::CallSelf { args, .. } => {
                 for arg in args {
                     f(*arg);
                 }
@@ -225,7 +282,12 @@ impl IrInst {
     #[must_use]
     pub fn bailout(&self) -> Option<BailoutId> {
         match self {
-            Self::UnboxInt { on_fail, .. } | Self::CheckedIntOp { on_fail, .. } => Some(*on_fail),
+            Self::UnboxInt { on_fail, .. }
+            | Self::CheckedIntOp { on_fail, .. }
+            | Self::ToBool { on_fail, .. }
+            | Self::CallRuntime { on_fail, .. }
+            | Self::CallSelf { on_fail, .. }
+            | Self::Safepoint { on_fail, .. } => Some(*on_fail),
             _ => None,
         }
     }
@@ -299,7 +361,13 @@ pub struct JitIr {
     pub code_len: usize,
     pub entry_pc: usize,
     pub param_count: usize,
+    /// 影子帧局部槽数（与解释器轻量帧的 `frame_slots` 一致）。
     pub frame_slots: u32,
+    /// 操作数栈溢出槽数（控制流汇合点经溢出槽传递栈值），位于
+    /// `slot ∈ [frame_slots, frame_slots + stack_slots)`。
+    pub stack_slots: u32,
+    /// 回退操作数栈缓冲所需的最大栈深（含块入口深度 + 块内净增长）。
+    pub max_stack: u32,
     pub reg_count: u32,
     /// 块编号与下标一一对应；入口恒为 `bb0`。
     pub blocks: Vec<Block>,
@@ -307,6 +375,19 @@ pub struct JitIr {
 }
 
 impl JitIr {
+    /// 单帧影子槽位总数（局部槽 + 溢出槽）。
+    #[must_use]
+    pub fn total_slots(&self) -> u32 {
+        self.frame_slots.saturating_add(self.stack_slots)
+    }
+
+    /// 每个 native 帧在解释器轻量帧中的槽位数（与 `call_self_lightweight` /
+    /// `setup_lightweight_user_call_stack` 的 `frame_slots.max(argc)` 对齐）。
+    #[must_use]
+    pub fn lw_slots(&self) -> u32 {
+        self.frame_slots.max(self.param_count as u32)
+    }
+
     #[must_use]
     pub fn entry_block(&self) -> Option<&Block> {
         self.blocks.first()
@@ -324,11 +405,18 @@ impl JitIr {
         self.deopts.get(id.0 as usize)
     }
 
-    /// 检查 SSA 定义/使用、块引用与回退点编号都在界内。
+    /// 检查 SSA 定义/使用范围、块引用与回退点编号都在界内，且变量槽不越界。
     pub fn validate(&self) -> Result<(), String> {
         if self.blocks.is_empty() {
             return Err("IR has no entry block".into());
         }
+        if self.entry_block().is_some_and(|b| b.start_pc != self.entry_pc) {
+            return Err("entry block start_pc must equal entry_pc".into());
+        }
+        if self.reg_count == 0 && !self.blocks.is_empty() {
+            // 允许无 vreg 的函数（例如只返回 none）。
+        }
+        let slot_limit = self.frame_slots.saturating_add(self.stack_slots);
         for (index, block) in self.blocks.iter().enumerate() {
             let expected = BlockId(u32::try_from(index).map_err(|_| "too many blocks")?);
             if block.id != expected {
@@ -357,6 +445,14 @@ impl JitIr {
                         return Err(format!("{} references unknown {bail}", block.id));
                     }
                 }
+                if let IrInst::LoadSlot { slot, .. } | IrInst::StoreSlot { slot, .. } = inst {
+                    if *slot >= slot_limit {
+                        return Err(format!(
+                            "{} slot {slot} out of range (limit {slot_limit})",
+                            block.id
+                        ));
+                    }
+                }
             }
             let mut use_error = None;
             block.terminator.for_each_use(|reg| {
@@ -367,6 +463,11 @@ impl JitIr {
             if let Some(error) = use_error {
                 return Err(error);
             }
+            if let Terminator::Bailout(bail) = &block.terminator {
+                if bail.0 as usize >= self.deopts.len() {
+                    return Err(format!("{} references unknown {bail}", block.id));
+                }
+            }
             for target in block.terminator.block_targets() {
                 if self.block(target).is_none() {
                     return Err(format!("{} targets unknown {target}", block.id));
@@ -376,6 +477,13 @@ impl JitIr {
         for (index, deopt) in self.deopts.iter().enumerate() {
             if deopt.pc > self.code_len {
                 return Err(format!("bail{index} pc={} exceeds code", deopt.pc));
+            }
+            if deopt.stack.len() > self.max_stack as usize {
+                return Err(format!(
+                    "bail{index} stack depth {} exceeds max_stack {}",
+                    deopt.stack.len(),
+                    self.max_stack
+                ));
             }
             for reg in &deopt.stack {
                 if reg.0 >= self.reg_count {
@@ -391,10 +499,11 @@ impl fmt::Display for JitIr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         writeln!(
             f,
-            "func {} (params={}, frame_slots={}, regs={}, pc={}..{})",
+            "func {} (params={}, frame_slots={}, stack_slots={}, regs={}, pc={}..{})",
             self.name,
             self.param_count,
             self.frame_slots,
+            self.stack_slots,
             self.reg_count,
             self.entry_pc,
             self.code_len
@@ -430,27 +539,42 @@ impl fmt::Display for JitIr {
                     IrInst::IntCompare { dst, op, lhs, rhs } => {
                         writeln!(f, "    {dst} = int.{} {lhs}, {rhs}", op.as_str())?;
                     }
+                    IrInst::ToBool { dst, src, on_fail } => {
+                        writeln!(f, "    {dst} = to.bool {src} else {on_fail}")?;
+                    }
                     IrInst::CallRuntime {
                         dst,
                         symbol,
                         args,
                         pc,
+                        on_fail,
                     } => {
                         let args: Vec<String> = args.iter().map(ToString::to_string).collect();
                         match dst {
                             Some(dst) => writeln!(
                                 f,
-                                "    {dst} = call {}({}) @pc{pc}",
+                                "    {dst} = call {}({}) @pc{pc} else {on_fail}",
                                 symbol.as_str(),
                                 args.join(", ")
                             )?,
                             None => writeln!(
                                 f,
-                                "    call {}({}) @pc{pc}",
+                                "    call {}({}) @pc{pc} else {on_fail}",
                                 symbol.as_str(),
                                 args.join(", ")
                             )?,
                         }
+                    }
+                    IrInst::CallSelf { dst, args, on_fail } => {
+                        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+                        writeln!(
+                            f,
+                            "    {dst} = call.self({}) else {on_fail}",
+                            args.join(", ")
+                        )?;
+                    }
+                    IrInst::Safepoint { work, on_fail } => {
+                        writeln!(f, "    safepoint {work} else {on_fail}")?;
                     }
                 }
             }

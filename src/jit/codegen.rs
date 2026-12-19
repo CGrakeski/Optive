@@ -1,0 +1,657 @@
+//! Cranelift T1 baseline JIT 后端（M1）：把 [`JitIr`] 编译为 native 函数。
+//!
+//! 调用约定：`extern "C" fn(ctx: *mut JitCtx) -> u64`，返回值是
+//! [`JIT_STATUS_OK`] 或 [`JIT_STATUS_BAIL`]。
+//!
+//! 运行时内存布局完全由 [`JitCtx`] 描述：
+//! - 每个 native 递归帧的影子局部槽位于 `ctx.frames + depth * frame_stride`；
+//! - 回退快照（操作数栈 / PC / 自调用实参数）按帧下标写入 `ctx.stacks` /
+//!   `ctx.pcs` / `ctx.lens` / `ctx.argcs`，父帧收到子帧回退时写自己的记录后
+//!   继续向上返回，宿主据此物化解释器轻量帧调用链。
+//!
+//! 编译产物在整个进程生命周期内有效（`JITModule` 故意不释放），因此存入共享
+//! `JitFunction` 的入口指针可跨 worker / 多 `Vm` 复用。
+
+use std::collections::HashMap;
+use std::mem::offset_of;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{
+    types, AbiParam, Block as ClBlock, FuncRef, InstBuilder, MemFlagsData, Value,
+};
+use cranelift_codegen::isa::CallConv;
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_jit::{JITBuilder, JITModule};
+use cranelift_module::{Linkage, Module};
+
+use super::ir::{BailoutId, CmpOp, IntOp, IrInst, JitIr, RuntimeSymbol, VReg};
+use super::runtime::{
+    jit_rt_binary, jit_rt_safepoint, jit_rt_unary, SYM_RT_BINARY, SYM_RT_UNARY, SYM_SAFEPOINT,
+};
+use super::values::{
+    encode_bool, encode_int, JitCtx, JitEntryFn, JIT_BAIL, JIT_FALSE, JIT_NONE, JIT_STATUS_BAIL,
+    JIT_STATUS_OK, JIT_TRUE,
+};
+
+/// 已编译的 T1 函数及其帧布局元数据（存于 `JitFunction`，全进程共享）。
+pub struct CompiledFunction {
+    /// native 入口。
+    pub entry: JitEntryFn,
+    /// 影子局部槽数。
+    pub frame_slots: u32,
+    /// 解释器轻量帧槽位数（`frame_slots.max(param_count)`）。
+    pub lw_slots: u32,
+    /// 单帧影子槽位总数（局部槽 + 溢出槽）。
+    pub total_slots: u32,
+    /// 回退操作数栈缓冲跨度（最大栈深）。
+    pub max_stack: u32,
+    /// 形参个数。
+    pub param_count: usize,
+    /// 供诊断 / trace 使用的 IR。
+    pub ir: Arc<JitIr>,
+}
+
+impl std::fmt::Debug for CompiledFunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompiledFunction")
+            .field("name", &self.ir.name)
+            .field("frame_slots", &self.frame_slots)
+            .field("total_slots", &self.total_slots)
+            .field("max_stack", &self.max_stack)
+            .finish()
+    }
+}
+
+static COMPILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 把 `ir` 编译为 native 代码；失败返回错误描述（调用方把函数标为不支持）。
+pub fn compile_ir(ir: Arc<JitIr>) -> Result<CompiledFunction, String> {
+    ir.validate().map_err(|e| format!("ir invalid: {e}"))?;
+
+    let mut flag_builder = settings::builder();
+    flag_builder
+        .set("opt_level", "speed")
+        .map_err(|e| e.to_string())?;
+    flag_builder
+        .set("enable_verifier", "true")
+        .map_err(|e| e.to_string())?;
+    let isa_builder = cranelift_native::builder().map_err(|e| e.to_string())?;
+    let isa = isa_builder
+        .finish(settings::Flags::new(flag_builder))
+        .map_err(|e| e.to_string())?;
+    let call_conv = isa.default_call_conv();
+
+    let mut jit_builder = JITBuilder::with_isa(isa, cranelift_module::default_libcall_names());
+    jit_builder.symbol(SYM_RT_BINARY, jit_rt_binary as *const () as usize as *const u8);
+    jit_builder.symbol(SYM_RT_UNARY, jit_rt_unary as *const () as usize as *const u8);
+    jit_builder.symbol(SYM_SAFEPOINT, jit_rt_safepoint as *const () as usize as *const u8);
+    let mut module = JITModule::new(jit_builder);
+
+    let mut sig = module.make_signature();
+    sig.call_conv = call_conv;
+    sig.params.push(AbiParam::new(types::I64));
+    sig.returns.push(AbiParam::new(types::I64));
+    let seq = COMPILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let symbol = format!("optive_jit_{}_{}", sanitize(&ir.name), seq);
+    let func_id = module
+        .declare_function(&symbol, Linkage::Export, &sig)
+        .map_err(|e| format!("declare function: {e}"))?;
+
+    let import_id = |module: &mut JITModule, name: &str, params: usize| -> Result<_, String> {
+        let mut s = module.make_signature();
+        s.call_conv = call_conv;
+        for _ in 0..params {
+            s.params.push(AbiParam::new(types::I64));
+        }
+        s.returns.push(AbiParam::new(types::I64));
+        module
+            .declare_function(name, Linkage::Import, &s)
+            .map_err(|e| format!("declare import {name}: {e}"))
+    };
+    let rt_binary_id = import_id(&mut module, SYM_RT_BINARY, 4)?;
+    let rt_unary_id = import_id(&mut module, SYM_RT_UNARY, 3)?;
+    let safepoint_id = import_id(&mut module, SYM_SAFEPOINT, 2)?;
+
+    let mut ctx = module.make_context();
+    ctx.func.signature = sig;
+    let frontend_config = module.isa().frontend_config();
+    let self_ref = module.declare_func_in_func(func_id, &mut ctx.func);
+    let rt_binary_ref = module.declare_func_in_func(rt_binary_id, &mut ctx.func);
+    let rt_unary_ref = module.declare_func_in_func(rt_unary_id, &mut ctx.func);
+    let safepoint_ref = module.declare_func_in_func(safepoint_id, &mut ctx.func);
+
+    let mut fb_ctx = FunctionBuilderContext::new();
+    {
+        let bcx = FunctionBuilder::new(&mut ctx.func, &mut fb_ctx);
+        let mut emitter = Emitter::new(
+            bcx,
+            &ir,
+            self_ref,
+            rt_binary_ref,
+            rt_unary_ref,
+            safepoint_ref,
+            call_conv,
+        );
+        emitter.build().map_err(|e| format!("build: {e}"))?;
+        let mut bcx = emitter.into_builder();
+        bcx.seal_all_blocks();
+        bcx.finalize(frontend_config);
+    }
+
+    module
+        .define_function(func_id, &mut ctx)
+        .map_err(|e| format!("define function: {e:?}"))?;
+    module.clear_context(&mut ctx);
+    module
+        .finalize_definitions()
+        .map_err(|e| format!("finalize: {e}"))?;
+    let code_ptr = module.get_finalized_function(func_id);
+    // SAFETY: `code_ptr` 指向本模块刚完成重定位的 native 函数，签名与 `sig` 一致。
+    let entry: JitEntryFn = unsafe { std::mem::transmute(code_ptr) };
+    // JIT 代码在进程生命周期内有效：故意泄漏模块以保留可执行内存映射与符号表。
+    std::mem::forget(module);
+
+    Ok(CompiledFunction {
+        entry,
+        frame_slots: ir.frame_slots,
+        lw_slots: ir.lw_slots(),
+        total_slots: ir.total_slots(),
+        max_stack: ir.max_stack,
+        param_count: ir.param_count,
+        ir,
+    })
+}
+
+fn sanitize(name: &str) -> String {
+    name.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .take(24)
+        .collect()
+}
+
+struct Emitter<'a, 'b> {
+    bcx: FunctionBuilder<'b>,
+    ir: &'a JitIr,
+    self_ref: FuncRef,
+    rt_binary: FuncRef,
+    rt_unary: FuncRef,
+    safepoint: FuncRef,
+    #[allow(dead_code)]
+    call_conv: CallConv,
+    ctx_ptr: Value,
+    my_idx: Value,
+    /// `ctx.frames + my_idx * frame_stride` 的字节地址。
+    slots_base: Value,
+    /// `ctx.stacks + my_idx * stack_stride` 的字节地址。
+    stacks_base: Value,
+    vregs: HashMap<VReg, Value>,
+}
+
+fn load_field(bcx: &mut FunctionBuilder<'_>, base: Value, offset: i32) -> Value {
+    bcx.ins()
+        .load(types::I64, MemFlagsData::trusted(), base, offset)
+}
+
+fn store_field(bcx: &mut FunctionBuilder<'_>, base: Value, offset: i32, value: Value) {
+    bcx.ins()
+        .store(MemFlagsData::trusted(), value, base, offset);
+}
+
+impl<'a, 'b> Emitter<'a, 'b> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        bcx: FunctionBuilder<'b>,
+        ir: &'a JitIr,
+        self_ref: FuncRef,
+        rt_binary: FuncRef,
+        rt_unary: FuncRef,
+        safepoint: FuncRef,
+        call_conv: CallConv,
+    ) -> Self {
+        Self {
+            bcx,
+            ir,
+            self_ref,
+            rt_binary,
+            rt_unary,
+            safepoint,
+            call_conv,
+            ctx_ptr: Value::from_u32(0),
+            my_idx: Value::from_u32(0),
+            slots_base: Value::from_u32(0),
+            stacks_base: Value::from_u32(0),
+            vregs: HashMap::new(),
+        }
+    }
+
+    /// 结束借用，取回 builder 以便封块与 finalize。
+    fn into_builder(self) -> FunctionBuilder<'b> {
+        self.bcx
+    }
+
+    fn build(&mut self) -> Result<(), String> {
+        let cl_blocks: Vec<ClBlock> = (0..self.ir.blocks.len())
+            .map(|_| self.bcx.create_block())
+            .collect();
+
+        // 独立序言块：函数参数、深度登记与槽位基址。IR 的 `bb0` 是普通块，
+        // 这样循环回边跳回 `bb0` 时不会重新执行序言（重复增加 depth）。
+        let prologue = self.bcx.create_block();
+        self.bcx.append_block_params_for_function_params(prologue);
+        self.bcx.switch_to_block(prologue);
+        let ctx_ptr = self.bcx.block_params(prologue)[0];
+        self.ctx_ptr = ctx_ptr;
+        let my_idx = load_field(&mut self.bcx, ctx_ptr, offset_of!(JitCtx, depth) as i32);
+        self.my_idx = my_idx;
+        let next_depth = self.bcx.ins().iadd_imm_s(my_idx, 1);
+        store_field(
+            &mut self.bcx,
+            ctx_ptr,
+            offset_of!(JitCtx, depth) as i32,
+            next_depth,
+        );
+        let frames = load_field(&mut self.bcx, ctx_ptr, offset_of!(JitCtx, frames) as i32);
+        let frame_stride = load_field(&mut self.bcx, ctx_ptr, offset_of!(JitCtx, frame_stride) as i32);
+        let frame_off = self.bcx.ins().imul(my_idx, frame_stride);
+        let frame_off = self.bcx.ins().ishl_imm_s(frame_off, 3);
+        self.slots_base = self.bcx.ins().iadd(frames, frame_off);
+        let stacks = load_field(&mut self.bcx, ctx_ptr, offset_of!(JitCtx, stacks) as i32);
+        let stack_stride = load_field(&mut self.bcx, ctx_ptr, offset_of!(JitCtx, stack_stride) as i32);
+        let stack_off = self.bcx.ins().imul(my_idx, stack_stride);
+        let stack_off = self.bcx.ins().ishl_imm_s(stack_off, 3);
+        self.stacks_base = self.bcx.ins().iadd(stacks, stack_off);
+        self.bcx.ins().jump(cl_blocks[0], &[]);
+
+        for (index, block) in self.ir.blocks.iter().enumerate() {
+            self.bcx.switch_to_block(cl_blocks[index]);
+            self.vregs.clear();
+            for inst in &block.insts {
+                self.lower_inst(inst)?;
+            }
+            self.lower_terminator(&block.terminator, &cl_blocks)?;
+        }
+        Ok(())
+    }
+
+    fn vreg(&self, reg: VReg) -> Result<Value, String> {
+        self.vregs
+            .get(&reg)
+            .copied()
+            .ok_or_else(|| format!("vreg {reg} used before def in block"))
+    }
+
+    fn iconst(&mut self, value: u64) -> Value {
+        self.bcx.ins().iconst(types::I64, value as i64)
+    }
+
+    fn load_slot(&mut self, slot: u32) -> Value {
+        let addr = self
+            .bcx
+            .ins()
+            .iadd_imm_s(self.slots_base, i64::from(slot) * 8);
+        self.bcx
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), addr, 0)
+    }
+
+    fn store_slot(&mut self, slot: u32, value: Value) {
+        let addr = self
+            .bcx
+            .ins()
+            .iadd_imm_s(self.slots_base, i64::from(slot) * 8);
+        self.bcx
+            .ins()
+            .store(MemFlagsData::trusted(), value, addr, 0);
+    }
+
+    /// 写入回退记录：操作数栈快照 + PC（+ 自调用实参数），并从 native 帧返回 BAIL。
+    fn emit_bail_body(&mut self, on_fail: BailoutId, argc: Option<u64>) -> Result<(), String> {
+        let deopt = self
+            .ir
+            .deopt(on_fail)
+            .ok_or_else(|| format!("unknown {on_fail}"))?
+            .clone();
+        for (i, reg) in deopt.stack.iter().enumerate() {
+            let val = self.vreg(*reg)?;
+            let addr = self.bcx.ins().iadd_imm_s(self.stacks_base, (i as i64) * 8);
+            self.bcx
+                .ins()
+                .store(MemFlagsData::trusted(), val, addr, 0);
+        }
+        let idx_bytes = self.bcx.ins().ishl_imm_s(self.my_idx, 3);
+        let lens = load_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, lens) as i32);
+        let lens_addr = self.bcx.ins().iadd(lens, idx_bytes);
+        let len = self.bcx.ins().iconst(types::I64, deopt.stack.len() as i64);
+        self.bcx
+            .ins()
+            .store(MemFlagsData::trusted(), len, lens_addr, 0);
+        let pcs = load_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, pcs) as i32);
+        let pcs_addr = self.bcx.ins().iadd(pcs, idx_bytes);
+        let pc = self.bcx.ins().iconst(types::I64, deopt.pc as i64);
+        self.bcx
+            .ins()
+            .store(MemFlagsData::trusted(), pc, pcs_addr, 0);
+        if let Some(argc) = argc {
+            let argcs = load_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, argcs) as i32);
+            let argcs_addr = self.bcx.ins().iadd(argcs, idx_bytes);
+            let argc_val = self.bcx.ins().iconst(types::I64, argc as i64);
+            self.bcx
+                .ins()
+                .store(MemFlagsData::trusted(), argc_val, argcs_addr, 0);
+        }
+        let status = self.iconst(JIT_STATUS_BAIL);
+        self.bcx.ins().return_(&[status]);
+        Ok(())
+    }
+
+    /// 守卫：`ok`（i8 布尔）为假时在 `on_fail` 回退；成功后继续在新块中发射。
+    fn guard(&mut self, ok: Value, on_fail: BailoutId, argc: Option<u64>) -> Result<(), String> {
+        let cont = self.bcx.create_block();
+        let fail = self.bcx.create_block();
+        self.bcx.ins().brif(ok, cont, &[], fail, &[]);
+        self.bcx.switch_to_block(fail);
+        self.emit_bail_body(on_fail, argc)?;
+        self.bcx.switch_to_block(cont);
+        Ok(())
+    }
+
+    fn lower_inst(&mut self, inst: &IrInst) -> Result<(), String> {
+        match inst {
+            IrInst::ConstInt { dst, value } => {
+                let tagged = encode_int(*value).ok_or_else(|| {
+                    format!("const int {value} out of inline range (lowering should reject)")
+                })?;
+                let v = self.iconst(tagged);
+                self.vregs.insert(*dst, v);
+            }
+            IrInst::ConstBool { dst, value } => {
+                let v = self.iconst(encode_bool(*value));
+                self.vregs.insert(*dst, v);
+            }
+            IrInst::ConstNone { dst } => {
+                let v = self.iconst(JIT_NONE);
+                self.vregs.insert(*dst, v);
+            }
+            IrInst::LoadSlot { dst, slot } => {
+                let v = self.load_slot(*slot);
+                self.vregs.insert(*dst, v);
+            }
+            IrInst::StoreSlot { slot, src } => {
+                let v = self.vreg(*src)?;
+                self.store_slot(*slot, v);
+            }
+            IrInst::Drop { .. } => {}
+            IrInst::UnboxInt { dst, src, on_fail } => {
+                let s = self.vreg(*src)?;
+                let low = self.bcx.ins().band_imm_s(s, 1);
+                let ok = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
+                self.guard(ok, *on_fail, None)?;
+                self.vregs.insert(*dst, s);
+            }
+            IrInst::CheckedIntOp {
+                dst,
+                op,
+                lhs,
+                rhs,
+                on_fail,
+            } => {
+                let a = self.vreg(*lhs)?;
+                let b = self.vreg(*rhs)?;
+                let (result, ok) = match op {
+                    IntOp::Add => {
+                        // (2x+1) + (2y+1) - 1 = 2(x+y)+1
+                        let b1 = self.bcx.ins().iadd_imm_s(b, -1);
+                        let (res, ov) = self.bcx.ins().sadd_overflow(a, b1);
+                        let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, ov, 0);
+                        (res, ok)
+                    }
+                    IntOp::Sub => {
+                        // (2x+1) - (2y+1) + 1 = 2(x-y)+1
+                        let b1 = self.bcx.ins().iadd_imm_s(b, -1);
+                        let (res, ov) = self.bcx.ins().ssub_overflow(a, b1);
+                        let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, ov, 0);
+                        (res, ok)
+                    }
+                    IntOp::Mul => {
+                        let x = self.bcx.ins().sshr_imm_s(a, 1);
+                        let y = self.bcx.ins().sshr_imm_s(b, 1);
+                        let (r, ov) = self.bcx.ins().smul_overflow(x, y);
+                        let no_ov = self.bcx.ins().icmp_imm_s(IntCC::Equal, ov, 0);
+                        let shifted = self.bcx.ins().ishl_imm_s(r, 1);
+                        let back = self.bcx.ins().sshr_imm_s(shifted, 1);
+                        let in_range = self.bcx.ins().icmp(IntCC::Equal, back, r);
+                        let ok = self.bcx.ins().band(no_ov, in_range);
+                        let res = self.bcx.ins().bor_imm_s(shifted, 1);
+                        (res, ok)
+                    }
+                };
+                self.guard(ok, *on_fail, None)?;
+                self.vregs.insert(*dst, result);
+            }
+            IrInst::IntCompare { dst, op, lhs, rhs } => {
+                let a = self.vreg(*lhs)?;
+                let b = self.vreg(*rhs)?;
+                let cc = match op {
+                    CmpOp::Eq => IntCC::Equal,
+                    CmpOp::Ne => IntCC::NotEqual,
+                    CmpOp::Lt => IntCC::SignedLessThan,
+                    CmpOp::Le => IntCC::SignedLessThanOrEqual,
+                    CmpOp::Gt => IntCC::SignedGreaterThan,
+                    CmpOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                };
+                let bit = self.bcx.ins().icmp(cc, a, b);
+                let ext = self.bcx.ins().uextend(types::I64, bit);
+                // 0 -> FALSE(2), 1 -> TRUE(4)
+                let shifted = self.bcx.ins().ishl_imm_s(ext, 1);
+                let tagged = self.bcx.ins().iadd_imm_s(shifted, 2);
+                self.vregs.insert(*dst, tagged);
+            }
+            IrInst::ToBool { dst, src, on_fail } => {
+                let s = self.vreg(*src)?;
+                let low = self.bcx.ins().band_imm_s(s, 1);
+                let is_int = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, low, 0);
+                let int_truthy = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, s, 1);
+                let is_true = self.bcx.ins().icmp_imm_s(IntCC::Equal, s, JIT_TRUE as i64);
+                let truthy = self.bcx.ins().select(is_int, int_truthy, is_true);
+                // 偶数编码只允许 none(0) / false(2) / true(4)。
+                let is_even = self.bcx.ins().icmp_imm_s(IntCC::Equal, low, 0);
+                let in_range = self
+                    .bcx
+                    .ins()
+                    .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, s, JIT_TRUE as i64);
+                let even_ok = self.bcx.ins().band(is_even, in_range);
+                let valid = self.bcx.ins().bor(is_int, even_ok);
+                self.guard(valid, *on_fail, None)?;
+                let t = self.iconst(JIT_TRUE);
+                let f = self.iconst(JIT_FALSE);
+                let out = self.bcx.ins().select(truthy, t, f);
+                self.vregs.insert(*dst, out);
+            }
+            IrInst::CallRuntime {
+                dst,
+                symbol,
+                args,
+                on_fail,
+                ..
+            } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for arg in args {
+                    vals.push(self.vreg(*arg)?);
+                }
+                let ctx = self.ctx_ptr;
+                let result = if symbol.is_unary() {
+                    let sym = self.iconst(*symbol as u64);
+                    let call = self.bcx.ins().call(self.rt_unary, &[ctx, sym, vals[0]]);
+                    self.bcx.inst_results(call)[0]
+                } else {
+                    let sym = self.iconst(*symbol as u64);
+                    let call = self
+                        .bcx
+                        .ins()
+                        .call(self.rt_binary, &[ctx, sym, vals[0], vals[1]]);
+                    self.bcx.inst_results(call)[0]
+                };
+                let is_bail = self
+                    .bcx
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
+                let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, is_bail, 0);
+                self.guard(ok, *on_fail, None)?;
+                if let Some(dst) = dst {
+                    self.vregs.insert(*dst, result);
+                }
+            }
+            IrInst::CallSelf { dst, args, on_fail } => {
+                let argc = args.len() as u64;
+                // 子帧槽位 = 当前帧槽位紧邻的下一帧（idx + 1）。
+                let stride_bytes = self
+                    .bcx
+                    .ins()
+                    .iconst(types::I64, i64::from(self.ir.total_slots()) * 8);
+                let child_slots = self.bcx.ins().iadd(self.slots_base, stride_bytes);
+                let mut vals = Vec::with_capacity(args.len());
+                for arg in args {
+                    vals.push(self.vreg(*arg)?);
+                }
+                for (i, val) in vals.iter().enumerate() {
+                    let addr = self
+                        .bcx
+                        .ins()
+                        .iadd_imm_s(child_slots, (i as i64) * 8);
+                    self.bcx
+                        .ins()
+                        .store(MemFlagsData::trusted(), *val, addr, 0);
+                }
+                let none = self.iconst(JIT_NONE);
+                for i in vals.len()..self.ir.frame_slots as usize {
+                    let addr = self.bcx.ins().iadd_imm_s(child_slots, (i as i64) * 8);
+                    self.bcx.ins().store(MemFlagsData::trusted(), none, addr, 0);
+                }
+                // 深度检查：my_idx + 1 >= max_frames 时在调用点回退。
+                let max_frames = load_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, max_frames) as i32);
+                let child_idx = self.bcx.ins().iadd_imm_s(self.my_idx, 1);
+                let too_deep = self
+                    .bcx
+                    .ins()
+                    .icmp(IntCC::SignedGreaterThanOrEqual, child_idx, max_frames);
+                let depth_ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, too_deep, 0);
+                self.guard(depth_ok, *on_fail, Some(argc))?;
+
+                let ctx = self.ctx_ptr;
+                let call = self.bcx.ins().call(self.self_ref, &[ctx]);
+                let status = self.bcx.inst_results(call)[0];
+                let call_ok = self
+                    .bcx
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, status, JIT_STATUS_OK as i64);
+                let ok_block = self.bcx.create_block();
+                let fail_block = self.bcx.create_block();
+                self.bcx.ins().brif(call_ok, ok_block, &[], fail_block, &[]);
+                // 子帧回退：写当前帧自己的回退记录（不恢复 depth），继续向上返回。
+                self.bcx.switch_to_block(fail_block);
+                self.emit_bail_body(*on_fail, Some(argc))?;
+                self.bcx.switch_to_block(ok_block);
+                let ret = load_field(&mut self.bcx, ctx, offset_of!(JitCtx, ret) as i32);
+                self.vregs.insert(*dst, ret);
+            }
+            IrInst::Safepoint { work, on_fail } => {
+                let tick = load_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, tick) as i32);
+                let is_zero = self.bcx.ins().icmp_imm_s(IntCC::Equal, tick, 0);
+                let slow = self.bcx.create_block();
+                let fast = self.bcx.create_block();
+                let join = self.bcx.create_block();
+                self.bcx.ins().brif(is_zero, slow, &[], fast, &[]);
+                self.bcx.switch_to_block(fast);
+                let dec = self.bcx.ins().iadd_imm_s(tick, -1);
+                store_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, tick) as i32, dec);
+                self.bcx.ins().jump(join, &[]);
+                self.bcx.switch_to_block(slow);
+                let work_val = self.iconst(*work);
+                store_field(
+                    &mut self.bcx,
+                    self.ctx_ptr,
+                    offset_of!(JitCtx, tick) as i32,
+                    work_val,
+                );
+                let ctx = self.ctx_ptr;
+                let call = self
+                    .bcx
+                    .ins()
+                    .call(self.safepoint, &[ctx, work_val]);
+                let status = self.bcx.inst_results(call)[0];
+                let bad = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, status, 0);
+                let after = self.bcx.create_block();
+                let fail = self.bcx.create_block();
+                self.bcx.ins().brif(bad, fail, &[], after, &[]);
+                self.bcx.switch_to_block(after);
+                self.bcx.ins().jump(join, &[]);
+                self.bcx.switch_to_block(fail);
+                self.emit_bail_body(*on_fail, None)?;
+                self.bcx.switch_to_block(join);
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_terminator(&mut self, term: &super::ir::Terminator, cl_blocks: &[ClBlock]) -> Result<(), String> {
+        match term {
+            super::ir::Terminator::Jump(target) => {
+                let block = cl_blocks
+                    .get(target.0 as usize)
+                    .copied()
+                    .ok_or_else(|| format!("jump to unknown {target}"))?;
+                self.bcx.ins().jump(block, &[]);
+            }
+            super::ir::Terminator::Branch {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                let c = self.vreg(*cond)?;
+                let then_blk = cl_blocks
+                    .get(then_block.0 as usize)
+                    .copied()
+                    .ok_or_else(|| format!("branch to unknown {then_block}"))?;
+                let else_blk = cl_blocks
+                    .get(else_block.0 as usize)
+                    .copied()
+                    .ok_or_else(|| format!("branch to unknown {else_block}"))?;
+                let is_true = self.bcx.ins().icmp_imm_s(IntCC::Equal, c, JIT_TRUE as i64);
+                self.bcx.ins().brif(is_true, then_blk, &[], else_blk, &[]);
+            }
+            super::ir::Terminator::Return { value } => {
+                let v = match value {
+                    Some(reg) => self.vreg(*reg)?,
+                    None => self.iconst(JIT_NONE),
+                };
+                store_field(&mut self.bcx, self.ctx_ptr, offset_of!(JitCtx, ret) as i32, v);
+                store_field(
+                    &mut self.bcx,
+                    self.ctx_ptr,
+                    offset_of!(JitCtx, depth) as i32,
+                    self.my_idx,
+                );
+                let ok = self.iconst(JIT_STATUS_OK);
+                self.bcx.ins().return_(&[ok]);
+            }
+            super::ir::Terminator::Bailout(id) => {
+                self.emit_bail_body(*id, None)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 供测试 / 诊断使用：给定 IR 编译并返回入口。
+#[cfg(test)]
+pub fn compile_for_test(ir: Arc<JitIr>) -> Result<CompiledFunction, String> {
+    compile_ir(ir)
+}
+
+#[allow(dead_code)]
+fn _assert_debug_symbol() {
+    let _ = RuntimeSymbol::Add;
+}

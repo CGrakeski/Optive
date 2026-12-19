@@ -35,7 +35,10 @@ fn calls_promote_hot_functions_and_record_stats() {
     assert!(stats.calls >= 50, "{stats:?}");
     assert!(stats.promotions >= 1, "{stats:?}");
     assert!(stats.eligible_hot >= 1, "{stats:?}");
-    assert_eq!(add.jit.state(), JitFunctionState::Hot);
+    assert!(stats.compiled >= 1, "{stats:?}");
+    assert!(stats.enters >= 1, "{stats:?}");
+    assert_eq!(add.jit.state(), JitFunctionState::Compiled);
+    assert!(add.jit.compiled().is_some());
     assert!(add.jit.calls() >= 8);
 }
 
@@ -76,22 +79,23 @@ func spin(n) {
     }
     return i
 }
-spin(5000)
+spin(5000) + spin(5000)
 "#;
     let program = optive::compile(source).expect("compile");
     let spin = program.functions.get("spin").expect("spin").clone();
     vm.load_program(program).expect("load");
     let value = vm.run().expect("run");
-    assert_eq!(value.display_string(), "5000");
+    assert_eq!(value.display_string(), "10000");
 
     let stats = vm.jit_stats();
     assert!(stats.samples >= 3, "{stats:?}");
     assert!(stats.promotions >= 1, "{stats:?}");
-    assert_eq!(spin.jit.calls(), 1);
+    assert!(spin.jit.calls() >= 1);
     assert!(spin.jit.samples() >= 3);
-    // M0 lowering 尚不支持控制流，命中采样后应标记为 Unsupported 并留在解释器。
-    assert_eq!(spin.jit.state(), JitFunctionState::Unsupported);
-    assert!(stats.unsupported_hot >= 1, "{stats:?}");
+    // M1 支持循环 lowering：采样编译后再次调用应进入 T1 native 代码。
+    assert_eq!(spin.jit.state(), JitFunctionState::Compiled);
+    assert!(stats.compiled >= 1, "{stats:?}");
+    assert!(stats.enters >= 1, "{stats:?}");
 }
 
 #[test]

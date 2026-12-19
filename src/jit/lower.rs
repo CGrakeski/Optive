@@ -1,17 +1,25 @@
-//! 字节码 → Optive IR 的骨架 lowering（M0）。
+//! 字节码 → Optive IR 的 lowering（M1）。
 //!
-//! M0 只支持单基本块直线代码：局部槽、常量、精确整数快路径、比较与
-//! `CallRuntime` 慢路径。控制流、调用、异常、迭代器、动态名字等一律
-//! 返回 [`Unsupported`]，由解释器继续执行；这些是后续里程碑的扩展点。
+//! M1 在 M0 直线代码基础上支持结构化控制流（`Label` / `Goto` / `GotoIf` /
+//! `GotoIfNot`）与原生自递归 `CallSelf`：
+//!
+//! - 先按 `Instruction::stack_effect` 做 CFG 可达性与栈深分析（汇合点深度必须
+//!   一致），记录每个基本块的入口深度与最大栈深；
+//! - 每个块入口把操作数栈从溢出槽重新装入 vreg，块结尾（`Jump`/`Branch`）把
+//!   当前栈写回溢出槽，因此块内 vreg 定义都在块内，跨块状态经内存传递；
+//! - 循环头块（回边目标）在入口插入 `Safepoint`，让出时回退到循环头 PC；
+//! - 任何守卫 / helper / 自调用失败都对应一个字节码 PC 的回退点：回退后解释器
+//!   从该 PC 重新执行，JIT 影子帧的局部槽与操作数栈快照即完整状态。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 
 use super::ir::{
     BailoutId, Block, BlockId, CmpOp, DeoptPoint, IntOp, IrInst, JitIr, RuntimeSymbol, Terminator,
     VReg,
 };
-use crate::opcode::{FunctionObject, Instruction};
+use super::values::{encode_int, JIT_INT_MAX, JIT_INT_MIN};
+use crate::opcode::{FunctionObject, Instruction, HOT_CALL_ARGC_NONE};
 use crate::value::{Num, Value};
 
 /// 不支持 lowering 的原因分类（用于统计与日志）。
@@ -26,6 +34,10 @@ pub enum UnsupportedKind {
     Aggregates,
     HostBoundary,
     Scope,
+    /// 函数整体形态不适合轻量帧 JIT（非 lightweight、带捕获、参数绑定等）。
+    FunctionShape,
+    /// 常量或立即数超出内联整数可表示范围。
+    Value,
     UnsupportedOpcode,
 }
 
@@ -42,6 +54,8 @@ impl UnsupportedKind {
             Self::Aggregates => "aggregates",
             Self::HostBoundary => "host-boundary",
             Self::Scope => "scope",
+            Self::FunctionShape => "function-shape",
+            Self::Value => "value",
             Self::UnsupportedOpcode => "unsupported-opcode",
         }
     }
@@ -86,8 +100,22 @@ fn opcode_name(ins: &Instruction) -> String {
         .to_string()
 }
 
-/// 检查整个函数是否属于 M0 lowering 的可用范围。
+/// 检查函数是否可以 lowering 为 M1 JIT IR。
 pub fn check_eligibility(func: &FunctionObject) -> Result<(), Unsupported> {
+    let analysis = analyze_function(func)?;
+    let code = &func.body;
+    for (pc, ins) in code.iter().enumerate() {
+        if analysis.reachable[pc] {
+            if let Some(kind) = classify(ins) {
+                return Err(unsupported(pc, ins, kind));
+            }
+        }
+    }
+    check_shape(func)?;
+    Ok(())
+}
+
+fn check_shape(func: &FunctionObject) -> Result<(), Unsupported> {
     if func.is_generator() {
         return Err(Unsupported {
             pc: func.entry_pc,
@@ -95,15 +123,18 @@ pub fn check_eligibility(func: &FunctionObject) -> Result<(), Unsupported> {
             kind: UnsupportedKind::Generator,
         });
     }
-    for (pc, ins) in func.body.iter().enumerate() {
-        if let Some(kind) = classify(ins) {
-            return Err(unsupported(pc, ins, kind));
-        }
+    if !func.lightweight() || func.hot_call_argc == HOT_CALL_ARGC_NONE || func.captured.is_some()
+    {
+        return Err(Unsupported {
+            pc: func.entry_pc,
+            opcode: "lightweight".into(),
+            kind: UnsupportedKind::FunctionShape,
+        });
     }
     Ok(())
 }
 
-/// 指令分类；`None` 表示 M0 可 lowering。
+/// 指令分类；`None` 表示 M1 lowering 支持。
 fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
     match ins {
         // --- 常量 / 栈 ---
@@ -112,11 +143,14 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::Ret
         | Instruction::RetFast(_) => None,
         Instruction::Push(Value::Bool(_) | Value::None | Value::Num(Num::Small(_))) => None,
-        Instruction::Push(_) => Some(UnsupportedKind::UnsupportedOpcode),
+        Instruction::Push(_) => Some(UnsupportedKind::Value),
 
         // --- 局部槽 ---
         Instruction::LoadFast(_)
         | Instruction::StoreFast(_)
+        | Instruction::BindFast {
+            is_const: false, ..
+        }
         | Instruction::LoadFastSubImm { .. }
         | Instruction::LoadFastLeImm { .. }
         | Instruction::LoadFastLtImm { .. }
@@ -124,7 +158,9 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::LoadFastEqImm { .. }
         | Instruction::LoadFastAddImmStore { .. }
         | Instruction::LoadFastAddStore { .. }
-        | Instruction::LoadFastSqrGt { .. } => None,
+        | Instruction::LoadFastSqrGt { .. }
+        | Instruction::LoadFastModEq0 { .. } => None,
+        Instruction::BindFast { is_const: true, .. } => Some(UnsupportedKind::DynamicName),
 
         // --- 精确整数快路径 / 运行时慢路径 ---
         Instruction::Add
@@ -156,16 +192,16 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::Neg
         | Instruction::Not => None,
 
-        // --- 明确留待后续里程碑 ---
+        // --- 控制流 ---
         Instruction::Label(_)
         | Instruction::Goto(_)
         | Instruction::GotoIf(_)
-        | Instruction::GotoIfNot(_)
-        | Instruction::LoopCountdown(_)
-        | Instruction::And
-        | Instruction::Or => Some(UnsupportedKind::ControlFlow),
+        | Instruction::GotoIfNot(_) => None,
+        Instruction::LoopCountdown(_) | Instruction::And | Instruction::Or => {
+            Some(UnsupportedKind::ControlFlow)
+        }
+        Instruction::CallSelf { .. } => None,
         Instruction::Call { .. }
-        | Instruction::CallSelf { .. }
         | Instruction::CallGlobal { .. }
         | Instruction::CallList
         | Instruction::CallEx
@@ -192,7 +228,6 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::StoreGlobal(_)
         | Instruction::NewVar { .. }
         | Instruction::NewVarOrLoad(_)
-        | Instruction::BindFast { .. }
         | Instruction::DelName(_)
         | Instruction::LoadMacro(_)
         | Instruction::RegisterExport(_)
@@ -236,8 +271,7 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::MatchEq
         | Instruction::In
         | Instruction::Is
-        | Instruction::IsNot
-        | Instruction::LoadFastModEq0 { .. } => Some(UnsupportedKind::HostBoundary),
+        | Instruction::IsNot => Some(UnsupportedKind::HostBoundary),
         Instruction::EnterScope | Instruction::LeaveScope | Instruction::RetLeave => {
             Some(UnsupportedKind::Scope)
         }
@@ -245,266 +279,635 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
     }
 }
 
+/// CFG 分析结果：每个 PC 的入口栈深与可达性。
+struct Analysis {
+    depth_at: Vec<Option<u32>>,
+    reachable: Vec<bool>,
+    max_stack: u32,
+}
+
+fn analyze_function(func: &FunctionObject) -> Result<Analysis, Unsupported> {
+    let code = &func.body;
+    let n = code.len();
+    let entry = func.entry_pc;
+    let mut analysis = Analysis {
+        depth_at: vec![None; n],
+        reachable: vec![false; n],
+        max_stack: 0,
+    };
+    if n == 0 || entry >= n {
+        return Ok(analysis);
+    }
+    let mut work: Vec<(usize, u32)> = vec![(entry, 0)];
+    while let Some((pc, depth)) = work.pop() {
+        if pc >= n {
+            continue;
+        }
+        if let Some(prev) = analysis.depth_at[pc] {
+            if prev != depth {
+                return Err(Unsupported {
+                    pc,
+                    opcode: "stack-depth-mismatch".into(),
+                    kind: UnsupportedKind::ControlFlow,
+                });
+            }
+            continue;
+        }
+        analysis.depth_at[pc] = Some(depth);
+        analysis.reachable[pc] = true;
+        analysis.max_stack = analysis.max_stack.max(depth);
+
+        let ins = &code[pc];
+        use crate::compiler::stack_effect::StackEffect;
+        match ins.stack_effect() {
+            StackEffect::Adjust {
+                pop,
+                push,
+                alt_push: None,
+            } => {
+                if depth < u32::from(pop) {
+                    return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+                }
+                let next = depth - u32::from(pop) + u32::from(push);
+                analysis.max_stack = analysis.max_stack.max(next);
+                work.push((pc + 1, next));
+            }
+            StackEffect::Jump { target } => {
+                work.push((target, depth));
+            }
+            StackEffect::CondJump { pop, target } => {
+                if depth < u32::from(pop) {
+                    return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+                }
+                let next = depth - u32::from(pop);
+                work.push((pc + 1, next));
+                work.push((target, next));
+            }
+            StackEffect::Exit { pop } => {
+                if depth < u32::from(pop) {
+                    return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+                }
+            }
+            StackEffect::Adjust {
+                alt_push: Some(_), ..
+            }
+            | StackEffect::LoopCountdown { .. } => {
+                return Err(unsupported(
+                    pc,
+                    ins,
+                    classify(ins).unwrap_or(UnsupportedKind::ControlFlow),
+                ));
+            }
+            StackEffect::EnterTry { .. } | StackEffect::EndTry | StackEffect::PopTry => {
+                return Err(unsupported(pc, ins, UnsupportedKind::Exception));
+            }
+        }
+    }
+    Ok(analysis)
+}
+
 /// 把函数字节码 lowering 为 [`JitIr`]；失败时返回首个不支持点。
 pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
     check_eligibility(func)?;
-    let mut lower = Lowerer::new(func);
-    lower.run(func)
-}
+    let code = func.body.clone();
+    let analysis = analyze_function(func)?;
+    if code.is_empty() || func.entry_pc >= code.len() {
+        return Err(Unsupported {
+            pc: func.entry_pc,
+            opcode: "empty-body".into(),
+            kind: UnsupportedKind::ControlFlow,
+        });
+    }
 
-struct Lowerer {
-    reg_count: u32,
-    stack: Vec<VReg>,
-    insts: Vec<IrInst>,
-    deopts: Vec<DeoptPoint>,
-    deopt_by_pc: HashMap<usize, BailoutId>,
-}
-
-impl Lowerer {
-    fn new(_func: &FunctionObject) -> Self {
-        Self {
-            reg_count: 0,
-            stack: Vec::new(),
-            insts: Vec::new(),
-            deopts: Vec::new(),
-            deopt_by_pc: HashMap::new(),
+    // 1. 划分基本块：入口、跳转目标、跳转/终结指令之后都是 leader。
+    let mut leaders: Vec<usize> = vec![func.entry_pc];
+    let mut is_leader = vec![false; code.len()];
+    is_leader[func.entry_pc] = true;
+    let mark_leader = |pc: usize, leaders: &mut Vec<usize>, is_leader: &mut [bool]| {
+        if pc < code.len() && analysis.reachable[pc] && !is_leader[pc] {
+            is_leader[pc] = true;
+            leaders.push(pc);
+        }
+    };
+    for pc in 0..code.len() {
+        if !analysis.reachable[pc] {
+            continue;
+        }
+        match &code[pc] {
+            Instruction::Goto(target) | Instruction::GotoIf(target) | Instruction::GotoIfNot(target) => {
+                mark_leader(*target, &mut leaders, &mut is_leader);
+                mark_leader(pc + 1, &mut leaders, &mut is_leader);
+            }
+            Instruction::Ret | Instruction::RetFast(_) => {
+                mark_leader(pc + 1, &mut leaders, &mut is_leader);
+            }
+            _ => {}
         }
     }
 
+    // 2. 按入口可达性给基本块编号（入口 = bb0）。
+    let mut block_of_pc: HashMap<usize, BlockId> = HashMap::new();
+    let mut block_starts: Vec<usize> = Vec::new();
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    block_of_pc.insert(func.entry_pc, BlockId(0));
+    block_starts.push(func.entry_pc);
+    queue.push_back(func.entry_pc);
+    while let Some(start) = queue.pop_front() {
+        let (succs, _) = scan_block(&code, start);
+        for succ in succs {
+            if let std::collections::hash_map::Entry::Vacant(entry) = block_of_pc.entry(succ) {
+                let id = BlockId(u32::try_from(block_starts.len()).map_err(|_| Unsupported {
+                    pc: start,
+                    opcode: "too-many-blocks".into(),
+                    kind: UnsupportedKind::ControlFlow,
+                })?);
+                entry.insert(id);
+                block_starts.push(succ);
+                queue.push_back(succ);
+            }
+        }
+    }
+
+    // 3. 标记循环头（回边目标），这些块入口插入 Safepoint。
+    let mut loop_headers = vec![false; code.len()];
+    for pc in 0..code.len() {
+        if !analysis.reachable[pc] {
+            continue;
+        }
+        match &code[pc] {
+            Instruction::Goto(target) | Instruction::GotoIf(target) | Instruction::GotoIfNot(target)
+                if *target <= pc && *target < code.len() =>
+            {
+                loop_headers[*target] = true;
+            }
+            _ => {}
+        }
+    }
+
+    // 4. 逐块 lowering。
+    let frame_slots = u32::try_from(func.frame_slots).map_err(|_| Unsupported {
+        pc: 0,
+        opcode: "frame-slots".into(),
+        kind: UnsupportedKind::FunctionShape,
+    })?;
+    let mut lower = Lowerer {
+        frame_slots,
+        reg_count: 0,
+        deopts: Vec::new(),
+    };
+    let mut blocks = Vec::with_capacity(block_starts.len());
+    for (index, &start) in block_starts.iter().enumerate() {
+        let id = BlockId(u32::try_from(index).expect("block count fits u32"));
+        let entry_depth = analysis.depth_at[start].unwrap_or(0);
+        let is_loop_header = loop_headers[start];
+        let block = lower.lower_block(
+            &code,
+            &analysis,
+            &block_of_pc,
+            id,
+            start,
+            entry_depth,
+            is_loop_header,
+        )?;
+        blocks.push(block);
+    }
+
+    let max_stack = analysis.max_stack.max(1);
+    let ir = JitIr {
+        name: func.name.clone(),
+        code_len: code.len(),
+        entry_pc: func.entry_pc,
+        param_count: func.params.len(),
+        frame_slots,
+        stack_slots: max_stack,
+        max_stack,
+        reg_count: lower.reg_count,
+        blocks,
+        deopts: std::mem::take(&mut lower.deopts),
+    };
+    ir.validate().map_err(|message| Unsupported {
+        pc: 0,
+        opcode: message,
+        kind: UnsupportedKind::UnsupportedOpcode,
+    })?;
+    Ok(ir)
+}
+
+/// 扫描块 `start`：返回后继块起始 PC 列表（按字节码顺序）与块内指令范围结束
+/// （含终结指令的 PC）。
+fn scan_block(code: &[Instruction], start: usize) -> (Vec<usize>, usize) {
+    let mut pc = start;
+    while pc < code.len() {
+        match &code[pc] {
+            Instruction::Goto(target) => {
+                return (vec![*target], pc);
+            }
+            Instruction::GotoIf(target) | Instruction::GotoIfNot(target) => {
+                let mut succs = Vec::new();
+                if pc + 1 < code.len() {
+                    succs.push(pc + 1);
+                }
+                if *target < code.len() {
+                    succs.push(*target);
+                }
+                return (succs, pc);
+            }
+            Instruction::Ret | Instruction::RetFast(_) => {
+                return (Vec::new(), pc);
+            }
+            _ => pc += 1,
+        }
+    }
+    (Vec::new(), pc.saturating_sub(1))
+}
+
+struct Lowerer {
+    frame_slots: u32,
+    reg_count: u32,
+    deopts: Vec<DeoptPoint>,
+}
+
+/// 单块 lowering 的临时状态。
+struct BlockCtx {
+    insts: Vec<IrInst>,
+    stack: Vec<VReg>,
+}
+
+impl Lowerer {
     fn alloc_reg(&mut self) -> VReg {
         let reg = VReg(self.reg_count);
         self.reg_count += 1;
         reg
     }
 
-    fn emit(&mut self, inst: IrInst) {
-        self.insts.push(inst);
+    /// 创建 `pc` 处的回退点；`stack` 必须是该指令执行前的操作数栈。
+    ///
+    /// 回退点不能按 `pc` 跨块去重：块内 vreg 是块局部编号，同一字节码 PC 在
+    /// 多个块中出现时（如循环条件在入口块与循环头块各 lowering 一次）各自的
+    /// 栈槽 vreg 不同。
+    fn deopt_at(&mut self, pc: usize, stack: &[VReg]) -> BailoutId {
+        let id = BailoutId(u32::try_from(self.deopts.len()).expect("bailout count fits u32"));
+        self.deopts.push(DeoptPoint {
+            pc,
+            stack: stack.to_vec(),
+        });
+        id
     }
 
-    fn slot_u32(slot: usize, pc: usize, ins: &Instruction) -> Result<u32, Unsupported> {
+    fn check_slot(&self, slot: usize, pc: usize, ins: &Instruction) -> Result<u32, Unsupported> {
+        if slot >= self.frame_slots as usize {
+            return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+        }
         u32::try_from(slot).map_err(|_| unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode))
     }
 
-    fn pop(&mut self, pc: usize, ins: &Instruction) -> Result<VReg, Unsupported> {
-        self.stack
+    fn check_const_int(&self, value: i64, pc: usize, ins: &Instruction) -> Result<(), Unsupported> {
+        if !(JIT_INT_MIN..=JIT_INT_MAX).contains(&value) || encode_int(value).is_none() {
+            return Err(unsupported(pc, ins, UnsupportedKind::Value));
+        }
+        Ok(())
+    }
+
+    fn emit_const_int(&mut self, block: &mut BlockCtx, value: i64) -> VReg {
+        let dst = self.alloc_reg();
+        block.insts.push(IrInst::ConstInt { dst, value });
+        dst
+    }
+
+    fn emit_load_slot(&mut self, block: &mut BlockCtx, slot: u32) -> VReg {
+        let dst = self.alloc_reg();
+        block.insts.push(IrInst::LoadSlot { dst, slot });
+        dst
+    }
+
+    fn emit_unbox_int(
+        &mut self,
+        block: &mut BlockCtx,
+        src: VReg,
+        on_fail: BailoutId,
+    ) -> VReg {
+        let dst = self.alloc_reg();
+        block.insts.push(IrInst::UnboxInt { dst, src, on_fail });
+        dst
+    }
+
+    fn pop(&self, block: &mut BlockCtx, pc: usize, ins: &Instruction) -> Result<VReg, Unsupported> {
+        block
+            .stack
             .pop()
             .ok_or_else(|| unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode))
     }
 
-    /// 取得（或创建）`pc` 处的回退点；`stack_before` 是该指令执行前的操作数栈。
-    fn deopt_at(&mut self, pc: usize, stack_before: &[VReg]) -> BailoutId {
-        if let Some(id) = self.deopt_by_pc.get(&pc) {
-            return *id;
+    fn spill_stack(&mut self, block: &mut BlockCtx) {
+        let base = self.frame_slots;
+        for (i, &src) in block.stack.iter().enumerate() {
+            let slot = base + u32::try_from(i).unwrap_or(u32::MAX);
+            block.insts.push(IrInst::StoreSlot { slot, src });
         }
-        let id = BailoutId(u32::try_from(self.deopts.len()).expect("bailout count fits u32"));
-        self.deopts.push(DeoptPoint {
-            pc,
-            stack: stack_before.to_vec(),
-        });
-        self.deopt_by_pc.insert(pc, id);
-        id
-    }
-
-    fn emit_load_slot(
-        &mut self,
-        slot: usize,
-        pc: usize,
-        ins: &Instruction,
-    ) -> Result<VReg, Unsupported> {
-        let slot = Self::slot_u32(slot, pc, ins)?;
-        let dst = self.alloc_reg();
-        self.emit(IrInst::LoadSlot { dst, slot });
-        Ok(dst)
-    }
-
-    fn emit_const_int(&mut self, value: i64) -> VReg {
-        let dst = self.alloc_reg();
-        self.emit(IrInst::ConstInt { dst, value });
-        dst
-    }
-
-    fn unbox_int(&mut self, src: VReg, on_fail: BailoutId) -> VReg {
-        let dst = self.alloc_reg();
-        self.emit(IrInst::UnboxInt { dst, src, on_fail });
-        dst
     }
 
     fn lower_int_binary(
         &mut self,
+        block: &mut BlockCtx,
         pc: usize,
         ins: &Instruction,
         op: IntOp,
     ) -> Result<(), Unsupported> {
-        let snapshot = self.stack.clone();
-        let bail = self.deopt_at(pc, &snapshot);
-        let rhs = self.pop(pc, ins)?;
-        let lhs = self.pop(pc, ins)?;
-        let lhs_int = self.unbox_int(lhs, bail);
-        let rhs_int = self.unbox_int(rhs, bail);
+        let bail = self.deopt_at(pc, &block.stack);
+        let rhs = self.pop(block, pc, ins)?;
+        let lhs = self.pop(block, pc, ins)?;
+        let lhs_int = self.emit_unbox_int(block, lhs, bail);
+        let rhs_int = self.emit_unbox_int(block, rhs, bail);
         let dst = self.alloc_reg();
-        self.emit(IrInst::CheckedIntOp {
+        block.insts.push(IrInst::CheckedIntOp {
             dst,
             op,
             lhs: lhs_int,
             rhs: rhs_int,
             on_fail: bail,
         });
-        self.stack.push(dst);
+        block.stack.push(dst);
         Ok(())
     }
 
     fn lower_runtime_binary(
         &mut self,
+        block: &mut BlockCtx,
         pc: usize,
         ins: &Instruction,
         symbol: RuntimeSymbol,
     ) -> Result<(), Unsupported> {
-        let rhs = self.pop(pc, ins)?;
-        let lhs = self.pop(pc, ins)?;
+        let bail = self.deopt_at(pc, &block.stack);
+        let rhs = self.pop(block, pc, ins)?;
+        let lhs = self.pop(block, pc, ins)?;
         let dst = self.alloc_reg();
-        self.emit(IrInst::CallRuntime {
+        block.insts.push(IrInst::CallRuntime {
             dst: Some(dst),
             symbol,
             args: vec![lhs, rhs],
             pc,
+            on_fail: bail,
         });
-        self.stack.push(dst);
+        block.stack.push(dst);
+        Ok(())
+    }
+
+    fn lower_runtime_unary(
+        &mut self,
+        block: &mut BlockCtx,
+        pc: usize,
+        ins: &Instruction,
+        symbol: RuntimeSymbol,
+    ) -> Result<(), Unsupported> {
+        let bail = self.deopt_at(pc, &block.stack);
+        let src = self.pop(block, pc, ins)?;
+        let dst = self.alloc_reg();
+        block.insts.push(IrInst::CallRuntime {
+            dst: Some(dst),
+            symbol,
+            args: vec![src],
+            pc,
+            on_fail: bail,
+        });
+        block.stack.push(dst);
         Ok(())
     }
 
     fn lower_load_fused_imm_cmp(
         &mut self,
+        block: &mut BlockCtx,
         pc: usize,
         ins: &Instruction,
         slot: usize,
         imm: i64,
         op: CmpOp,
     ) -> Result<(), Unsupported> {
-        let snapshot = self.stack.clone();
-        let bail = self.deopt_at(pc, &snapshot);
-        let value = self.emit_load_slot(slot, pc, ins)?;
-        let imm_reg = self.emit_const_int(imm);
-        let lhs = self.unbox_int(value, bail);
-        let rhs = self.unbox_int(imm_reg, bail);
+        let slot = self.check_slot(slot, pc, ins)?;
+        self.check_const_int(imm, pc, ins)?;
+        let bail = self.deopt_at(pc, &block.stack);
+        let value = self.emit_load_slot(block, slot);
+        let imm_reg = self.emit_const_int(block, imm);
+        let lhs = self.emit_unbox_int(block, value, bail);
+        let rhs = self.emit_unbox_int(block, imm_reg, bail);
         let dst = self.alloc_reg();
-        self.emit(IrInst::IntCompare { dst, op, lhs, rhs });
-        self.stack.push(dst);
+        block.insts.push(IrInst::IntCompare { dst, op, lhs, rhs });
+        block.stack.push(dst);
         Ok(())
     }
 
     fn lower_fused_add_store(
         &mut self,
+        block: &mut BlockCtx,
         pc: usize,
         ins: &Instruction,
         target_slot: usize,
         addend: Addend,
     ) -> Result<(), Unsupported> {
-        let snapshot = self.stack.clone();
-        let bail = self.deopt_at(pc, &snapshot);
-        let lhs_reg = self.emit_load_slot(target_slot, pc, ins)?;
-        let rhs_reg = match addend {
-            Addend::Immediate(value) => self.emit_const_int(value),
-            Addend::Slot(slot) => self.emit_load_slot(slot, pc, ins)?,
+        let target = self.check_slot(target_slot, pc, ins)?;
+        let rhs_slot = match addend {
+            Addend::Immediate(value) => {
+                self.check_const_int(value, pc, ins)?;
+                None
+            }
+            Addend::Slot(slot) => Some(self.check_slot(slot, pc, ins)?),
         };
-        let lhs = self.unbox_int(lhs_reg, bail);
-        let rhs = self.unbox_int(rhs_reg, bail);
+        let bail = self.deopt_at(pc, &block.stack);
+        let lhs_reg = self.emit_load_slot(block, target);
+        let rhs_reg = match rhs_slot {
+            Some(slot) => self.emit_load_slot(block, slot),
+            None => match addend {
+                Addend::Immediate(value) => self.emit_const_int(block, value),
+                Addend::Slot(_) => unreachable!(),
+            },
+        };
+        let lhs = self.emit_unbox_int(block, lhs_reg, bail);
+        let rhs = self.emit_unbox_int(block, rhs_reg, bail);
         let dst = self.alloc_reg();
-        self.emit(IrInst::CheckedIntOp {
+        block.insts.push(IrInst::CheckedIntOp {
             dst,
             op: IntOp::Add,
             lhs,
             rhs,
             on_fail: bail,
         });
-        let slot = Self::slot_u32(target_slot, pc, ins)?;
-        self.emit(IrInst::StoreSlot { slot, src: dst });
+        block.insts.push(IrInst::StoreSlot {
+            slot: target,
+            src: dst,
+        });
         Ok(())
     }
 
-    fn run(&mut self, func: &FunctionObject) -> Result<JitIr, Unsupported> {
-        let mut terminator = None;
-        for (pc, ins) in func.body.iter().enumerate() {
+    #[allow(clippy::too_many_arguments)]
+    fn lower_block(
+        &mut self,
+        code: &[Instruction],
+        analysis: &Analysis,
+        block_of_pc: &HashMap<usize, BlockId>,
+        id: BlockId,
+        start_pc: usize,
+        entry_depth: u32,
+        is_loop_header: bool,
+    ) -> Result<Block, Unsupported> {
+        let mut block = BlockCtx {
+            insts: Vec::new(),
+            stack: Vec::new(),
+        };
+        // 块入口：从溢出槽重新装入操作数栈。
+        for i in 0..entry_depth {
+            let slot = self.frame_slots + i;
+            let v = self.emit_load_slot(&mut block, slot);
+            block.stack.push(v);
+        }
+        if is_loop_header {
+            let bail = self.deopt_at(start_pc, &block.stack);
+            block.insts.push(IrInst::Safepoint {
+                work: 1024,
+                on_fail: bail,
+            });
+        }
+
+        let mut pc = start_pc;
+        let terminator;
+        loop {
+            if pc >= code.len() {
+                return Err(Unsupported {
+                    pc,
+                    opcode: "fallthrough".into(),
+                    kind: UnsupportedKind::ControlFlow,
+                });
+            }
+            let ins = &code[pc];
+            let expected_depth = analysis.depth_at[pc].ok_or_else(|| Unsupported {
+                pc,
+                opcode: opcode_name(ins),
+                kind: UnsupportedKind::ControlFlow,
+            })?;
+            if block.stack.len() != expected_depth as usize {
+                return Err(unsupported(pc, ins, UnsupportedKind::ControlFlow));
+            }
             match ins {
+                Instruction::Label(_) => {
+                    pc += 1;
+                }
                 Instruction::PushSmall(value) => {
-                    let dst = self.emit_const_int(*value);
-                    self.stack.push(dst);
+                    self.check_const_int(*value, pc, ins)?;
+                    let dst = self.emit_const_int(&mut block, *value);
+                    block.stack.push(dst);
+                    pc += 1;
                 }
                 Instruction::Push(value) => match value {
                     Value::Bool(value) => {
                         let dst = self.alloc_reg();
-                        self.emit(IrInst::ConstBool { dst, value: *value });
-                        self.stack.push(dst);
+                        block.insts.push(IrInst::ConstBool {
+                            dst,
+                            value: *value,
+                        });
+                        block.stack.push(dst);
                     }
                     Value::None => {
                         let dst = self.alloc_reg();
-                        self.emit(IrInst::ConstNone { dst });
-                        self.stack.push(dst);
+                        block.insts.push(IrInst::ConstNone { dst });
+                        block.stack.push(dst);
                     }
                     Value::Num(Num::Small(value)) => {
-                        let dst = self.emit_const_int(*value);
-                        self.stack.push(dst);
+                        self.check_const_int(*value, pc, ins)?;
+                        let dst = self.emit_const_int(&mut block, *value);
+                        block.stack.push(dst);
                     }
-                    _ => return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode)),
+                    _ => return Err(unsupported(pc, ins, UnsupportedKind::Value)),
                 },
                 Instruction::Pop => {
-                    let src = self.pop(pc, ins)?;
-                    self.emit(IrInst::Drop { src });
+                    let src = self.pop(&mut block, pc, ins)?;
+                    block.insts.push(IrInst::Drop { src });
+                    pc += 1;
                 }
                 Instruction::LoadFast(slot) => {
-                    let dst = self.emit_load_slot(*slot, pc, ins)?;
-                    self.stack.push(dst);
+                    let slot = self.check_slot(*slot, pc, ins)?;
+                    let dst = self.emit_load_slot(&mut block, slot);
+                    block.stack.push(dst);
+                    pc += 1;
                 }
                 Instruction::StoreFast(slot) => {
-                    let src = self.pop(pc, ins)?;
-                    let slot = Self::slot_u32(*slot, pc, ins)?;
-                    self.emit(IrInst::StoreSlot { slot, src });
+                    let slot = self.check_slot(*slot, pc, ins)?;
+                    let src = self.pop(&mut block, pc, ins)?;
+                    block.insts.push(IrInst::StoreSlot { slot, src });
+                    pc += 1;
+                }
+                Instruction::BindFast {
+                    slot,
+                    is_const: false,
+                    ..
+                } => {
+                    // 轻量函数不使用名字表，非 const 绑定的语义等价于写入局部槽。
+                    let slot = self.check_slot(*slot, pc, ins)?;
+                    let src = self.pop(&mut block, pc, ins)?;
+                    block.insts.push(IrInst::StoreSlot { slot, src });
+                    pc += 1;
                 }
                 Instruction::LoadFastSubImm { slot, imm } => {
-                    let snapshot = self.stack.clone();
-                    let bail = self.deopt_at(pc, &snapshot);
-                    let lhs_reg = self.emit_load_slot(*slot, pc, ins)?;
-                    let rhs_reg = self.emit_const_int(*imm);
-                    let lhs = self.unbox_int(lhs_reg, bail);
-                    let rhs = self.unbox_int(rhs_reg, bail);
+                    let slot = self.check_slot(*slot, pc, ins)?;
+                    self.check_const_int(*imm, pc, ins)?;
+                    let bail = self.deopt_at(pc, &block.stack);
+                    let lhs_reg = self.emit_load_slot(&mut block, slot);
+                    let rhs_reg = self.emit_const_int(&mut block, *imm);
+                    let lhs = self.emit_unbox_int(&mut block, lhs_reg, bail);
+                    let rhs = self.emit_unbox_int(&mut block, rhs_reg, bail);
                     let dst = self.alloc_reg();
-                    self.emit(IrInst::CheckedIntOp {
+                    block.insts.push(IrInst::CheckedIntOp {
                         dst,
                         op: IntOp::Sub,
                         lhs,
                         rhs,
                         on_fail: bail,
                     });
-                    self.stack.push(dst);
+                    block.stack.push(dst);
+                    pc += 1;
                 }
                 Instruction::LoadFastLeImm { slot, imm } => {
-                    self.lower_load_fused_imm_cmp(pc, ins, *slot, *imm, CmpOp::Le)?;
+                    self.lower_load_fused_imm_cmp(&mut block, pc, ins, *slot, *imm, CmpOp::Le)?;
+                    pc += 1;
                 }
                 Instruction::LoadFastLtImm { slot, imm } => {
-                    self.lower_load_fused_imm_cmp(pc, ins, *slot, *imm, CmpOp::Lt)?;
+                    self.lower_load_fused_imm_cmp(&mut block, pc, ins, *slot, *imm, CmpOp::Lt)?;
+                    pc += 1;
                 }
                 Instruction::LoadFastGtImm { slot, imm } => {
-                    self.lower_load_fused_imm_cmp(pc, ins, *slot, *imm, CmpOp::Gt)?;
+                    self.lower_load_fused_imm_cmp(&mut block, pc, ins, *slot, *imm, CmpOp::Gt)?;
+                    pc += 1;
                 }
                 Instruction::LoadFastEqImm { slot, imm } => {
-                    self.lower_load_fused_imm_cmp(pc, ins, *slot, *imm, CmpOp::Eq)?;
+                    self.lower_load_fused_imm_cmp(&mut block, pc, ins, *slot, *imm, CmpOp::Eq)?;
+                    pc += 1;
                 }
                 Instruction::LoadFastAddImmStore { slot, imm } => {
-                    self.lower_fused_add_store(pc, ins, *slot, Addend::Immediate(*imm))?;
+                    self.lower_fused_add_store(
+                        &mut block,
+                        pc,
+                        ins,
+                        *slot,
+                        Addend::Immediate(*imm),
+                    )?;
+                    pc += 1;
                 }
                 Instruction::LoadFastAddStore { dst, src } => {
-                    self.lower_fused_add_store(pc, ins, *dst, Addend::Slot(*src))?;
+                    self.lower_fused_add_store(&mut block, pc, ins, *dst, Addend::Slot(*src))?;
+                    pc += 1;
                 }
-                Instruction::LoadFastSqrGt { sqr_slot, rhs_slot } => {
-                    let snapshot = self.stack.clone();
-                    let bail = self.deopt_at(pc, &snapshot);
-                    let first = self.emit_load_slot(*sqr_slot, pc, ins)?;
-                    let second = self.emit_load_slot(*sqr_slot, pc, ins)?;
-                    let rhs_reg = self.emit_load_slot(*rhs_slot, pc, ins)?;
-                    let first = self.unbox_int(first, bail);
-                    let second = self.unbox_int(second, bail);
-                    let rhs = self.unbox_int(rhs_reg, bail);
+                Instruction::LoadFastSqrGt {
+                    sqr_slot,
+                    rhs_slot,
+                } => {
+                    let sqr = self.check_slot(*sqr_slot, pc, ins)?;
+                    let rhs_slot = self.check_slot(*rhs_slot, pc, ins)?;
+                    let bail = self.deopt_at(pc, &block.stack);
+                    let first = self.emit_load_slot(&mut block, sqr);
+                    let second = self.emit_load_slot(&mut block, sqr);
+                    let rhs_reg = self.emit_load_slot(&mut block, rhs_slot);
+                    let first = self.emit_unbox_int(&mut block, first, bail);
+                    let second = self.emit_unbox_int(&mut block, second, bail);
+                    let rhs = self.emit_unbox_int(&mut block, rhs_reg, bail);
                     let square = self.alloc_reg();
-                    self.emit(IrInst::CheckedIntOp {
+                    block.insts.push(IrInst::CheckedIntOp {
                         dst: square,
                         op: IntOp::Mul,
                         lhs: first,
@@ -512,83 +915,165 @@ impl Lowerer {
                         on_fail: bail,
                     });
                     let dst = self.alloc_reg();
-                    self.emit(IrInst::IntCompare {
+                    block.insts.push(IrInst::IntCompare {
                         dst,
                         op: CmpOp::Gt,
                         lhs: square,
                         rhs,
                     });
-                    self.stack.push(dst);
+                    block.stack.push(dst);
+                    pc += 1;
+                }
+                Instruction::LoadFastModEq0 {
+                    lhs_slot,
+                    rhs_slot,
+                } => {
+                    let lhs_slot = self.check_slot(*lhs_slot, pc, ins)?;
+                    let rhs_slot = self.check_slot(*rhs_slot, pc, ins)?;
+                    let bail = self.deopt_at(pc, &block.stack);
+                    let lhs_reg = self.emit_load_slot(&mut block, lhs_slot);
+                    let rhs_reg = self.emit_load_slot(&mut block, rhs_slot);
+                    let lhs = self.emit_unbox_int(&mut block, lhs_reg, bail);
+                    let rhs = self.emit_unbox_int(&mut block, rhs_reg, bail);
+                    let rem = self.alloc_reg();
+                    block.insts.push(IrInst::CallRuntime {
+                        dst: Some(rem),
+                        symbol: RuntimeSymbol::Mod,
+                        args: vec![lhs, rhs],
+                        pc,
+                        on_fail: bail,
+                    });
+                    let zero = self.emit_const_int(&mut block, 0);
+                    let zero = self.emit_unbox_int(&mut block, zero, bail);
+                    let dst = self.alloc_reg();
+                    block.insts.push(IrInst::IntCompare {
+                        dst,
+                        op: CmpOp::Eq,
+                        lhs: rem,
+                        rhs: zero,
+                    });
+                    block.stack.push(dst);
+                    pc += 1;
                 }
                 Instruction::Add | Instruction::AddNumNum => {
-                    self.lower_int_binary(pc, ins, IntOp::Add)?;
+                    self.lower_int_binary(&mut block, pc, ins, IntOp::Add)?;
+                    pc += 1;
                 }
                 Instruction::Sub | Instruction::SubNumNum => {
-                    self.lower_int_binary(pc, ins, IntOp::Sub)?;
+                    self.lower_int_binary(&mut block, pc, ins, IntOp::Sub)?;
+                    pc += 1;
                 }
                 Instruction::Mul | Instruction::MulNumNum => {
-                    self.lower_int_binary(pc, ins, IntOp::Mul)?;
+                    self.lower_int_binary(&mut block, pc, ins, IntOp::Mul)?;
+                    pc += 1;
                 }
                 Instruction::AddTextText | Instruction::AddListList => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Add)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Add)?;
+                    pc += 1;
                 }
                 Instruction::Div | Instruction::DivNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Div)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Div)?;
+                    pc += 1;
                 }
                 Instruction::Mod | Instruction::ModNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Mod)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Mod)?;
+                    pc += 1;
                 }
                 Instruction::Pow | Instruction::PowNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Pow)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Pow)?;
+                    pc += 1;
                 }
                 Instruction::Eq | Instruction::EqNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Eq)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Eq)?;
+                    pc += 1;
                 }
                 Instruction::Ne | Instruction::NeNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Ne)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Ne)?;
+                    pc += 1;
                 }
                 Instruction::Lt | Instruction::LtNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Lt)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Lt)?;
+                    pc += 1;
                 }
                 Instruction::Le | Instruction::LeNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Le)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Le)?;
+                    pc += 1;
                 }
                 Instruction::Gt | Instruction::GtNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Gt)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Gt)?;
+                    pc += 1;
                 }
                 Instruction::Ge | Instruction::GeNumNum => {
-                    self.lower_runtime_binary(pc, ins, RuntimeSymbol::Ge)?;
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Ge)?;
+                    pc += 1;
                 }
                 Instruction::Neg => {
-                    let src = self.pop(pc, ins)?;
-                    let dst = self.alloc_reg();
-                    self.emit(IrInst::CallRuntime {
-                        dst: Some(dst),
-                        symbol: RuntimeSymbol::Neg,
-                        args: vec![src],
-                        pc,
-                    });
-                    self.stack.push(dst);
+                    self.lower_runtime_unary(&mut block, pc, ins, RuntimeSymbol::Neg)?;
+                    pc += 1;
                 }
                 Instruction::Not => {
-                    let src = self.pop(pc, ins)?;
+                    self.lower_runtime_unary(&mut block, pc, ins, RuntimeSymbol::Not)?;
+                    pc += 1;
+                }
+                Instruction::CallSelf { argc } => {
+                    if block.stack.len() < *argc {
+                        return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+                    }
+                    let bail = self.deopt_at(pc, &block.stack);
+                    let split = block.stack.len() - *argc;
+                    let args = block.stack.split_off(split);
                     let dst = self.alloc_reg();
-                    self.emit(IrInst::CallRuntime {
-                        dst: Some(dst),
-                        symbol: RuntimeSymbol::Not,
-                        args: vec![src],
-                        pc,
+                    block.insts.push(IrInst::CallSelf {
+                        dst,
+                        args,
+                        on_fail: bail,
                     });
-                    self.stack.push(dst);
+                    block.stack.push(dst);
+                    pc += 1;
+                }
+                Instruction::Goto(target) => {
+                    let target_block = self.target_block(block_of_pc, *target, pc)?;
+                    self.spill_stack(&mut block);
+                    terminator = Terminator::Jump(target_block);
+                    break;
+                }
+                Instruction::GotoIf(target) | Instruction::GotoIfNot(target) => {
+                    let is_not = matches!(ins, Instruction::GotoIfNot(_));
+                    let bail = self.deopt_at(pc, &block.stack);
+                    let cond = self.pop(&mut block, pc, ins)?;
+                    let truthy = self.alloc_reg();
+                    block.insts.push(IrInst::ToBool {
+                        dst: truthy,
+                        src: cond,
+                        on_fail: bail,
+                    });
+                    self.spill_stack(&mut block);
+                    let target_block = self.target_block(block_of_pc, *target, pc)?;
+                    let fallthrough = self.target_block(block_of_pc, pc + 1, pc)?;
+                    terminator = if is_not {
+                        Terminator::Branch {
+                            cond: truthy,
+                            then_block: fallthrough,
+                            else_block: target_block,
+                        }
+                    } else {
+                        Terminator::Branch {
+                            cond: truthy,
+                            then_block: target_block,
+                            else_block: fallthrough,
+                        }
+                    };
+                    break;
                 }
                 Instruction::Ret => {
-                    let value = self.stack.pop();
-                    terminator = Some(Terminator::Return { value });
+                    let value = block.stack.pop();
+                    terminator = Terminator::Return { value };
                     break;
                 }
                 Instruction::RetFast(slot) => {
-                    let dst = self.emit_load_slot(*slot, pc, ins)?;
-                    terminator = Some(Terminator::Return { value: Some(dst) });
+                    let slot = self.check_slot(*slot, pc, ins)?;
+                    let value = self.emit_load_slot(&mut block, slot);
+                    terminator = Terminator::Return { value: Some(value) };
                     break;
                 }
                 _ => {
@@ -600,32 +1085,29 @@ impl Lowerer {
                 }
             }
         }
-        let terminator = terminator.ok_or_else(|| Unsupported {
-            pc: func.body.len(),
-            opcode: "fallthrough".into(),
-            kind: UnsupportedKind::ControlFlow,
-        })?;
-        let ir = JitIr {
-            name: func.name.clone(),
-            code_len: func.body.len(),
-            entry_pc: func.entry_pc,
-            param_count: func.params.len(),
-            frame_slots: u32::try_from(func.frame_slots).unwrap_or(u32::MAX),
-            reg_count: self.reg_count,
-            blocks: vec![Block {
-                id: BlockId(0),
-                start_pc: func.entry_pc,
-                insts: std::mem::take(&mut self.insts),
-                terminator,
-            }],
-            deopts: std::mem::take(&mut self.deopts),
-        };
-        ir.validate().map_err(|message| Unsupported {
-            pc: 0,
-            opcode: message,
-            kind: UnsupportedKind::UnsupportedOpcode,
-        })?;
-        Ok(ir)
+
+        Ok(Block {
+            id,
+            start_pc,
+            insts: block.insts,
+            terminator,
+        })
+    }
+
+    fn target_block(
+        &self,
+        block_of_pc: &HashMap<usize, BlockId>,
+        target_pc: usize,
+        from_pc: usize,
+    ) -> Result<BlockId, Unsupported> {
+        block_of_pc
+            .get(&target_pc)
+            .copied()
+            .ok_or_else(|| Unsupported {
+                pc: from_pc,
+                opcode: format!("unmapped-target-{target_pc}"),
+                kind: UnsupportedKind::ControlFlow,
+            })
     }
 }
 
@@ -678,13 +1160,65 @@ mod tests {
     }
 
     #[test]
-    fn reports_control_flow_as_unsupported() {
+    fn lowers_branching_function_with_multiple_blocks() {
         let func = function(
             "func max(a, b) { if a > b { return a } return b }\nmax(1, 2)",
             "max",
         );
-        let error = lower_function(&func).unwrap_err();
-        assert_eq!(error.kind, UnsupportedKind::ControlFlow);
+        let ir = lower_function(&func).expect("lower max");
+        ir.validate().expect("valid ir");
+        assert!(ir.blocks.len() >= 3, "{ir}");
+        assert!(ir
+            .blocks
+            .iter()
+            .any(|block| matches!(block.terminator, Terminator::Branch { .. })));
+        assert!(ir
+            .blocks
+            .iter()
+            .any(|block| matches!(block.terminator, Terminator::Return { .. })));
+        println!("{ir}");
+    }
+
+    #[test]
+    fn lowers_loop_with_safepoint_and_self_call() {
+        let fib = function(
+            "func fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }\nfib(10)",
+            "fib",
+        );
+        let ir = lower_function(&fib).expect("lower fib");
+        ir.validate().expect("valid fib ir");
+        assert!(ir
+            .blocks
+            .iter()
+            .flat_map(|b| b.insts.iter())
+            .any(|inst| matches!(inst, IrInst::CallSelf { .. })));
+
+        let spin = function(
+            "func spin(n) { var i = 0\n while (i < n) { i = i + 1 }\n return i }\nspin(10)",
+            "spin",
+        );
+        let ir = lower_function(&spin).expect("lower spin");
+        ir.validate().expect("valid spin ir");
+        assert!(ir
+            .blocks
+            .iter()
+            .flat_map(|b| b.insts.iter())
+            .any(|inst| matches!(inst, IrInst::Safepoint { .. })));
+        println!("{ir}");
+    }
+
+    #[test]
+    fn compiles_loop_and_recursive_functions() {
+        for source in [
+            "func add(a, b) { a + b }\nadd(1, 2)",
+            "func spin(n) { var i = 0\n while (i < n) { i = i + 1 }\n return i }\nspin(10)",
+            "func fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }\nfib(10)",
+        ] {
+            let name = source.split_whitespace().nth(1).unwrap().split('(').next().unwrap();
+            let func = function(source, name);
+            let result = crate::jit::compile_function(&func);
+            assert!(result.is_ok(), "compile {name} failed: {:?}", result.err());
+        }
     }
 
     #[test]

@@ -7,9 +7,9 @@
 use std::fs;
 use std::path::PathBuf;
 
-use optive::jit::{JitConfig, JitMode};
+use optive::jit::{JitConfig, JitMode, JitStats};
 
-fn eval_in_mode(source: &str, mode: JitMode) -> Result<String, String> {
+fn eval_in_mode_with_stats(source: &str, mode: JitMode) -> (Result<String, String>, JitStats) {
     let config = JitConfig {
         mode,
         tier1_threshold: 8,
@@ -17,10 +17,15 @@ fn eval_in_mode(source: &str, mode: JitMode) -> Result<String, String> {
         trace: false,
     };
     let mut vm = optive::vm::Vm::new().with_jit_config(config);
-    match optive::run_source_in_vm(&mut vm, source, "<differential>") {
+    let result = match optive::run_source_in_vm(&mut vm, source, "<differential>") {
         Ok(value) => Ok(value.display_string()),
         Err(error) => Err(error.message().to_string()),
-    }
+    };
+    (result, vm.jit_stats())
+}
+
+fn eval_in_mode(source: &str, mode: JitMode) -> Result<String, String> {
+    eval_in_mode_with_stats(source, mode).0
 }
 
 fn assert_modes_agree(source: &str) {
@@ -143,5 +148,131 @@ fn conformance_fixtures_match_between_off_and_auto() {
         let off = eval_in_mode(&source, JitMode::Off);
         let auto = eval_in_mode(&source, JitMode::Auto);
         assert_eq!(auto, off, "fixture {} diverged under auto", path.display());
+    }
+}
+
+/// M1：确认三态差分确实走了 JIT 路径（进入 native 代码、发生回退），
+/// 而不只是两边都留在解释器里碰巧一致。
+#[test]
+fn jit_enters_native_code_and_bails_equivalently() {
+    // 纯内联整数循环 + 轻量调用：应只进入 JIT，不发生回退。
+    let inline_only = r#"
+func add(a, b) { a + b }
+var total = 0
+var i = 0
+while (i < 200) {
+    total = add(total, i)
+    i = i + 1
+}
+total
+"#;
+    let (off, off_stats) = eval_in_mode_with_stats(inline_only, JitMode::Off);
+    assert_eq!(off_stats.enters, 0);
+    assert_eq!(off_stats.bails, 0);
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(inline_only, mode);
+        assert_eq!(result, off, "mode {mode:?} diverged");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    // 溢出守卫回退：4000000000000000000 + 4000000000000000000 超出内联整数范围，
+    // JIT 必须回退到解释器并从 add 的 PC 重新执行，得到相同的精确大整数结果。
+    let overflow_bail = r#"
+func bigadd(a, b) { a + b }
+var i = 0
+var t = 0
+while (i < 30) {
+    t = bigadd(4000000000000000000, 4000000000000000000)
+    i = i + 1
+}
+t
+"#;
+    let (off, _) = eval_in_mode_with_stats(overflow_bail, JitMode::Off);
+    assert!(off.is_ok(), "{off:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(overflow_bail, mode);
+        assert_eq!(result, off, "mode {mode:?} diverged");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    // 自递归帧链回退：热递归函数在深层除法出错时整条 native 帧链回退为
+    // 解释器轻量帧链（含父帧栈前缀 `1 + ...`），最终错误信息与解释器一致。
+    let recursive_bail = r#"
+func rec(n, d) {
+    if n <= 0 { return 1 / d }
+    return 1 + rec(n - 1, d)
+}
+var i = 0
+var t = 0
+while (i < 20) {
+    t = rec(5, 1)
+    i = i + 1
+}
+rec(5, 0)
+"#;
+    let (off, _) = eval_in_mode_with_stats(recursive_bail, JitMode::Off);
+    assert!(off.is_err(), "expected division error, got {off:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(recursive_bail, mode);
+        assert_eq!(result, off, "mode {mode:?} diverged");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    // 控制流合并（循环条件块 / 分支）在循环内反复执行，确认多块布局与
+    // 溢出槽往返在热路径上同样保持一致。
+    let loops_and_branches = r#"
+func max(a, b) { if a > b { return a } return b }
+func sum_to(n) {
+    var i = 0
+    var s = 0
+    while (i < n) {
+        s = s + max(i, 2)
+        i = i + 1
+    }
+    return s
+}
+var k = 0
+var acc = 0
+while (k < 20) {
+    acc = acc + sum_to(50)
+    k = k + 1
+}
+acc
+"#;
+    let (off, _) = eval_in_mode_with_stats(loops_and_branches, JitMode::Off);
+    assert!(off.is_ok(), "{off:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(loops_and_branches, mode);
+        assert_eq!(result, off, "mode {mode:?} diverged");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+    }
+}
+
+/// 安全点回退：长循环在 JIT 内执行到预算耗尽时从循环头回退解释器，
+/// 由解释器继续完成剩余迭代；结果必须与纯解释器一致，且确实发生过回退。
+#[test]
+fn safepoint_bail_from_long_native_loop_matches_interpreter() {
+    let source = r#"
+func sum_loop(n) {
+    var i = 0
+    var s = 0
+    while (i < n) {
+        s = s + i
+        i = i + 1
+    }
+    return s
+}
+sum_loop(100000) + sum_loop(100000)
+"#;
+    let (off, _) = eval_in_mode_with_stats(source, JitMode::Off);
+    assert!(off.is_ok(), "{off:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(source, mode);
+        assert_eq!(result, off, "mode {mode:?} diverged");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
     }
 }

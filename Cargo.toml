@@ -71,6 +71,11 @@ unicode_names2 = "4"
 ring = "0.17"
 zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 tar = { version = "0.4", default-features = false }
+cranelift-codegen = "0.138"
+cranelift-frontend = "0.138"
+cranelift-jit = "0.138"
+cranelift-module = "0.138"
+cranelift-native = "0.138"
 
 [workspace]
 members = ["crates/python-abi", "crates/python"]
