@@ -5120,7 +5120,15 @@ impl Vm {
                 let Some(value) = value.checked_sub(imm) else {
                     return HotFlow::Cold;
                 };
+                // 融合指令跨越 `LoadFastSubImm`（`pc`）与 `CallSelf`（`pc + 1`），
+                // 调用返回地址是 `pc + 2`，因此传入 `pc + 1` 让回退物化还原正确 PC。
                 self.pc = pc + 2;
+                self.op_push(StackVal::Int(value));
+                if let Some(flow) = self.try_jit_self_call(1, pc + 1) {
+                    return flow;
+                }
+                // JIT 入口未采用：取回操作数栈上的实参，走解释器轻量快路径。
+                let _ = self.pop_hot();
                 self.call_self_lw1_int(self.lw_entry_pc, value);
                 if self.hot_failed {
                     HotFlow::Fail

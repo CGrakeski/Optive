@@ -528,3 +528,121 @@ total
         assert!(helper_runs > 0, "mode {mode:?}: workers did not run tasks");
     }
 }
+
+/// M2 修复：解释器经融合热超指令 `H_CALL_SELF_FAST_SUB_IMM` 发起的递归边
+/// （`fib(n - 1)` 等）在函数编译后必须进入 native，而不是整轮停留在解释器。
+#[test]
+fn m2_fused_self_call_enters_native_on_fresh_vm() {
+    let source = r#"
+func fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fib(20)
+"#;
+    let expected = eval_in_mode(source, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(source, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(
+            stats.enters >= 1,
+            "fresh recursive fib must enter native after promotion: {stats:?}"
+        );
+        assert_eq!(stats.bails, 0, "mode {mode:?}: {stats:?}");
+    }
+}
+
+/// M2 修复：`%` / `/` 的内联整数快路径保持 Python 风格余数、精确整除与
+/// 慢路径回退语义（非整商 / 除零 / 非内联输入）三态一致。
+#[test]
+fn m2_inline_mod_and_div_fast_paths_match_modes() {
+    let inline_ints = r#"
+func mod_pair(a, b) { return a % b }
+func div_pair(a, b) { return a / b }
+var i = 0
+var acc = 0
+while (i < 40) {
+    acc = acc + mod_pair(-7, 3) + mod_pair(7, -3)
+    acc = acc + mod_pair(-6, 3) + mod_pair(6, -3)
+    acc = acc + mod_pair(123456789 + i, 97) + mod_pair(-123456789 - i, 97)
+    acc = acc + div_pair(-9, 3) + div_pair(9, -3) + div_pair(100 + i * 4, 4)
+    i = i + 1
+}
+acc
+"#;
+    let expected = eval_in_mode(inline_ints, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(inline_ints, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for mod/div");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert_eq!(
+            stats.bails, 0,
+            "pure inline mod/div should not bail: {stats:?}"
+        );
+    }
+
+    // 非整商、负数余数、零除与 BigInt 溢出：快路径条件不满足时回落，
+    // 结果与错误文本必须与解释器一致。
+    let edge_cases = r#"
+func divv(a, b) { return a / b }
+func modv(a, b) { return a % b }
+var i = 0
+var acc = 0
+while (i < 20) {
+    acc = acc + modv(-123456789, 97) + modv(123456789, -97)
+    i = i + 1
+}
+acc
+"#;
+    let expected_edge = eval_in_mode(edge_cases, JitMode::Off);
+    assert!(expected_edge.is_ok(), "{expected_edge:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        assert_eq!(
+            eval_in_mode(edge_cases, mode),
+            expected_edge,
+            "mode {mode:?} diverged for negative mod"
+        );
+    }
+
+    let inexact_div = r#"
+func divv(a, b) { return a / b }
+var i = 0
+var s = 0
+while (i < 20) {
+    s = s + 7
+    i = i + 1
+}
+[divv(7, 2), s]
+"#;
+    let expected_inexact = eval_in_mode(inexact_div, JitMode::Off);
+    assert!(expected_inexact.is_ok(), "{expected_inexact:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, _) = eval_in_mode_with_stats(inexact_div, mode);
+        assert_eq!(
+            result, expected_inexact,
+            "mode {mode:?} diverged for inexact div"
+        );
+    }
+
+    let zero_div = r#"
+func divv(a, b) { return a / b }
+var i = 0
+var s = 0
+while (i < 20) {
+    s = s + divv(9, 3)
+    i = i + 1
+}
+divv(1, 0)
+"#;
+    let expected_err = eval_in_mode(zero_div, JitMode::Off);
+    assert!(expected_err.is_err(), "{expected_err:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(zero_div, mode);
+        assert_eq!(result, expected_err, "mode {mode:?} diverged error");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+}

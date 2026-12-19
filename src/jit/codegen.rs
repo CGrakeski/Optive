@@ -35,7 +35,7 @@ use super::runtime::{
 };
 use super::values::{
     encode_bool, encode_int, JitCtx, JitEntryFn, JIT_BAIL, JIT_CALL_IC_SIZE, JIT_FALSE,
-    JIT_FRAME_SELF, JIT_NONE, JIT_STATUS_BAIL, JIT_STATUS_OK, JIT_TRUE,
+    JIT_FRAME_SELF, JIT_INT_MAX, JIT_INT_MIN, JIT_NONE, JIT_STATUS_BAIL, JIT_STATUS_OK, JIT_TRUE,
 };
 
 /// 已编译的 T1 函数及其帧布局元数据（存于 `JitFunction`，全进程共享）。
@@ -399,6 +399,92 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .load(types::I64, MemFlagsData::trusted(), addr, 0)
     }
 
+    /// `%` / `/` 的内联整数快路径：两边都是内联整数且除数非零时纯 native 计算；
+    /// 其余情形（含除零、非整商、结果超出 63 位内联范围）落入慢路径 helper。
+    /// 慢路径 helper 返回 `JIT_BAIL` 时仍按原回退点回退解释器。
+    fn lower_inline_int_runtime(
+        &mut self,
+        symbol: RuntimeSymbol,
+        a: Value,
+        b: Value,
+        on_fail: BailoutId,
+    ) -> Result<Value, String> {
+        let fast = self.bcx.create_block();
+        let slow = self.bcx.create_block();
+        let join = self.bcx.create_block();
+        self.bcx.append_block_param(join, types::I64);
+
+        let a_tag = self.bcx.ins().band_imm_s(a, 1);
+        let b_tag = self.bcx.ins().band_imm_s(b, 1);
+        let a_int = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, a_tag, 0);
+        let b_int = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, b_tag, 0);
+        let both_int = self.bcx.ins().band(a_int, b_int);
+        let y = self.bcx.ins().sshr_imm_s(b, 1);
+        let y_nonzero = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, y, 0);
+        let fast_ok = self.bcx.ins().band(both_int, y_nonzero);
+        self.bcx.ins().brif(fast_ok, fast, &[], slow, &[]);
+
+        self.bcx.switch_to_block(fast);
+        let x = self.bcx.ins().sshr_imm_s(a, 1);
+        match symbol {
+            RuntimeSymbol::Mod => {
+                let r = self.bcx.ins().srem(x, y);
+                // Python 风格余数：余数符号跟随除数。
+                let r_neg = self.bcx.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
+                let y_neg = self.bcx.ins().icmp_imm_s(IntCC::SignedLessThan, y, 0);
+                let signs_differ = self.bcx.ins().icmp(IntCC::NotEqual, r_neg, y_neg);
+                let r_nonzero = self.bcx.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+                let adjust = self.bcx.ins().band(r_nonzero, signs_differ);
+                let adjusted = self.bcx.ins().iadd(r, y);
+                let value = self.bcx.ins().select(adjust, adjusted, r);
+                let shifted = self.bcx.ins().ishl_imm_s(value, 1);
+                let tagged = self.bcx.ins().bor_imm_s(shifted, 1);
+                self.bcx.ins().jump(join, &[BlockArg::Value(tagged)]);
+            }
+            RuntimeSymbol::Div => {
+                let q = self.bcx.ins().sdiv(x, y);
+                let back = self.bcx.ins().imul(q, y);
+                let exact = self.bcx.ins().icmp(IntCC::Equal, back, x);
+                let ge_min =
+                    self.bcx
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, q, JIT_INT_MIN);
+                let le_max =
+                    self.bcx
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedLessThanOrEqual, q, JIT_INT_MAX);
+                let in_range = self.bcx.ins().band(ge_min, le_max);
+                let exact_ok = self.bcx.ins().band(exact, in_range);
+                let shifted = self.bcx.ins().ishl_imm_s(q, 1);
+                let tagged = self.bcx.ins().bor_imm_s(shifted, 1);
+                self.bcx
+                    .ins()
+                    .brif(exact_ok, join, &[BlockArg::Value(tagged)], slow, &[]);
+            }
+            _ => unreachable!("inline fast path only handles % and /"),
+        }
+
+        self.bcx.switch_to_block(slow);
+        let ctx = self.ctx_ptr;
+        let sym = self.iconst(symbol as u64);
+        let call = self.bcx.ins().call(self.rt_binary, &[ctx, sym, a, b]);
+        let result = self.bcx.inst_results(call)[0];
+        let is_bail = self
+            .bcx
+            .ins()
+            .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
+        let bail_block = self.bcx.create_block();
+        let after = self.bcx.create_block();
+        self.bcx.ins().brif(is_bail, bail_block, &[], after, &[]);
+        self.bcx.switch_to_block(bail_block);
+        self.emit_bail_body(on_fail, None)?;
+        self.bcx.switch_to_block(after);
+        self.bcx.ins().jump(join, &[BlockArg::Value(result)]);
+
+        self.bcx.switch_to_block(join);
+        Ok(self.bcx.block_params(join)[0])
+    }
+
     fn store_slot(&mut self, slot: u32, value: Value) {
         let addr = self
             .bcx
@@ -605,27 +691,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 for arg in args {
                     vals.push(self.vreg(*arg)?);
                 }
-                let ctx = self.ctx_ptr;
-                let result = if symbol.is_unary() {
-                    let sym = self.iconst(*symbol as u64);
-                    let call = self.bcx.ins().call(self.rt_unary, &[ctx, sym, vals[0]]);
-                    self.bcx.inst_results(call)[0]
+                if args.len() == 2 && matches!(symbol, RuntimeSymbol::Mod | RuntimeSymbol::Div) {
+                    // 内联整数快路径：`%` / `/` 的纯 Int 常见情形不再跨 helper
+                    // 装箱；分母为零、非 Int、非整除或结果超出内联范围时回落到
+                    // 原 helper，保持与解释器完全一致的语义与错误。
+                    let result =
+                        self.lower_inline_int_runtime(*symbol, vals[0], vals[1], *on_fail)?;
+                    if let Some(dst) = dst {
+                        self.vregs.insert(*dst, result);
+                    }
                 } else {
-                    let sym = self.iconst(*symbol as u64);
-                    let call = self
+                    let ctx = self.ctx_ptr;
+                    let result = if symbol.is_unary() {
+                        let sym = self.iconst(*symbol as u64);
+                        let call = self.bcx.ins().call(self.rt_unary, &[ctx, sym, vals[0]]);
+                        self.bcx.inst_results(call)[0]
+                    } else {
+                        let sym = self.iconst(*symbol as u64);
+                        let call = self
+                            .bcx
+                            .ins()
+                            .call(self.rt_binary, &[ctx, sym, vals[0], vals[1]]);
+                        self.bcx.inst_results(call)[0]
+                    };
+                    let is_bail = self
                         .bcx
                         .ins()
-                        .call(self.rt_binary, &[ctx, sym, vals[0], vals[1]]);
-                    self.bcx.inst_results(call)[0]
-                };
-                let is_bail = self
-                    .bcx
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
-                let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, is_bail, 0);
-                self.guard(ok, *on_fail, None)?;
-                if let Some(dst) = dst {
-                    self.vregs.insert(*dst, result);
+                        .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
+                    let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, is_bail, 0);
+                    self.guard(ok, *on_fail, None)?;
+                    if let Some(dst) = dst {
+                        self.vregs.insert(*dst, result);
+                    }
                 }
             }
             IrInst::CallSelf { dst, args, on_fail } => {
