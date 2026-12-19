@@ -91,6 +91,43 @@ enum StackVal {
     Heap(Box<Value>),
 }
 
+/// 迭代器的剩余长度提示，只用于容器预分配；不精确时返回 `None`。
+fn iterator_len_hint(kind: &IteratorKind) -> Option<usize> {
+    match kind {
+        IteratorKind::Range {
+            current,
+            stop,
+            step,
+        } => {
+            if *step == 0 {
+                return Some(0);
+            }
+            let (dist, stride) = if *step > 0 {
+                ((*stop as i128) - (*current as i128), *step as i128)
+            } else {
+                ((*current as i128) - (*stop as i128), -(*step as i128))
+            };
+            if dist <= 0 {
+                Some(0)
+            } else {
+                usize::try_from((dist - 1) / stride + 1).ok()
+            }
+        }
+        IteratorKind::List { items, index } => Some(items.len().saturating_sub(*index)),
+        IteratorKind::Take { remaining, source } => {
+            Some((*remaining).min(iterator_len_hint(&source.borrow().kind).unwrap_or(usize::MAX)))
+        }
+        IteratorKind::Skip { remaining, source } => {
+            iterator_len_hint(&source.borrow().kind).map(|n| n.saturating_sub(*remaining))
+        }
+        IteratorKind::Map { source, .. }
+        | IteratorKind::Filter { source, .. }
+        | IteratorKind::GenExpr { source, .. }
+        | IteratorKind::Enumerate { source, .. } => iterator_len_hint(&source.borrow().kind),
+        _ => None,
+    }
+}
+
 /// JIT 顶层调用结果（[`Vm::jit_invoke`]）。
 enum JitInvokeOutcome {
     /// 正常返回，值为 `JitVal`。
@@ -1383,15 +1420,130 @@ impl Vm {
         }
         self.jit.samples = self.jit.samples.saturating_add(1);
         let pc = self.pc;
-        let became_hot = match self.current_code_function() {
-            Some(func) => func.jit.sample(pc, self.jit.config.loop_sample_threshold),
-            None => return,
+        let current = self.current_code_function().cloned();
+        let became_hot = match current {
+            Some(ref func) => func.jit.sample(pc, self.jit.config.loop_sample_threshold),
+            None => {
+                self.maybe_compile_script();
+                return;
+            }
         };
         if !became_hot {
             return;
         }
-        if let Some(func) = self.current_code_function().cloned() {
+        if let Some(func) = current {
             self.promote_jit_function(&func);
+        }
+    }
+
+    /// 顶层脚本 OSR：热循环采样后把整个脚本合成一个无参函数编译一次。
+    /// 只接受没有用户调用/异常/生成器的简单脚本，回退时只有单帧，便于物化。
+    fn maybe_compile_script(&mut self) {
+        if self.jit.script_jit_attempted || !self.jit_entry_allowed() {
+            return;
+        }
+        self.jit.script_jit_attempted = true;
+        if self.code.iter().any(|ins| {
+            matches!(
+                ins,
+                Instruction::Call { .. }
+                    | Instruction::CallGlobal { .. }
+                    | Instruction::CallSelf { .. }
+                    | Instruction::Throw
+                    | Instruction::Rethrow
+                    | Instruction::EnterTry { .. }
+                    | Instruction::Snap
+            )
+        }) {
+            return;
+        }
+        let mut body = self.code.as_ref().clone();
+        body.push(Instruction::Ret);
+        let n = body.len();
+        let mut func = FunctionObject::new("<script-osr>", Vec::new(), body);
+        func.entry_pc = 0;
+        func.frame_slots = self.script_frame_slots;
+        func.fast_locals = self.script_frame_slots;
+        func.hot_call_argc = 0;
+        func.flags =
+            crate::opcode::FuncFlags::pack(true, false, false, false, false, false, false, false);
+        func.line_map = Arc::new(vec![0; n]);
+        func.column_map = Arc::new(vec![0; n]);
+        let func = Arc::new(func);
+        match crate::jit::compile_function(&func) {
+            Ok(compiled) => {
+                func.jit.install_compiled(compiled);
+                self.jit.script_jit = Some(func);
+                self.gc.bump_jit_epoch();
+                self.jit.compiled = self.jit.compiled.saturating_add(1);
+                if self.jit.config.trace {
+                    eprintln!("jit_event=script_osr status=compiled");
+                }
+            }
+            Err(reason) => {
+                if self.jit.config.trace {
+                    eprintln!("jit_event=script_osr status=unsupported reason={reason}");
+                }
+            }
+        }
+    }
+
+    /// 尝试从顶层脚本入口进入 native；未编译或状态不可内联时返回 `None`，
+    /// 让解释器照常执行。回退时恢复脚本快局部与操作数栈后继续解释。
+    fn try_jit_script_call(&mut self) -> Option<Result<Value>> {
+        if !self.jit_entry_allowed() || self.pc != 0 {
+            return None;
+        }
+        let func = self.jit.script_jit.clone()?;
+        let compiled = func.jit.compiled()?.clone();
+        let slots = self.script_frame_slots;
+        if slots > compiled.frame_slots as usize {
+            return None;
+        }
+        if !self.jit_prepare_scratch(&compiled, 0, 1) {
+            return None;
+        }
+        for i in 0..slots {
+            let jv = self.script_fast_slot(i).and_then(stackval_to_jitval)?;
+            self.jit.scratch.frames[i] = jv;
+        }
+        self.jit_set_frame_env(0, None);
+        self.jit.enters = self.jit.enters.saturating_add(1);
+        match self.jit_invoke(&compiled, 1) {
+            JitInvokeOutcome::Returned(value) => {
+                let value = crate::jit::values::jitval_to_value(value)?;
+                self.op_clear();
+                self.pc = self.code.len();
+                Some(Ok(value))
+            }
+            JitInvokeOutcome::Bailed { total } | JitInvokeOutcome::DepthOverflow { total } => {
+                self.jit.bails = self.jit.bails.saturating_add(1);
+                if total != 1 {
+                    return Some(Err(RuntimeError::msg(
+                        "jit internal error: script OSR produced nested frames",
+                    )));
+                }
+                let stride = self.jit.scratch.frame_stride;
+                let saved: Vec<u64> = self.jit.scratch.frames[..stride].to_vec();
+                let stack_len = self.jit.scratch.lens[0] as usize;
+                let stack: Vec<u64> = self.jit.scratch.stacks[..stack_len].to_vec();
+                let pc = self.jit.scratch.pcs[0] as usize;
+                for (i, jv) in saved.into_iter().enumerate() {
+                    if i >= slots {
+                        break;
+                    }
+                    self.lw_slots[i] = jitval_to_stackval(jv)?;
+                }
+                self.op_clear();
+                for jv in stack {
+                    self.op_push(jitval_to_stackval(jv)?);
+                }
+                self.pc = pc;
+                None
+            }
+            JitInvokeOutcome::Corrupt(message) => Some(Err(RuntimeError::msg(format!(
+                "jit internal error: {message}"
+            )))),
         }
     }
 
@@ -5696,6 +5848,9 @@ impl Vm {
 
     pub fn run(&mut self) -> Result<Value> {
         self.fail_if_host_cancelled()?;
+        if let Some(result) = self.try_jit_script_call() {
+            return result;
+        }
         match self.run_interpreter(None)? {
             InterpreterResult::Value(Some(v)) => Ok(v),
             InterpreterResult::Value(None) => Ok(self.stack_top()),
@@ -6531,7 +6686,21 @@ impl Vm {
                 match list {
                     Value::List(l) => {
                         self.check_list_element_write(&l, &val)?;
-                        l.borrow_mut().push(val);
+                        {
+                            let mut items = l.borrow_mut();
+                            // 推导式首个元素到来时按迭代器长度提示预留容量，
+                            // 避免 50k 级别 ListAppend 的反复 realloc/copy。
+                            if items.is_empty() && items.capacity() == 0 {
+                                if let Some(hint) = self
+                                    .iterators
+                                    .last()
+                                    .and_then(|it| iterator_len_hint(&it.state.borrow().kind))
+                                {
+                                    items.reserve(hint.min(1 << 20));
+                                }
+                            }
+                            items.push(val);
+                        }
                         self.op_push(StackVal::from_value(Value::List(l)));
                     }
                     _ => return Err(RuntimeError::type_err("ListAppend requires list")),
@@ -14029,7 +14198,8 @@ mod python_layout_guards {
         // 字段 + `JitScratch` 新增的帧函数/入口类型缓冲与跨度字段），有意为之。
         // 2752 → 2840：P0/P1 新增 JIT 统计计数、LoadGlobal IC 缓冲与 scratch 帧容量，
         // 有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 2840);
+        // 2840 → 2848：顶层脚本 OSR 的脚本函数与尝试标记，有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 2848);
     }
 }
 

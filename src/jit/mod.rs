@@ -369,6 +369,10 @@ pub struct JitVmState {
     pub(crate) global_ic: Vec<u64>,
     /// 当前 scratch 允许的 JIT 帧数（按需增长，初值远小于最大调用深度）。
     pub frame_capacity: usize,
+    /// 顶层脚本 OSR：热循环采样后合成的脚本函数（只含无调用的简单循环）。
+    pub script_jit: Option<Arc<crate::opcode::FunctionObject>>,
+    /// 是否已经尝试过脚本 OSR 编译（无论成功失败都只尝试一次）。
+    pub script_jit_attempted: bool,
     /// 每个 native 帧的有效模块全局环境（下标 = 帧深度）。
     pub(crate) frame_envs: Vec<Option<Arc<crate::opcode::ModuleGlobalEnv>>>,
 }
@@ -400,6 +404,8 @@ impl JitVmState {
             call_ic: Vec::new(),
             global_ic: Vec::new(),
             frame_capacity: JIT_INITIAL_FRAME_CAPACITY,
+            script_jit: None,
+            script_jit_attempted: false,
             frame_envs: Vec::new(),
         }
     }
