@@ -2,8 +2,18 @@
 
 Criterion harness: `cargo bench --bench optive`.
 
-Tracked kernels: `fib(30)`, empty loop, arithmetic loop, function-call loop,
-channel ping-pong, parallel primes.
+Tracked kernels: `fib(30)` / `fib(35)`, empty loop, arithmetic loop, function-call loop,
+parse-only, compile+run simple, nested loop (vm-only), sequential primes,
+token macros, channel ping-pong, parallel primes.
+
+原 `tests/benchmarks.rs` 的测试基准已全部并入 Criterion，不再保留独立的 ignored 基准测试目标。重复项（`fib(30)` 的 `run_source` 变体由 `fib(35)` 覆盖，`empty_loop` / `arith_loop` 已存在）不重复建项：
+
+- `fib(30)_vm_only/reused_vm`：编译并加载一次，每次迭代 `reset_execution()`，测复用 VM 的稳态递归。
+- `parse(1+2*3)_x1000`：纯解析（每次迭代 1000 次）。
+- `compile+run(simple)`：极小脚本的 compile + load + run。
+- `nested_loop(100x100x100)_vm_only`：原 1000³ 单次基准在 Criterion 下缩为 100³，避免单样本耗时过长。
+- `primes_seq(2..50001)`：`fresh_vm` / `reused_vm`，扫描全部整数 2..50001。
+- `token_macros` 组：`macro_call(1000 calls)`、`const_macro compile (15 expansions)`、`quote+bind (3 expansions)`。
 
 - `function_call_loop(50_000)`：`id(n+1)` 浅调用。
 - `channel_ping_20000`：`workers=1` / `workers=4`，容量 1 的 Channel 乒乓（调度税，不是算术）。
@@ -18,7 +28,7 @@ channel ping-pong, parallel primes.
 
 M:N 与这组核相关的运行时：独占 CPU `go` 不再每 8192 tick 切纤程；新任务进全局 injector；helper 在任务开始时拷贝脚本全局槽并本地化函数热码，避免热路径抢 `SharedMap` / 跨核 `Arc`；STW 只在预算耗尽时 poll，热回跳不再每条读 `stw_requested`。
 
-本机全量 `cargo bench --bench optive`（2026-08-26 稍后，release，i7-11700K 8 物理核；Criterion 点估计）：
+本机全量 `cargo bench --bench optive`（JIT 引入前的解释器基线；2026-08-26 稍后，release，i7-11700K 8 物理核；Criterion 点估计）：
 
 公平核 `primes_to_100001`（复用 VM）：
 
@@ -42,7 +52,14 @@ Python 对照：`bench_python_fair.py`（`timeit`，同一奇数轮转，π=9592
 
 `tests/bench_regression.rs` runs small kernels under a generous wall-clock ceiling so CI catches catastrophic slowdowns, not micro-jitter.
 
-JIT/AOT is **not** in this release train. Revisit only if this baseline plus `OPTIVE_METRICS=1` opcode/GC/call samples show the interpreter cannot meet a documented target.
+当前 `feat/jit` 分支默认 `JIT=auto`，上述 Criterion 基准默认在 JIT 下运行（顶层脚本循环仍由解释器执行，热点函数达到阈值后进入 JIT）。做解释器/JIT 对照时显式关闭或固定模式：
+
+```bash
+OPTIVE_JIT=off cargo bench --bench optive -- <filter>
+OPTIVE_JIT=baseline cargo bench --bench optive -- <filter>
+```
+
+排查热点升级与编译/回退时可加 `OPTIVE_JIT_TRACE=1` 查看 `[jit] compiled` 日志。`OPTIVE_METRICS=1` 仍可用于解释器 opcode/GC/call 采样。
 
 ```bash
 OPTIVE_METRICS=1 cargo run --release --bin Optive -- -c "loop (100000) { }"

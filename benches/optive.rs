@@ -22,6 +22,14 @@ func fib(n) {
 fib(35)
 ";
 
+const FIB_30: &str = r"
+func fib(n) {
+    if (n <= 1) { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+fib(30)
+";
+
 const EMPTY_LOOP: &str = r"
 loop (1000000) { }
 42
@@ -77,6 +85,90 @@ func is_prime(n) {
   return true
 }
 ";
+
+const COMPILE_RUN_SIMPLE: &str = "func f(x) { return x + 1 }\nf(41)\n";
+
+const NESTED_LOOP_VM_ONLY: &str = r"
+loop (100) {
+    {
+        loop (100) {
+            {
+                loop (100) {
+                }
+            }
+        }
+    }
+}
+42
+";
+
+const PRIMES_SEQ_SRC: &str = r"
+func is_prime(n) {
+  if (n < 2) { return false }
+  if (n == 2) { return true }
+  if (n % 2 == 0) { return false }
+  var d = 3
+  loop {
+    if (d * d > n) { break }
+    if (n % d == 0) { return false }
+    d = d + 2
+  }
+  return true
+}
+
+func count_primes() {
+  var total = 0
+  var n = 2
+  loop {
+    if (n > 50001) { break }
+    if (is_prime(n)) { total = total + 1 }
+    n = n + 1
+  }
+  return total
+}
+
+count_primes()
+";
+
+const MACRO_CALL: &str = r#"
+macro double(tokens) {
+    let e = std.tokens.parse(tokens)
+    quote with(v) {
+        {
+            let t = v
+            t + t
+        }
+    }.bind(v = e)
+}
+var s = 0
+loop (1000) {
+    s = s + double{21}
+}
+s
+"#;
+
+const CONST_MACRO_COMPILE: &str = r#"
+const macro mk(tokens) {
+    let n = std.tokens.parse(tokens)
+    quote with(v) { v * 2 }.bind(v = n)
+}
+let a = mk{1} + mk{2} + mk{3} + mk{4} + mk{5}
+let b = mk{6} + mk{7} + mk{8} + mk{9} + mk{10}
+let c = mk{11} + mk{12} + mk{13} + mk{14} + mk{15}
+a + b + c
+"#;
+
+const QUOTE_BIND: &str = r#"
+macro wrap(tokens) {
+    let body = std.tokens.parse(tokens)
+    quote(f) with(b) {
+        func f(x) { return b }
+    }.bind(b = body)
+}
+wrap{x + 1}
+wrap{x + 2}
+wrap{x + 3}
+"#;
 
 /// π(100001) = 9592（100001 非素数）。串行与并行必须同值。
 const PRIMES_TO: u32 = 100_001;
@@ -270,6 +362,133 @@ fn bench_function_call(c: &mut Criterion) {
     });
 }
 
+fn bench_fib_vm_only(c: &mut Criterion) {
+    let program = optive::compile(FIB_30).expect("compile fib");
+    let mut vm = Vm::new();
+    vm.source_file = "<bench-fib-vm-only>".into();
+    vm.current_source = Some(Arc::from(FIB_30));
+    vm.load_program(program).expect("load fib");
+    let warm = vm.run().expect("fib warmup");
+    assert_eq!(warm.display_string(), "832040");
+    black_box(warm);
+
+    let mut group = c.benchmark_group("fib(30)_vm_only");
+    group.sample_size(10);
+    group.bench_function("reused_vm", |b| {
+        b.iter(|| {
+            vm.reset_execution();
+            let v = vm.run().expect("fib");
+            assert_eq!(v.display_string(), "832040");
+            black_box(v);
+        });
+    });
+    group.finish();
+}
+
+fn bench_parse_only(c: &mut Criterion) {
+    c.bench_function("parse(1+2*3)_x1000", |b| {
+        b.iter(|| {
+            for _ in 0..1000 {
+                black_box(optive::parse_program("1 + 2 * 3\n").expect("parse"));
+            }
+        });
+    });
+}
+
+fn bench_compile_run_simple(c: &mut Criterion) {
+    c.bench_function("compile+run(simple)", |b| {
+        b.iter(|| {
+            let v = run_source(black_box(COMPILE_RUN_SIMPLE)).expect("run");
+            assert_eq!(v.display_string(), "42");
+            black_box(v);
+        });
+    });
+}
+
+fn bench_nested_loop_vm_only(c: &mut Criterion) {
+    let program = optive::compile(NESTED_LOOP_VM_ONLY).expect("compile nested loop");
+    let mut vm = Vm::new();
+    vm.source_file = "<bench-nested-vm-only>".into();
+    vm.current_source = Some(Arc::from(NESTED_LOOP_VM_ONLY));
+    vm.load_program(program).expect("load nested loop");
+    let warm = vm.run().expect("nested loop warmup");
+    assert_eq!(warm.display_string(), "42");
+    black_box(warm);
+
+    let mut group = c.benchmark_group("nested_loop(100x100x100)_vm_only");
+    group.sample_size(10);
+    group.bench_function("reused_vm", |b| {
+        b.iter(|| {
+            vm.reset_execution();
+            let v = vm.run().expect("nested loop");
+            assert_eq!(v.display_string(), "42");
+            black_box(v);
+        });
+    });
+    group.finish();
+}
+
+fn bench_primes_seq(c: &mut Criterion) {
+    let mut group = c.benchmark_group("primes_seq(2..50001)");
+    group.sample_size(10);
+
+    group.bench_function("fresh_vm", |b| {
+        b.iter(|| {
+            let v = run_source(PRIMES_SEQ_SRC).expect("primes");
+            assert_eq!(v.display_string(), "5133");
+            black_box(v);
+        });
+    });
+
+    let program = optive::compile(PRIMES_SEQ_SRC).expect("compile primes");
+    let mut vm = Vm::new();
+    vm.source_file = "<bench-primes-seq>".into();
+    vm.current_source = Some(Arc::from(PRIMES_SEQ_SRC));
+    vm.load_program(program).expect("load primes");
+    let warm = vm.run().expect("primes warmup");
+    assert_eq!(warm.display_string(), "5133");
+    black_box(warm);
+    group.bench_function("reused_vm", |b| {
+        b.iter(|| {
+            vm.reset_execution();
+            let v = vm.run().expect("primes");
+            assert_eq!(v.display_string(), "5133");
+            black_box(v);
+        });
+    });
+
+    group.finish();
+}
+
+fn bench_token_macros(c: &mut Criterion) {
+    let mut group = c.benchmark_group("token_macros");
+    group.sample_size(10);
+
+    group.bench_function("macro_call(1000 calls)", |b| {
+        b.iter(|| {
+            let v = run_source(MACRO_CALL).expect("macro call");
+            assert_eq!(v.display_string(), "42000");
+            black_box(v);
+        });
+    });
+
+    group.bench_function("const_macro compile (15 expansions)", |b| {
+        b.iter(|| {
+            let v = run_source(CONST_MACRO_COMPILE).expect("const macro");
+            assert_eq!(v.display_string(), "240");
+            black_box(v);
+        });
+    });
+
+    group.bench_function("quote+bind (3 expansions)", |b| {
+        b.iter(|| {
+            black_box(run_source(QUOTE_BIND).expect("quote bind"));
+        });
+    });
+
+    group.finish();
+}
+
 fn bench_channel_ping(c: &mut Criterion) {
     let mut group = c.benchmark_group("channel_ping_20000");
     group.sample_size(10);
@@ -348,9 +567,15 @@ fn bench_primes_speedup(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_fib,
+    bench_fib_vm_only,
     bench_empty_loop,
     bench_arith_loop,
     bench_function_call,
+    bench_parse_only,
+    bench_compile_run_simple,
+    bench_nested_loop_vm_only,
+    bench_primes_seq,
+    bench_token_macros,
     bench_channel_ping,
     bench_parallel_primes,
     bench_parallel_primes_50001,
