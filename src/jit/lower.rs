@@ -1,4 +1,4 @@
-//! 字节码 → Optive IR 的 lowering（M1）。
+//! 字节码 → Optive IR 的 lowering（M2）。
 //!
 //! M1 在 M0 直线代码基础上支持结构化控制流（`Label` / `Goto` / `GotoIf` /
 //! `GotoIfNot`）与原生自递归 `CallSelf`：
@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::ir::{
     BailoutId, Block, BlockId, CmpOp, DeoptPoint, IntOp, IrInst, JitIr, RuntimeSymbol, Terminator,
@@ -116,6 +117,11 @@ pub fn check_eligibility(func: &FunctionObject) -> Result<(), Unsupported> {
 }
 
 fn check_shape(func: &FunctionObject) -> Result<(), Unsupported> {
+    let shape_error = |opcode: &str| Unsupported {
+        pc: func.entry_pc,
+        opcode: opcode.into(),
+        kind: UnsupportedKind::FunctionShape,
+    };
     if func.is_generator() {
         return Err(Unsupported {
             pc: func.entry_pc,
@@ -123,30 +129,75 @@ fn check_shape(func: &FunctionObject) -> Result<(), Unsupported> {
             kind: UnsupportedKind::Generator,
         });
     }
-    if !func.lightweight() || func.hot_call_argc == HOT_CALL_ARGC_NONE || func.captured.is_some()
-    {
-        return Err(Unsupported {
-            pc: func.entry_pc,
-            opcode: "lightweight".into(),
-            kind: UnsupportedKind::FunctionShape,
-        });
+    if func.frame_slots < func.params.len() || func.params.len() >= HOT_CALL_ARGC_NONE as usize {
+        return Err(shape_error("frame-slots"));
+    }
+    if func.lightweight() {
+        if func.hot_call_argc == HOT_CALL_ARGC_NONE
+            || func.hot_call_argc as usize != func.params.len()
+        {
+            return Err(shape_error("lightweight"));
+        }
+    } else if !heavy_jit_callable(func) {
+        return Err(shape_error("heavy-function"));
     }
     Ok(())
 }
 
-/// 指令分类；`None` 表示 M1 lowering 支持。
+/// 非 lightweight（含 `CallGlobal` 等）函数能否以原生帧执行：
+/// 形参必须是无默认值/无类型检查/无变参的普通位置参数，且不使用名字表、
+/// 帧跟踪、强返回类型或协作取消，不捕获闭包环境。
+#[must_use]
+pub fn heavy_jit_callable(func: &FunctionObject) -> bool {
+    !func.is_generator()
+        && !func.lightweight()
+        && !func.is_builtin_body()
+        && !func.cooperative_cancel
+        && func.captured.is_none()
+        && !func.uses_name_map()
+        && !func.track_frames()
+        && !func.return_strong()
+        && func.variadic_param_index.is_none()
+        && func.kwvariadic_param_index.is_none()
+        && func.defaults.iter().all(Option::is_none)
+        && func.params.iter().all(|param| {
+            param.default_expr.is_none()
+                && !param.type_strong
+                && !param.implicit
+                && !param.is_variadic
+                && !param.is_kwvariadic
+        })
+}
+
+/// 指令分类：当前仅异常控制流拒绝整个函数；其余未原生 lowering 的指令
+/// 在出现位置生成冷回退点（`Terminator::Bailout`），让不常见的分支留在解释器。
 fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
     match ins {
-        // --- 常量 / 栈 ---
+        Instruction::Throw
+        | Instruction::Rethrow
+        | Instruction::EnterTry { .. }
+        | Instruction::EndTry
+        | Instruction::PopTry
+        | Instruction::PushExc
+        | Instruction::ExcMatch(_)
+        | Instruction::Snap => Some(UnsupportedKind::Exception),
+        _ => None,
+    }
+}
+
+/// 该指令是否由 lowering 原生处理（非冷回退点）。
+fn is_natively_lowered(ins: &Instruction) -> bool {
+    match ins {
         Instruction::PushSmall(_)
         | Instruction::Pop
         | Instruction::Ret
-        | Instruction::RetFast(_) => None,
-        Instruction::Push(Value::Bool(_) | Value::None | Value::Num(Num::Small(_))) => None,
-        Instruction::Push(_) => Some(UnsupportedKind::Value),
-
-        // --- 局部槽 ---
-        Instruction::LoadFast(_)
+        | Instruction::RetFast(_)
+        | Instruction::Label(_)
+        | Instruction::Goto(_)
+        | Instruction::GotoIf(_)
+        | Instruction::GotoIfNot(_)
+        | Instruction::LoopCountdown(_)
+        | Instruction::LoadFast(_)
         | Instruction::StoreFast(_)
         | Instruction::BindFast {
             is_const: false, ..
@@ -159,11 +210,8 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::LoadFastAddImmStore { .. }
         | Instruction::LoadFastAddStore { .. }
         | Instruction::LoadFastSqrGt { .. }
-        | Instruction::LoadFastModEq0 { .. } => None,
-        Instruction::BindFast { is_const: true, .. } => Some(UnsupportedKind::DynamicName),
-
-        // --- 精确整数快路径 / 运行时慢路径 ---
-        Instruction::Add
+        | Instruction::LoadFastModEq0 { .. }
+        | Instruction::Add
         | Instruction::AddNumNum
         | Instruction::Sub
         | Instruction::SubNumNum
@@ -190,93 +238,22 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::Ge
         | Instruction::GeNumNum
         | Instruction::Neg
-        | Instruction::Not => None,
-
-        // --- 控制流 ---
-        Instruction::Label(_)
-        | Instruction::Goto(_)
-        | Instruction::GotoIf(_)
-        | Instruction::GotoIfNot(_) => None,
-        Instruction::LoopCountdown(_) | Instruction::And | Instruction::Or => {
-            Some(UnsupportedKind::ControlFlow)
-        }
-        Instruction::CallSelf { .. } => None,
-        Instruction::Call { .. }
+        | Instruction::Not
+        | Instruction::CallSelf { .. }
         | Instruction::CallGlobal { .. }
-        | Instruction::CallList
-        | Instruction::CallEx
-        | Instruction::MacroCall { .. }
-        | Instruction::GoCall(_)
-        | Instruction::GoCallEx
-        | Instruction::GoValue => Some(UnsupportedKind::Call),
-        Instruction::Throw
-        | Instruction::Rethrow
-        | Instruction::EnterTry { .. }
-        | Instruction::EndTry
-        | Instruction::PopTry
-        | Instruction::PushExc
-        | Instruction::ExcMatch(_)
-        | Instruction::Snap => Some(UnsupportedKind::Exception),
-        Instruction::IterNew
-        | Instruction::IterNext
-        | Instruction::IterEnd
-        | Instruction::Yield
-        | Instruction::YieldFrom => Some(UnsupportedKind::Iterator),
-        Instruction::Load(_)
-        | Instruction::Store(_)
         | Instruction::LoadGlobal(_)
-        | Instruction::StoreGlobal(_)
-        | Instruction::NewVar { .. }
-        | Instruction::NewVarOrLoad(_)
-        | Instruction::DelName(_)
-        | Instruction::LoadMacro(_)
-        | Instruction::RegisterExport(_)
-        | Instruction::FindMod(_)
-        | Instruction::FindModFile(_) => Some(UnsupportedKind::DynamicName),
-        Instruction::StructNew { .. }
-        | Instruction::VariantNew { .. }
-        | Instruction::SetField(_)
-        | Instruction::GetAttr(_)
-        | Instruction::DelAttr(_)
-        | Instruction::VecNew(_)
-        | Instruction::DictNew(_)
-        | Instruction::SetNew(_)
-        | Instruction::TupleNew(_)
-        | Instruction::Index
-        | Instruction::IndexSet
-        | Instruction::SliceGet
-        | Instruction::SliceSet
-        | Instruction::DelIndex
-        | Instruction::ListAppend
-        | Instruction::ListExtend
-        | Instruction::DictSet
-        | Instruction::SetAdd
-        | Instruction::UnpackExact(_)
-        | Instruction::UnpackRest { .. } => Some(UnsupportedKind::Aggregates),
-        Instruction::Await
-        | Instruction::Suspend
-        | Instruction::SelectTryRecv
-        | Instruction::SelectTrySend
-        | Instruction::SelectPollTask
-        | Instruction::SelectPollDeadline
-        | Instruction::SelectIdle(_)
-        | Instruction::SelectBegin(_)
-        | Instruction::SelectNextIndex
-        | Instruction::MakeDeadline
-        | Instruction::TypeCheck
-        | Instruction::ResolveFuncTypes
-        | Instruction::IsInstance(_)
-        | Instruction::IsList
-        | Instruction::ListLen
-        | Instruction::MatchEq
-        | Instruction::In
-        | Instruction::Is
-        | Instruction::IsNot => Some(UnsupportedKind::HostBoundary),
-        Instruction::EnterScope | Instruction::LeaveScope | Instruction::RetLeave => {
-            Some(UnsupportedKind::Scope)
-        }
-        _ => Some(UnsupportedKind::UnsupportedOpcode),
+        | Instruction::StoreGlobal(_) => true,
+        Instruction::Push(value) => matches!(
+            value,
+            Value::Bool(_) | Value::None | Value::Num(Num::Small(_))
+        ),
+        _ => false,
     }
+}
+
+/// 未原生 lowering 且不属于异常拒绝集的指令：在出现位置生成冷回退。
+fn is_cold_bailout(ins: &Instruction) -> bool {
+    !is_natively_lowered(ins) && classify(ins).is_none()
 }
 
 /// CFG 分析结果：每个 PC 的入口栈深与可达性。
@@ -318,6 +295,11 @@ fn analyze_function(func: &FunctionObject) -> Result<Analysis, Unsupported> {
         analysis.max_stack = analysis.max_stack.max(depth);
 
         let ins = &code[pc];
+        if is_cold_bailout(ins) {
+            // 冷指令在 JIT 中直接回退解释器，后续字节码由解释器执行，
+            // 不作为 JIT CFG 的可达块继续分析。
+            continue;
+        }
         use crate::compiler::stack_effect::StackEffect;
         match ins.stack_effect() {
             StackEffect::Adjust {
@@ -348,10 +330,17 @@ fn analyze_function(func: &FunctionObject) -> Result<Analysis, Unsupported> {
                     return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
                 }
             }
+            StackEffect::LoopCountdown { target } => {
+                if depth < 1 {
+                    return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+                }
+                // 计数器留在栈上走 fallthrough（减 1），退出分支弹出计数器。
+                work.push((pc + 1, depth));
+                work.push((target, depth - 1));
+            }
             StackEffect::Adjust {
                 alt_push: Some(_), ..
-            }
-            | StackEffect::LoopCountdown { .. } => {
+            } => {
                 return Err(unsupported(
                     pc,
                     ins,
@@ -394,11 +383,17 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
             continue;
         }
         match &code[pc] {
-            Instruction::Goto(target) | Instruction::GotoIf(target) | Instruction::GotoIfNot(target) => {
+            Instruction::Goto(target)
+            | Instruction::GotoIf(target)
+            | Instruction::GotoIfNot(target) => {
                 mark_leader(*target, &mut leaders, &mut is_leader);
                 mark_leader(pc + 1, &mut leaders, &mut is_leader);
             }
             Instruction::Ret | Instruction::RetFast(_) => {
+                mark_leader(pc + 1, &mut leaders, &mut is_leader);
+            }
+            Instruction::LoopCountdown(target) => {
+                mark_leader(*target, &mut leaders, &mut is_leader);
                 mark_leader(pc + 1, &mut leaders, &mut is_leader);
             }
             _ => {}
@@ -435,9 +430,14 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
             continue;
         }
         match &code[pc] {
-            Instruction::Goto(target) | Instruction::GotoIf(target) | Instruction::GotoIfNot(target)
+            Instruction::Goto(target)
+            | Instruction::GotoIf(target)
+            | Instruction::GotoIfNot(target)
                 if *target <= pc && *target < code.len() =>
             {
+                loop_headers[*target] = true;
+            }
+            Instruction::LoopCountdown(target) if *target <= pc && *target < code.len() => {
                 loop_headers[*target] = true;
             }
             _ => {}
@@ -452,6 +452,7 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
     })?;
     let mut lower = Lowerer {
         frame_slots,
+        param_count: func.params.len(),
         reg_count: 0,
         deopts: Vec::new(),
     };
@@ -515,14 +516,41 @@ fn scan_block(code: &[Instruction], start: usize) -> (Vec<usize>, usize) {
             Instruction::Ret | Instruction::RetFast(_) => {
                 return (Vec::new(), pc);
             }
+            Instruction::LoopCountdown(target) => {
+                let mut succs = Vec::new();
+                if pc + 1 < code.len() {
+                    succs.push(pc + 1);
+                }
+                if *target < code.len() {
+                    succs.push(*target);
+                }
+                return (succs, pc);
+            }
+            other if is_cold_bailout(other) => {
+                return (Vec::new(), pc);
+            }
             _ => pc += 1,
         }
     }
     (Vec::new(), pc.saturating_sub(1))
 }
 
+/// 全局调用点 ID 分配器（IC 槽按 ID 索引；编译失败时槽位空置无妨）。
+static CALL_SITE_COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// 当前已分配的调用点总数（宿主据此准备 IC 槽数组）。
+#[must_use]
+pub fn call_site_limit() -> u32 {
+    CALL_SITE_COUNTER.load(Ordering::Acquire)
+}
+
+fn next_call_site() -> u32 {
+    CALL_SITE_COUNTER.fetch_add(1, Ordering::AcqRel)
+}
+
 struct Lowerer {
     frame_slots: u32,
+    param_count: usize,
     reg_count: u32,
     deopts: Vec<DeoptPoint>,
 }
@@ -580,12 +608,7 @@ impl Lowerer {
         dst
     }
 
-    fn emit_unbox_int(
-        &mut self,
-        block: &mut BlockCtx,
-        src: VReg,
-        on_fail: BailoutId,
-    ) -> VReg {
+    fn emit_unbox_int(&mut self, block: &mut BlockCtx, src: VReg, on_fail: BailoutId) -> VReg {
         let dst = self.alloc_reg();
         block.insts.push(IrInst::UnboxInt { dst, src, on_fail });
         dst
@@ -737,6 +760,75 @@ impl Lowerer {
         Ok(())
     }
 
+    fn lower_load_global(
+        &mut self,
+        block: &mut BlockCtx,
+        pc: usize,
+        ins: &Instruction,
+        idx: usize,
+    ) -> Result<(), Unsupported> {
+        let idx = u32::try_from(idx).map_err(|_| unsupported(pc, ins, UnsupportedKind::Value))?;
+        let bail = self.deopt_at(pc, &block.stack);
+        let dst = self.alloc_reg();
+        block.insts.push(IrInst::LoadGlobal {
+            dst,
+            idx,
+            pc,
+            on_fail: bail,
+        });
+        block.stack.push(dst);
+        Ok(())
+    }
+
+    fn lower_store_global(
+        &mut self,
+        block: &mut BlockCtx,
+        pc: usize,
+        ins: &Instruction,
+        idx: usize,
+    ) -> Result<(), Unsupported> {
+        let idx = u32::try_from(idx).map_err(|_| unsupported(pc, ins, UnsupportedKind::Value))?;
+        let bail = self.deopt_at(pc, &block.stack);
+        let src = self.pop(block, pc, ins)?;
+        block.insts.push(IrInst::StoreGlobal {
+            idx,
+            src,
+            pc,
+            on_fail: bail,
+        });
+        Ok(())
+    }
+
+    fn lower_call_global(
+        &mut self,
+        block: &mut BlockCtx,
+        pc: usize,
+        ins: &Instruction,
+        global_idx: usize,
+        argc: usize,
+    ) -> Result<(), Unsupported> {
+        let global_idx =
+            u32::try_from(global_idx).map_err(|_| unsupported(pc, ins, UnsupportedKind::Value))?;
+        if block.stack.len() < argc {
+            return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
+        }
+        let bail = self.deopt_at(pc, &block.stack);
+        let split = block.stack.len() - argc;
+        let args = block.stack.split_off(split);
+        let site = next_call_site();
+        let dst = self.alloc_reg();
+        block.insts.push(IrInst::CallGlobal {
+            dst,
+            args,
+            global_idx,
+            site,
+            pc,
+            on_fail: bail,
+        });
+        block.stack.push(dst);
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lower_block(
         &mut self,
@@ -790,32 +882,45 @@ impl Lowerer {
                     pc += 1;
                 }
                 Instruction::PushSmall(value) => {
-                    self.check_const_int(*value, pc, ins)?;
+                    if encode_int(*value).is_none() {
+                        // 超出内联整数范围：在该指令处冷回退解释器。
+                        let bail = self.deopt_at(pc, &block.stack);
+                        terminator = Terminator::Bailout(bail);
+                        break;
+                    }
                     let dst = self.emit_const_int(&mut block, *value);
                     block.stack.push(dst);
                     pc += 1;
                 }
-                Instruction::Push(value) => match value {
-                    Value::Bool(value) => {
-                        let dst = self.alloc_reg();
-                        block.insts.push(IrInst::ConstBool {
-                            dst,
-                            value: *value,
-                        });
-                        block.stack.push(dst);
+                Instruction::Push(value) => {
+                    let inline = match value {
+                        Value::Bool(value) => {
+                            let dst = self.alloc_reg();
+                            block.insts.push(IrInst::ConstBool { dst, value: *value });
+                            block.stack.push(dst);
+                            true
+                        }
+                        Value::None => {
+                            let dst = self.alloc_reg();
+                            block.insts.push(IrInst::ConstNone { dst });
+                            block.stack.push(dst);
+                            true
+                        }
+                        Value::Num(Num::Small(value)) if encode_int(*value).is_some() => {
+                            let dst = self.emit_const_int(&mut block, *value);
+                            block.stack.push(dst);
+                            true
+                        }
+                        _ => false,
+                    };
+                    if !inline {
+                        // 堆常量 / 超范围数值：在该指令处冷回退解释器。
+                        let bail = self.deopt_at(pc, &block.stack);
+                        terminator = Terminator::Bailout(bail);
+                        break;
                     }
-                    Value::None => {
-                        let dst = self.alloc_reg();
-                        block.insts.push(IrInst::ConstNone { dst });
-                        block.stack.push(dst);
-                    }
-                    Value::Num(Num::Small(value)) => {
-                        self.check_const_int(*value, pc, ins)?;
-                        let dst = self.emit_const_int(&mut block, *value);
-                        block.stack.push(dst);
-                    }
-                    _ => return Err(unsupported(pc, ins, UnsupportedKind::Value)),
-                },
+                    pc += 1;
+                }
                 Instruction::Pop => {
                     let src = self.pop(&mut block, pc, ins)?;
                     block.insts.push(IrInst::Drop { src });
@@ -893,10 +998,7 @@ impl Lowerer {
                     self.lower_fused_add_store(&mut block, pc, ins, *dst, Addend::Slot(*src))?;
                     pc += 1;
                 }
-                Instruction::LoadFastSqrGt {
-                    sqr_slot,
-                    rhs_slot,
-                } => {
+                Instruction::LoadFastSqrGt { sqr_slot, rhs_slot } => {
                     let sqr = self.check_slot(*sqr_slot, pc, ins)?;
                     let rhs_slot = self.check_slot(*rhs_slot, pc, ins)?;
                     let bail = self.deopt_at(pc, &block.stack);
@@ -924,10 +1026,7 @@ impl Lowerer {
                     block.stack.push(dst);
                     pc += 1;
                 }
-                Instruction::LoadFastModEq0 {
-                    lhs_slot,
-                    rhs_slot,
-                } => {
+                Instruction::LoadFastModEq0 { lhs_slot, rhs_slot } => {
                     let lhs_slot = self.check_slot(*lhs_slot, pc, ins)?;
                     let rhs_slot = self.check_slot(*rhs_slot, pc, ins)?;
                     let bail = self.deopt_at(pc, &block.stack);
@@ -1019,6 +1118,12 @@ impl Lowerer {
                     if block.stack.len() < *argc {
                         return Err(unsupported(pc, ins, UnsupportedKind::UnsupportedOpcode));
                     }
+                    if *argc != self.param_count {
+                        // 实参个数与形参不一致时交由解释器处理（可能报错或转发）。
+                        let bail = self.deopt_at(pc, &block.stack);
+                        terminator = Terminator::Bailout(bail);
+                        break;
+                    }
                     let bail = self.deopt_at(pc, &block.stack);
                     let split = block.stack.len() - *argc;
                     let args = block.stack.split_off(split);
@@ -1030,6 +1135,54 @@ impl Lowerer {
                     });
                     block.stack.push(dst);
                     pc += 1;
+                }
+                Instruction::LoadGlobal(idx) => {
+                    self.lower_load_global(&mut block, pc, ins, *idx)?;
+                    pc += 1;
+                }
+                Instruction::StoreGlobal(idx) => {
+                    self.lower_store_global(&mut block, pc, ins, *idx)?;
+                    pc += 1;
+                }
+                Instruction::CallGlobal { global_idx, argc } => {
+                    self.lower_call_global(&mut block, pc, ins, *global_idx, *argc)?;
+                    pc += 1;
+                }
+                Instruction::LoopCountdown(target) => {
+                    // 计数器 > 0：栈顶替换为 counter - 1 并落入 pc+1；
+                    // 否则弹出计数器跳到 target（浅一层栈深）。
+                    let bail = self.deopt_at(pc, &block.stack);
+                    let counter = self.pop(&mut block, pc, ins)?;
+                    let counter_int = self.emit_unbox_int(&mut block, counter, bail);
+                    let zero = self.emit_const_int(&mut block, 0);
+                    let zero_int = self.emit_unbox_int(&mut block, zero, bail);
+                    let cond = self.alloc_reg();
+                    block.insts.push(IrInst::IntCompare {
+                        dst: cond,
+                        op: CmpOp::Gt,
+                        lhs: counter_int,
+                        rhs: zero_int,
+                    });
+                    let one = self.emit_const_int(&mut block, 1);
+                    let one_int = self.emit_unbox_int(&mut block, one, bail);
+                    let dec = self.alloc_reg();
+                    block.insts.push(IrInst::CheckedIntOp {
+                        dst: dec,
+                        op: IntOp::Sub,
+                        lhs: counter_int,
+                        rhs: one_int,
+                        on_fail: bail,
+                    });
+                    block.stack.push(dec);
+                    self.spill_stack(&mut block);
+                    let target_block = self.target_block(block_of_pc, *target, pc)?;
+                    let fallthrough = self.target_block(block_of_pc, pc + 1, pc)?;
+                    terminator = Terminator::Branch {
+                        cond,
+                        then_block: fallthrough,
+                        else_block: target_block,
+                    };
+                    break;
                 }
                 Instruction::Goto(target) => {
                     let target_block = self.target_block(block_of_pc, *target, pc)?;
@@ -1077,11 +1230,13 @@ impl Lowerer {
                     break;
                 }
                 _ => {
-                    return Err(unsupported(
-                        pc,
-                        ins,
-                        classify(ins).unwrap_or(UnsupportedKind::UnsupportedOpcode),
-                    ))
+                    if let Some(kind) = classify(ins) {
+                        return Err(unsupported(pc, ins, kind));
+                    }
+                    // 冷指令：保持栈快照与 PC，直接交回解释器执行该指令。
+                    let bail = self.deopt_at(pc, &block.stack);
+                    terminator = Terminator::Bailout(bail);
+                    break;
                 }
             }
         }
@@ -1214,7 +1369,13 @@ mod tests {
             "func spin(n) { var i = 0\n while (i < n) { i = i + 1 }\n return i }\nspin(10)",
             "func fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) }\nfib(10)",
         ] {
-            let name = source.split_whitespace().nth(1).unwrap().split('(').next().unwrap();
+            let name = source
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .split('(')
+                .next()
+                .unwrap();
             let func = function(source, name);
             let result = crate::jit::compile_function(&func);
             assert!(result.is_ok(), "compile {name} failed: {:?}", result.err());
@@ -1222,10 +1383,68 @@ mod tests {
     }
 
     #[test]
-    fn reports_call_as_unsupported() {
-        let func = function("func g(x) { x + 1 }\nfunc f(x) { g(x) }\nf(1)", "f");
-        let error = lower_function(&func).unwrap_err();
-        assert_eq!(error.kind, UnsupportedKind::Call);
+    fn lowers_global_access_and_call_global_with_ic() {
+        let func = function(
+            "var g = 1\nfunc h(x) { x + 1 }\nfunc f(x) { g = g + x\n    return h(x) + g }\nf(1)",
+            "f",
+        );
+        let ir = lower_function(&func).expect("lower f");
+        ir.validate().expect("valid f ir");
+        let insts: Vec<&IrInst> = ir.blocks.iter().flat_map(|blk| blk.insts.iter()).collect();
+        assert!(insts
+            .iter()
+            .any(|inst| matches!(inst, IrInst::LoadGlobal { .. })));
+        assert!(insts
+            .iter()
+            .any(|inst| matches!(inst, IrInst::StoreGlobal { .. })));
+        assert!(insts
+            .iter()
+            .any(|inst| matches!(inst, IrInst::CallGlobal { .. })));
+    }
+
+    #[test]
+    fn lowers_loop_countdown_and_cold_fallback() {
+        let count = function(
+            "func countdown(n) { var s = 0\n loop (n) { s = s + 1 }\n return s }\ncountdown(3)",
+            "countdown",
+        );
+        let ir = lower_function(&count).expect("lower countdown");
+        ir.validate().expect("valid countdown ir");
+        assert!(ir
+            .blocks
+            .iter()
+            .flat_map(|blk| blk.insts.iter())
+            .any(|inst| matches!(inst, IrInst::IntCompare { .. })));
+        assert!(ir
+            .blocks
+            .iter()
+            .any(|blk| matches!(blk.terminator, Terminator::Branch { .. })));
+
+        // 结构体/容器访问是冷指令：函数仍可编译，在对应 PC 处以 Bailout 回退。
+        let mix = function(
+            "func mix(a) { var xs = [a, a + 1]\n    return xs[0] + xs[1] }\nmix(1)",
+            "mix",
+        );
+        let ir = lower_function(&mix).expect("lower mix");
+        ir.validate().expect("valid mix ir");
+        assert!(ir
+            .blocks
+            .iter()
+            .any(|blk| matches!(blk.terminator, Terminator::Bailout(_))));
+    }
+
+    #[test]
+    fn cold_struct_opcode_lowers_to_bailout() {
+        let func = function(
+            "struct Pair { let a\n let b }\nfunc sum_pair(x) { var p = Pair(x, x + 1)\n    return p.a + p.b }\nsum_pair(2)",
+            "sum_pair",
+        );
+        let ir = lower_function(&func).expect("lower sum_pair");
+        ir.validate().expect("valid sum_pair ir");
+        assert!(ir
+            .blocks
+            .iter()
+            .any(|blk| matches!(blk.terminator, Terminator::Bailout(_))));
     }
 
     #[test]

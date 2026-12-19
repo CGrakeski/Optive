@@ -1,4 +1,4 @@
-//! JIT 值编码与 native 调用约定（M1）。
+//! JIT 值编码与 native 调用约定（M2）。
 //!
 //! JIT 寄存器 / 影子帧槽位里只存放可内联表示的原始值（`JitVal`，`u64`）：
 //!
@@ -101,6 +101,54 @@ pub fn is_valid(v: u64) -> bool {
 /// native JIT 代码入口签名。
 pub type JitEntryFn = extern "C" fn(ctx: *mut JitCtx) -> u64;
 
+/// native 帧入口类型：来自 `CallSelf` 自递归。
+pub const JIT_FRAME_SELF: u64 = 1;
+/// native 帧入口类型：来自 `CallGlobal` 的轻量调用（被调函数 lightweight）。
+pub const JIT_FRAME_GLOBAL_LIGHT: u64 = 2;
+/// native 帧入口类型：来自 `CallGlobal` 的重函数调用。
+pub const JIT_FRAME_GLOBAL_HEAVY: u64 = 3;
+
+/// 单个调用点的内联缓存槽（`#[repr(C)]`，固定 32 字节）。
+///
+/// `epoch` 与宿主共享的 JIT 绑定纪元相等时 `target` 有效；`target` 为 0 表示
+/// 上一次解析失败（例如被调函数尚未编译），需要经慢路径重新解析。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct JitCallIc {
+    pub epoch: u64,
+    pub target: u64,
+    pub _pad: [u64; 2],
+}
+
+/// 内联缓存槽字节大小（native 代码按 `site * JIT_CALL_IC_SIZE` 寻址）。
+pub const JIT_CALL_IC_SIZE: u64 = 32;
+
+impl JitCallIc {
+    /// 尚未缓存的初始槽。
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            epoch: u64::MAX,
+            target: 0,
+            _pad: [0; 2],
+        }
+    }
+}
+
+/// 调用 IC 解析成功的被调目标（宿主侧稳定存储，首字段为入口地址）。
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct JitCallTarget {
+    /// native 入口地址（`JitEntryFn as usize`）。
+    pub entry: u64,
+    /// 被调函数的编译 ID（对应 `CompiledFunction::func_id`）。
+    pub func_id: u64,
+    /// 被调帧类型：`JIT_FRAME_GLOBAL_LIGHT` 或 `JIT_FRAME_GLOBAL_HEAVY`。
+    pub kind: u64,
+    /// 参数个数（供宿主自检）。
+    pub argc: u64,
+}
+
 /// JIT ↔ 宿主共享的调用上下文（`#[repr(C)]`，字段偏移由后端用
 /// `core::mem::offset_of!` 读取）。
 ///
@@ -126,9 +174,17 @@ pub struct JitCtx {
     pub lens: *mut u64,
     /// 每帧 `CallSelf` 实参数（用于物化调用链）。
     pub argcs: *mut u64,
-    /// 单帧槽位跨度：`frame_slots + stack_slots`。
+    /// 每帧的编译函数 ID（由被调帧序言写入，宿主据此物化解释器帧）。
+    pub funcs: *mut u64,
+    /// 每帧的入口类型（`JIT_FRAME_*`；调用方在进入子帧前写入）。
+    pub kinds: *mut u64,
+    /// 调用点内联缓存基址（`max_site * JIT_CALL_IC_SIZE` 字节）。
+    pub call_ic: *mut u8,
+    /// 指向共享 JIT 绑定纪元（`AtomicU64` 位模式）；native 代码按原子读校验 IC。
+    pub epoch_ptr: *mut u64,
+    /// 单帧槽位跨度：所有已编译函数 `total_slots` 的全局最大值。
     pub frame_stride: u64,
-    /// 单帧回退操作数栈跨度：`max_stack`。
+    /// 单帧回退操作数栈跨度：所有已编译函数 `max_stack` 的全局最大值。
     pub stack_stride: u64,
     /// 正常返回值（`JitVal`）。
     pub ret: u64,
@@ -151,6 +207,10 @@ impl JitCtx {
             pcs: std::ptr::null_mut(),
             lens: std::ptr::null_mut(),
             argcs: std::ptr::null_mut(),
+            funcs: std::ptr::null_mut(),
+            kinds: std::ptr::null_mut(),
+            call_ic: std::ptr::null_mut(),
+            epoch_ptr: std::ptr::null_mut(),
             frame_stride: 0,
             stack_stride: 0,
             ret: JIT_NONE,
@@ -196,10 +256,7 @@ mod tests {
         assert_eq!(encode_bool(true), JIT_TRUE);
         assert_eq!(value_to_jitval(&Value::None), Some(JIT_NONE));
         assert_eq!(value_to_jitval(&Value::Bool(true)), Some(JIT_TRUE));
-        assert_eq!(
-            value_to_jitval(&Value::Num(Num::Small(-7))),
-            encode_int(-7)
-        );
+        assert_eq!(value_to_jitval(&Value::Num(Num::Small(-7))), encode_int(-7));
         assert_eq!(value_to_jitval(&Value::Text("x".into())), None);
         assert!(is_valid(JIT_NONE));
         assert!(is_valid(JIT_FALSE));

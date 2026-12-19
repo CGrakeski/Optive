@@ -126,3 +126,20 @@ i
     assert!(stats.unsupported_hot >= 1, "{stats:?}");
     assert_eq!(func.jit.state(), JitFunctionState::Unsupported);
 }
+
+#[test]
+fn coverage_active_disables_native_entry() {
+    use optive::coverage::{attach, CoverageState};
+    use optive::shared::Shared;
+    let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
+    attach(&mut vm, Shared::new(CoverageState::default()));
+    let program = optive::compile(CALL_LOOP).expect("compile");
+    vm.load_program(program).expect("load");
+    let value = vm.run().expect("run");
+    assert_eq!(value.display_string(), "50");
+    let stats = vm.jit_stats();
+    assert_eq!(
+        stats.enters, 0,
+        "coverage must disable JIT entry: {stats:?}"
+    );
+}

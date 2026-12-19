@@ -13,11 +13,21 @@ pub mod lower;
 pub mod runtime;
 pub mod values;
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use codegen::CompiledFunction;
 use lower::{Unsupported, UnsupportedKind};
+use values::JitCallTarget;
+
+/// 单个被调函数的宿主侧稳定记录（`JitCallTarget` 地址被调用点 IC 缓存）。
+pub(crate) struct JitCallTargetEntry {
+    /// 被调函数（物化解释器帧与解析全局环境时使用）。
+    pub(crate) func: Arc<crate::opcode::FunctionObject>,
+    /// 位于 `Box` 内的稳定调用目标（地址不随 `HashMap` 扩容变化）。
+    pub(crate) target: Box<JitCallTarget>,
+}
 
 /// `auto` 模式下函数入口触发 T1 编译的默认调用次数。
 pub const TIER1_DEFAULT_THRESHOLD: u32 = 1024;
@@ -273,7 +283,9 @@ impl JitFunction {
 }
 
 /// 把函数 lowering + 编译为 native 入口（由热点升级点调用）。
-pub fn compile_function(func: &crate::opcode::FunctionObject) -> Result<Arc<CompiledFunction>, Unsupported> {
+pub fn compile_function(
+    func: &crate::opcode::FunctionObject,
+) -> Result<Arc<CompiledFunction>, Unsupported> {
     let ir = lower::lower_function(func)?;
     let ir = Arc::new(ir);
     match codegen::compile_ir(Arc::clone(&ir)) {
@@ -305,10 +317,17 @@ pub struct JitScratch {
     pub lens: Vec<u64>,
     /// 每帧自调用实参数。
     pub argcs: Vec<u64>,
+    /// 每帧的编译函数 ID（由被调帧序言写入）。
+    pub funcs: Vec<u64>,
+    /// 每帧入口类型（`JIT_FRAME_*`，由调用方写入）。
+    pub kinds: Vec<u64>,
+    /// 本次 native 调用使用的统一槽位跨度。
+    pub frame_stride: usize,
+    /// 本次 native 调用使用的统一操作数栈跨度。
+    pub stack_stride: usize,
 }
 
 /// 单个 `Vm` 的 JIT 运行期状态与统计。
-#[derive(Debug)]
 pub struct JitVmState {
     pub config: JitConfig,
     /// 内联快路径检查的开关键；与 `config.mode.enabled()` 一致。
@@ -326,6 +345,12 @@ pub struct JitVmState {
     pub bails: u64,
     /// 宿主侧复用缓冲。
     pub scratch: JitScratch,
+    /// 按编译函数 ID 持有的稳定调用目标（IC 缓存其地址）。
+    pub(crate) call_targets: HashMap<u64, JitCallTargetEntry>,
+    /// 调用点内联缓存槽（每槽 4 个 `u64`：`epoch`、`target` 与保留字段）。
+    pub(crate) call_ic: Vec<u64>,
+    /// 每个 native 帧的有效模块全局环境（下标 = 帧深度）。
+    pub(crate) frame_envs: Vec<Option<Arc<crate::opcode::ModuleGlobalEnv>>>,
 }
 
 impl JitVmState {
@@ -344,6 +369,9 @@ impl JitVmState {
             enters: 0,
             bails: 0,
             scratch: JitScratch::default(),
+            call_targets: HashMap::new(),
+            call_ic: Vec::new(),
+            frame_envs: Vec::new(),
         }
     }
 

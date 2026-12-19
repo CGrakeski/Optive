@@ -14,7 +14,7 @@ fn eval_in_mode_with_stats(source: &str, mode: JitMode) -> (Result<String, Strin
         mode,
         tier1_threshold: 8,
         loop_sample_threshold: 4,
-        trace: false,
+        trace: std::env::var_os("OPTIVE_JIT_TRACE").is_some(),
     };
     let mut vm = optive::vm::Vm::new().with_jit_config(config);
     let result = match optive::run_source_in_vm(&mut vm, source, "<differential>") {
@@ -274,5 +274,257 @@ sum_loop(100000) + sum_loop(100000)
         assert_eq!(result, off, "mode {mode:?} diverged");
         assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
         assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+}
+
+/// M2：全局读写 helper、重函数入口、`CallGlobal` 调用点 IC、混合帧回退、
+/// 冷指令（容器/结构体）回退与 `LoopCountdown` 原生循环，三态结果一致。
+#[test]
+fn m2_globals_calls_and_cold_fallback_match_modes() {
+    let programs = [
+        // 全局读写在轻量函数 JIT 内走 helper。
+        r#"
+var g = 0
+func bump(n) { g = g + n
+    return g }
+var i = 0
+var s = 0
+while (i < 40) {
+    s = bump(1)
+    i = i + 1
+}
+[g, s]
+"#,
+        // 重函数调用轻量函数：CallGlobal 经 IC 原生调用。
+        r#"
+func inc(x) { x + 1 }
+func twice(x) { inc(x) + inc(x) }
+var i = 0
+var t = 0
+while (i < 40) {
+    t = twice(i)
+    i = i + 1
+}
+t
+"#,
+        // 容器 / 结构体冷指令在 JIT 内回退解释器。
+        r#"
+struct Pair {
+    let a
+    let b
+}
+func mix(a) { var xs = [a, a + 1]
+    return xs[0] + xs[1] }
+func sum_pair(x) { var p = Pair(x, x + 1)
+    return p.a + p.b }
+var i = 0
+var acc = 0
+while (i < 40) {
+    acc = acc + mix(i) + sum_pair(i)
+    i = i + 1
+}
+acc
+"#,
+        // LoopCountdown 原生循环。
+        r#"
+func countdown(n) {
+    var s = 0
+    loop (n) {
+        s = s + 1
+    }
+    return s
+}
+countdown(2000) + countdown(100000)
+"#,
+    ];
+    for program in programs {
+        let expected = eval_in_mode(program, JitMode::Off);
+        assert!(expected.is_ok(), "off mode failed: {expected:?}");
+        for mode in [JitMode::Baseline, JitMode::Auto] {
+            let (result, stats) = eval_in_mode_with_stats(program, mode);
+            assert_eq!(result, expected, "mode {mode:?} diverged:/n{program}");
+            assert!(
+                stats.compiled >= 1,
+                "mode {mode:?} compiled nothing: {stats:?}"
+            );
+        }
+    }
+
+    // 堆实参 / 字符串格式化函数不进 JIT 时仍由解释器正确执行。
+    let heap_args = r#"
+func join(a, b) { f"{a}-{b}" }
+var i = 0
+var last = ""
+while (i < 30) {
+    last = join(i, "x")
+    i = i + 1
+}
+last
+"#;
+    let expected_heap = eval_in_mode(heap_args, JitMode::Off);
+    assert!(expected_heap.is_ok(), "{expected_heap:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        assert_eq!(
+            eval_in_mode(heap_args, mode),
+            expected_heap,
+            "mode {mode:?} diverged for heap args"
+        );
+    }
+
+    // 深层 native 混合帧链（重函数递归 + 轻量被调函数）在除零处回退，
+    // 错误信息与解释器执行一致。
+    let deep_bail = r#"
+func hl(x, d) { x / d }
+func rec(n, d) {
+    if n <= 0 { return hl(1, d) }
+    return rec(n - 1, d) + 1
+}
+var i = 0
+var t = 0
+while (i < 30) {
+    t = rec(4, 1)
+    i = i + 1
+}
+rec(4, 0)
+"#;
+    let expected_err = eval_in_mode(deep_bail, JitMode::Off);
+    assert!(expected_err.is_err(), "{expected_err:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(deep_bail, mode);
+        assert_eq!(result, expected_err, "mode {mode:?} diverged error");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    // 重函数应真正进入 native 并持续执行（不是每次都在入口回退）。
+    let heavy_entry = r#"
+func inc(x) { x + 1 }
+func twice(x) { inc(x) + inc(x) }
+var i = 0
+var t = 0
+while (i < 200) {
+    t = twice(i)
+    i = i + 1
+}
+t
+"#;
+    let (result, stats) = eval_in_mode_with_stats(heavy_entry, JitMode::Auto);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(stats.compiled >= 2, "{stats:?}");
+    assert!(
+        stats.enters >= 100,
+        "heavy function should enter native repeatedly: {stats:?}"
+    );
+    assert_eq!(
+        stats.bails, 0,
+        "heavy CallGlobal should stay native via IC: {stats:?}"
+    );
+}
+
+/// M2：全局函数重绑定后共享纪元推进，已编译调用方的调用点 IC 失效并解析到新目标。
+#[test]
+fn m2_call_ic_invalidates_on_global_rebind() {
+    let source = r#"
+func a(x) { x + 1 }
+func b(x) { x + 100 }
+func apply(x) { return a(x) }
+var i = 0
+var first = 0
+while (i < 60) {
+    first = apply(i)
+    i = i + 1
+}
+a = b
+var second = apply(1)
+[first, second]
+"#;
+    let expected = eval_in_mode(source, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(source, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged after rebind");
+        assert!(stats.compiled >= 2, "mode {mode:?}: {stats:?}");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+    }
+}
+
+/// M2：M:N worker 共享 JIT 纪元与已编译函数，并行执行结果与单线程解释器一致。
+#[test]
+fn m2_parallel_workers_match_interpreted_result() {
+    let source = r#"
+func sq(x) { return x * x + 1 }
+func heavy(x) {
+    var s = 0
+    var i = 0
+    while (i < 40) {
+        s = s + sq(i + x)
+        i = i + 1
+    }
+    return s
+}
+func worker(id, box, wg) {
+    var acc = 0
+    var k = 0
+    while (k < 15) {
+        acc = acc + heavy(id + k)
+        k = k + 1
+    }
+    var g = box.lock()
+    var rows = g.get()
+    rows.append(acc)
+    g.set(rows)
+    g.unlock()
+    wg.done()
+}
+func start_worker(id, box, wg) {
+    go do { worker(id, box, wg) }
+}
+var box = Mutex([])
+var wg = WaitGroup(2)
+var wid = 0
+loop (2) {
+    start_worker(wid, box, wg)
+    wid = wid + 1
+}
+var mainacc = 0
+var k = 0
+while (k < 15) {
+    mainacc = mainacc + heavy(k)
+    k = k + 1
+}
+wg.wait()
+var g = box.lock()
+var rows = g.get()
+g.unlock()
+var total = mainacc
+var i = 0
+while (i < len(rows)) {
+    total = total + rows[i]
+    i = i + 1
+}
+total
+"#;
+    let run = |mode: JitMode| -> (Result<String, String>, JitStats, usize) {
+        let config = JitConfig {
+            mode,
+            tier1_threshold: 8,
+            loop_sample_threshold: 4,
+            trace: false,
+        };
+        let mut vm = optive::vm::Vm::with_workers(2).with_jit_config(config);
+        let result = match optive::run_source_in_vm(&mut vm, source, "<m2-parallel>") {
+            Ok(value) => Ok(value.display_string()),
+            Err(error) => Err(error.message().to_string()),
+        };
+        (result, vm.jit_stats(), vm.helper_runs())
+    };
+    let (expected, _, _) = run(JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats, helper_runs) = run(mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged in M:N");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(helper_runs > 0, "mode {mode:?}: workers did not run tasks");
     }
 }

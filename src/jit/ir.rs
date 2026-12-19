@@ -229,6 +229,31 @@ pub enum IrInst {
         args: Vec<VReg>,
         on_fail: BailoutId,
     },
+    /// 全局/模块名字读取：调用运行时 helper，不可内联表示或出错时回退。
+    LoadGlobal {
+        dst: VReg,
+        idx: u32,
+        pc: usize,
+        on_fail: BailoutId,
+    },
+    /// 全局/模块名字写入：把内联值写回全局，helper 失败时从 `on_fail` 回退。
+    StoreGlobal {
+        idx: u32,
+        src: VReg,
+        pc: usize,
+        on_fail: BailoutId,
+    },
+    /// 命名全局函数调用（`CallGlobal`）：经调用点内联缓存解析被调函数，
+    /// 成功后原生调用（轻量或重函数帧）；未命中且不可解析、深度超限或子帧
+    /// 回退时从 `on_fail` 回退。
+    CallGlobal {
+        dst: VReg,
+        args: Vec<VReg>,
+        global_idx: u32,
+        site: u32,
+        pc: usize,
+        on_fail: BailoutId,
+    },
     /// 循环头协作安全点：计数到 `work` 次后调用运行时检查挂起 / GC / 采样；
     /// 需要让出时从 `on_fail` 回退解释器（在循环头重新执行）。
     Safepoint {
@@ -250,9 +275,14 @@ impl IrInst {
             | Self::CheckedIntOp { dst, .. }
             | Self::IntCompare { dst, .. }
             | Self::ToBool { dst, .. }
-            | Self::CallSelf { dst, .. } => Some(*dst),
+            | Self::CallSelf { dst, .. }
+            | Self::CallGlobal { dst, .. } => Some(*dst),
             Self::CallRuntime { dst, .. } => *dst,
-            Self::StoreSlot { .. } | Self::Drop { .. } | Self::Safepoint { .. } => None,
+            Self::LoadGlobal { dst, .. } => Some(*dst),
+            Self::StoreSlot { .. }
+            | Self::StoreGlobal { .. }
+            | Self::Drop { .. }
+            | Self::Safepoint { .. } => None,
         }
     }
 
@@ -263,14 +293,19 @@ impl IrInst {
             | Self::ConstBool { .. }
             | Self::ConstNone { .. }
             | Self::LoadSlot { .. }
+            | Self::LoadGlobal { .. }
             | Self::Safepoint { .. } => {}
-            Self::StoreSlot { src, .. } | Self::Drop { src } => f(*src),
+            Self::StoreSlot { src, .. } | Self::Drop { src } | Self::StoreGlobal { src, .. } => {
+                f(*src)
+            }
             Self::UnboxInt { src, .. } | Self::ToBool { src, .. } => f(*src),
             Self::CheckedIntOp { lhs, rhs, .. } | Self::IntCompare { lhs, rhs, .. } => {
                 f(*lhs);
                 f(*rhs);
             }
-            Self::CallRuntime { args, .. } | Self::CallSelf { args, .. } => {
+            Self::CallRuntime { args, .. }
+            | Self::CallSelf { args, .. }
+            | Self::CallGlobal { args, .. } => {
                 for arg in args {
                     f(*arg);
                 }
@@ -287,6 +322,9 @@ impl IrInst {
             | Self::ToBool { on_fail, .. }
             | Self::CallRuntime { on_fail, .. }
             | Self::CallSelf { on_fail, .. }
+            | Self::LoadGlobal { on_fail, .. }
+            | Self::StoreGlobal { on_fail, .. }
+            | Self::CallGlobal { on_fail, .. }
             | Self::Safepoint { on_fail, .. } => Some(*on_fail),
             _ => None,
         }
@@ -410,7 +448,10 @@ impl JitIr {
         if self.blocks.is_empty() {
             return Err("IR has no entry block".into());
         }
-        if self.entry_block().is_some_and(|b| b.start_pc != self.entry_pc) {
+        if self
+            .entry_block()
+            .is_some_and(|b| b.start_pc != self.entry_pc)
+        {
             return Err("entry block start_pc must equal entry_pc".into());
         }
         if self.reg_count == 0 && !self.blocks.is_empty() {
@@ -570,6 +611,33 @@ impl fmt::Display for JitIr {
                         writeln!(
                             f,
                             "    {dst} = call.self({}) else {on_fail}",
+                            args.join(", ")
+                        )?;
+                    }
+                    IrInst::LoadGlobal {
+                        dst,
+                        idx,
+                        pc,
+                        on_fail,
+                    } => writeln!(f, "    {dst} = load.global {idx} @pc{pc} else {on_fail}")?,
+                    IrInst::StoreGlobal {
+                        idx,
+                        src,
+                        pc,
+                        on_fail,
+                    } => writeln!(f, "    store.global {idx}, {src} @pc{pc} else {on_fail}")?,
+                    IrInst::CallGlobal {
+                        dst,
+                        args,
+                        global_idx,
+                        site,
+                        pc,
+                        on_fail,
+                    } => {
+                        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+                        writeln!(
+                            f,
+                            "    {dst} = call.global {global_idx} (site {site}) @pc{pc}({}) else {on_fail}",
                             args.join(", ")
                         )?;
                     }

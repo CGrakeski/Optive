@@ -98,6 +98,9 @@ pub struct SharedGc {
     pub total_cleared: AtomicUsize,
     /// 并行 marker 线程数（concurrent 模式；含协调线程本地工作）。
     marker_threads: usize,
+    /// JIT 绑定纪元（M2）：全局函数/全局槽绑定或编译状态变化时递增。
+    /// 所有共享同一 GC 的 worker 看到同一纪元，用于失效原生调用点 IC。
+    jit_epoch: AtomicU64,
 }
 
 impl Default for SharedGc {
@@ -143,7 +146,28 @@ impl SharedGc {
             total_collect_ns: AtomicU64::new(0),
             total_cleared: AtomicUsize::new(0),
             marker_threads: markers.max(1),
+            jit_epoch: AtomicU64::new(0),
         }
+    }
+
+    /// 当前 JIT 绑定纪元（供内联缓存校验）。
+    #[inline]
+    #[must_use]
+    pub fn jit_epoch(&self) -> u64 {
+        self.jit_epoch.load(Ordering::Acquire)
+    }
+
+    /// 递增 JIT 绑定纪元，使所有已解析的绑定缓存失效。
+    #[inline]
+    pub fn bump_jit_epoch(&self) {
+        self.jit_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// 指向纪元计数的裸指针（native 代码以 `atomic_load` 读取）。
+    #[inline]
+    #[must_use]
+    pub fn jit_epoch_ptr(&self) -> *mut u64 {
+        std::ptr::from_ref(&self.jit_epoch).cast_mut().cast::<u64>()
     }
 
     /// 一次成功收集结束后记账（由 `Vm::gc_collect` 调用）。

@@ -1,4 +1,4 @@
-//! JIT 运行时 helper 与宿主桥接的 C ABI 边界（M1）。
+//! JIT 运行时 helper 与宿主桥接的 C ABI 边界（M2）。
 //!
 //! helper 在 JIT 代码里以普通 native call 调用，语义是「能以内联值表示就返回
 //! 结果，否则返回 [`JIT_BAIL`] 触发回退解释器」：错误、异常、挂起、精确数值
@@ -14,6 +14,12 @@ pub const SYM_RT_BINARY: &str = "optive_jit_rt_binary";
 pub const SYM_RT_UNARY: &str = "optive_jit_rt_unary";
 /// helper 导出符号名。
 pub const SYM_SAFEPOINT: &str = "optive_jit_safepoint";
+/// 全局读取 helper：`(ctx, idx) -> JitVal | JIT_BAIL`。
+pub const SYM_RT_LOAD_GLOBAL: &str = "optive_jit_rt_load_global";
+/// 全局写入 helper：`(ctx, idx, val) -> 0 成功 | 1 回退`。
+pub const SYM_RT_STORE_GLOBAL: &str = "optive_jit_rt_store_global";
+/// 调用点 IC 慢路径解析：`(ctx, site, global_idx, argc) -> *const JitCallTarget | 0`。
+pub const SYM_RT_RESOLVE_CALL: &str = "optive_jit_rt_resolve_call";
 
 /// 二元运算 helper：`(ctx, sym, a, b) -> JitVal | JIT_BAIL`。
 ///
@@ -86,4 +92,72 @@ pub unsafe extern "C" fn jit_rt_safepoint(ctx: *mut JitCtx, work: u64) -> u64 {
     // SAFETY: 同 [`jit_rt_binary`]。
     let vm = unsafe { &mut *(ctx.vm as *mut Vm) };
     u64::from(vm.jit_safepoint(work))
+}
+
+/// 读取全局槽/名字绑定并转成内联 `JitVal`；不可内联或出错时返回 `JIT_BAIL`
+/// （由解释器在该字节码 PC 重新执行以给出精确语义/错误）。
+///
+/// # Safety
+/// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
+pub unsafe extern "C" fn jit_rt_load_global(ctx: *mut JitCtx, idx: u64) -> u64 {
+    let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
+        return JIT_BAIL;
+    };
+    if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
+        return JIT_BAIL;
+    }
+    let Ok(idx) = usize::try_from(idx) else {
+        return JIT_BAIL;
+    };
+    // SAFETY: 同 [`jit_rt_binary`]。
+    let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
+    vm.jit_load_global(ctx, idx).unwrap_or(JIT_BAIL)
+}
+
+/// 写入全局槽/名字绑定（值必须是内联 `JitVal`）；返回 0 成功，1 回退。
+///
+/// # Safety
+/// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
+pub unsafe extern "C" fn jit_rt_store_global(ctx: *mut JitCtx, idx: u64, val: u64) -> u64 {
+    let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
+        return 1;
+    };
+    if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
+        return 1;
+    }
+    let Ok(idx) = usize::try_from(idx) else {
+        return 1;
+    };
+    // SAFETY: 同 [`jit_rt_binary`]。
+    let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
+    u64::from(!vm.jit_store_global(ctx, idx, val))
+}
+
+/// 解析 `CallGlobal` 调用点并更新 IC 槽；成功返回稳定存储的
+/// [`super::values::JitCallTarget`] 指针，失败返回 0（调用点回退解释器）。
+///
+/// # Safety
+/// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
+pub unsafe extern "C" fn jit_rt_resolve_call(
+    ctx: *mut JitCtx,
+    site: u64,
+    global_idx: u64,
+    argc: u64,
+) -> u64 {
+    let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
+        return 0;
+    };
+    if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
+        return 0;
+    }
+    let (Ok(site), Ok(global_idx), Ok(argc)) = (
+        usize::try_from(site),
+        usize::try_from(global_idx),
+        usize::try_from(argc),
+    ) else {
+        return 0;
+    };
+    // SAFETY: 同 [`jit_rt_binary`]。
+    let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
+    vm.jit_resolve_call_global(ctx, site, global_idx, argc)
 }
