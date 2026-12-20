@@ -373,6 +373,9 @@ pub struct JitVmState {
     pub script_jit: Option<Arc<crate::opcode::FunctionObject>>,
     /// 是否已经尝试过脚本 OSR 编译（无论成功失败都只尝试一次）。
     pub script_jit_attempted: bool,
+    /// 顶层脚本采样已变热：编译推迟到下次 `run()` 入口（pc==0），
+    /// 避免单次 run 在循环中途编译却永远无法切入的白付成本。
+    pub script_jit_hot: bool,
     /// 每个 native 帧的有效模块全局环境（下标 = 帧深度）。
     pub(crate) frame_envs: Vec<Option<Arc<crate::opcode::ModuleGlobalEnv>>>,
 }
@@ -406,6 +409,7 @@ impl JitVmState {
             frame_capacity: JIT_INITIAL_FRAME_CAPACITY,
             script_jit: None,
             script_jit_attempted: false,
+            script_jit_hot: false,
             frame_envs: Vec::new(),
         }
     }

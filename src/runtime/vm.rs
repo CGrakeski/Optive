@@ -1424,7 +1424,9 @@ impl Vm {
         let became_hot = match current {
             Some(ref func) => func.jit.sample(pc, self.jit.config.loop_sample_threshold),
             None => {
-                self.maybe_compile_script();
+                // 顶层脚本变热：只登记意图，编译推迟到下一次 run() 入口（pc==0）。
+                // 采样点 pc 已在循环中途，本轮 run 无法再切入 native，此刻编译纯属浪费。
+                self.jit.script_jit_hot = true;
                 return;
             }
         };
@@ -3285,6 +3287,10 @@ impl Vm {
         self.protocols.extend(program.protocols);
         self.globals
             .insert("__package__".into(), Value::Text("__main__".into()));
+        // 换程序后旧脚本的 OSR 产物与采样意图全部失效，避免切入上一份字节码。
+        self.jit.script_jit = None;
+        self.jit.script_jit_attempted = false;
+        self.jit.script_jit_hot = false;
         self.pc = 0;
         // REPL 多次 load：热 Store 可能只写平行槽；重建表前刷入 SharedMap，
         // 否则下一行读到 NewVar 的 none（如 `acc = acc + 5`）。
@@ -5848,6 +5854,11 @@ impl Vm {
 
     pub fn run(&mut self) -> Result<Value> {
         self.fail_if_host_cancelled()?;
+        // 脚本 OSR 仅在入口（pc==0）编译：上一轮采样变热登记的意图在这里兑现，
+        // 编译完即可从入口切入 native。单次 run 的场景永远不会走到这里，零额外成本。
+        if self.jit.script_jit_hot && self.pc == 0 && self.jit.script_jit.is_none() {
+            self.maybe_compile_script();
+        }
         if let Some(result) = self.try_jit_script_call() {
             return result;
         }

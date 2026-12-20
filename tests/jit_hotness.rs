@@ -143,3 +143,55 @@ fn coverage_active_disables_native_entry() {
         "coverage must disable JIT entry: {stats:?}"
     );
 }
+
+const TOP_LEVEL_LOOP: &str = r#"
+var sum = 0
+loop (100000) { sum = sum + 1 }
+sum
+"#;
+
+#[test]
+fn script_osr_defers_compilation_to_next_run_entry() {
+    // 单次 run：采样变热但编译推迟到入口，本轮不应该编译，也不该进入 native。
+    let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
+    let program = optive::compile(TOP_LEVEL_LOOP).expect("compile");
+    vm.load_program(program).expect("load");
+    let value = vm.run().expect("run");
+    assert_eq!(value.display_string(), "100000");
+    let stats = vm.jit_stats();
+    assert!(stats.samples >= 1, "sampling should have fired: {stats:?}");
+    assert_eq!(
+        stats.compiled, 0,
+        "single run must not pay OSR compile cost: {stats:?}"
+    );
+    assert_eq!(stats.enters, 0, "single run cannot enter native: {stats:?}");
+
+    // VM 复用：第二次 run 从入口兑现编译意图并切入 native。
+    vm.reset_execution();
+    let value = vm.run().expect("run2");
+    assert_eq!(value.display_string(), "100000");
+    let stats = vm.jit_stats();
+    assert!(
+        stats.compiled >= 1,
+        "reuse run should compile OSR: {stats:?}"
+    );
+    assert!(
+        stats.enters >= 1,
+        "reuse run should enter native: {stats:?}"
+    );
+}
+
+#[test]
+fn load_program_invalidates_script_osr() {
+    // 换程序后旧的脚本 OSR 产物必须失效，不能切入上一份字节码。
+    let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
+    vm.load_program(optive::compile(TOP_LEVEL_LOOP).expect("compile1"))
+        .expect("load1");
+    vm.run().expect("run1"); // 采样变热，登记意图
+    assert!(vm.jit_stats().samples >= 1);
+
+    vm.load_program(optive::compile("var x = 7\nx").expect("compile2"))
+        .expect("load2");
+    let value = vm.run().expect("run2");
+    assert_eq!(value.display_string(), "7");
+}
