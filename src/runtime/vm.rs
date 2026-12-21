@@ -3634,6 +3634,10 @@ impl Vm {
             let Some(sv) = self.script_fast_slot(local).map(StackVal::copy_imm) else {
                 continue;
             };
+            // 未执行的循环/分支里的脚本快局部保持 Empty：不要把未绑定名字刷成 none。
+            if matches!(sv, StackVal::Empty) {
+                continue;
+            }
             if global >= self.script_globals.len() {
                 continue;
             }

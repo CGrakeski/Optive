@@ -41,3 +41,33 @@ fn integer_fast_stores_cannot_modify_constants() {
     let mut vm = Vm::with_workers(1);
     assert!(optive::run_source_in_vm(&mut vm, "let n=1\nn=n+1", "<integer-stores>").is_err());
 }
+
+#[test]
+fn loop_body_var_uses_script_fast_frame() {
+    use optive::opcode::Instruction;
+    let src = "var total = 0\nloop (3) {\n    var j = 0\n    loop (3) {\n        total = total + j\n        j = j + 1\n    }\n}\ntotal";
+    let program = optive::compile(src).expect("compile nested loop");
+    assert!(
+        program
+            .code
+            .iter()
+            .all(|ins| !matches!(ins, Instruction::LoadGlobal(_))),
+        "loop var should be compiled as a fast local: {:?}",
+        program.code
+    );
+    assert!(
+        program
+            .code
+            .iter()
+            .any(|ins| matches!(ins, Instruction::LoadFast(_))),
+        "expected fast local loads: {:?}",
+        program.code
+    );
+    assert_eq!(evaluate(src), "9");
+    assert_eq!(evaluate("loop (1) { var j = 7 }\nj"), "7");
+}
+
+#[test]
+fn unexecuted_loop_var_reads_as_none() {
+    assert_eq!(evaluate("loop (0) { var y = 1 }\ny"), "none");
+}

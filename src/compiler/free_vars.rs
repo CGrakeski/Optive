@@ -675,14 +675,15 @@ fn note_var(name: &str, locals: &HashMap<String, ()>, free: &mut HashSet<String>
     }
 }
 
-/// 顶层 `let`/`var`（非 `const`）中，从未被本单元任意函数/`do` 以自由变量引用的名字。
+/// 脚本作用域 `var`（顶层及顶层循环/条件等不创建运行时作用域的块内声明）中，
+/// 从未被本单元任意函数/`do` 以自由变量引用的名字。
 /// 这些名字可编成脚本快局部；被引用的仍走全局，供闭包与模块导出看见中间状态。
 #[must_use]
 pub fn unescaped_script_var_names(program: &Program) -> Vec<String> {
     let mut declared = Vec::new();
     let mut seen = HashSet::new();
     for located in &program.stmts {
-        collect_top_level_var_names(&located.stmt, &mut declared, &mut seen);
+        collect_script_scope_var_names(&located.stmt, &mut declared, &mut seen);
     }
     if declared.is_empty() {
         return declared;
@@ -692,17 +693,83 @@ pub fn unescaped_script_var_names(program: &Program) -> Vec<String> {
     declared
 }
 
-fn collect_top_level_var_names(stmt: &Stmt, out: &mut Vec<String>, seen: &mut HashSet<String>) {
-    if let Stmt::VarDecl {
-        is_const: false,
-        is_var: true,
-        name,
-        ..
-    } = stmt
-    {
-        if seen.insert(name.clone()) {
-            out.push(name.clone());
+fn collect_script_scope_var_names(
+    stmt: &Stmt,
+    out: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) {
+    match stmt {
+        Stmt::VarDecl {
+            is_const: false,
+            is_var: true,
+            name,
+            ..
+        } => {
+            if seen.insert(name.clone()) {
+                out.push(name.clone());
+            }
         }
+        // 这些控制流块在脚本顶层不发射 `EnterScope`，块内 `var` 与顶层同属脚本绑定；
+        // 显式 `{}` 语句块、`with`、`for` 体以及函数等会创建独立作用域，不能提升。
+        Stmt::If {
+            then_block,
+            elifs,
+            else_block,
+            ..
+        } => {
+            for located in then_block {
+                collect_script_scope_var_names(&located.stmt, out, seen);
+            }
+            for (_, block) in elifs {
+                for located in block {
+                    collect_script_scope_var_names(&located.stmt, out, seen);
+                }
+            }
+            if let Some(block) = else_block {
+                for located in block {
+                    collect_script_scope_var_names(&located.stmt, out, seen);
+                }
+            }
+        }
+        Stmt::While { body, .. } | Stmt::Loop { body, .. } => {
+            for located in body {
+                collect_script_scope_var_names(&located.stmt, out, seen);
+            }
+        }
+        Stmt::Try {
+            body,
+            catches,
+            else_block,
+        } => {
+            for located in body {
+                collect_script_scope_var_names(&located.stmt, out, seen);
+            }
+            for clause in catches {
+                for located in &clause.body {
+                    collect_script_scope_var_names(&located.stmt, out, seen);
+                }
+            }
+            if let Some(block) = else_block {
+                for located in block {
+                    collect_script_scope_var_names(&located.stmt, out, seen);
+                }
+            }
+        }
+        Stmt::Match {
+            cases, else_block, ..
+        } => {
+            for case in cases {
+                for located in &case.body {
+                    collect_script_scope_var_names(&located.stmt, out, seen);
+                }
+            }
+            if let Some(block) = else_block {
+                for located in block {
+                    collect_script_scope_var_names(&located.stmt, out, seen);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
@@ -1190,6 +1257,41 @@ mod tests {
     fn nested_func_escapes_top_level_name() {
         assert_eq!(
             unescaped("var n = 1\nfunc f() { return n }\nn = 2\nf()\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn loop_body_var_is_unescaped_when_not_captured() {
+        assert_eq!(
+            unescaped(
+                "var total = 0\nloop (3) {\n  var j = 0\n  loop (3) { total = total + j }\n}\ntotal\n"
+            ),
+            vec!["total".to_string(), "j".to_string()]
+        );
+        assert_eq!(
+            unescaped("var c = 0\nif (c == 0) { var k = 1 }\nk\n"),
+            vec!["c".to_string(), "k".to_string()]
+        );
+    }
+
+    #[test]
+    fn loop_body_var_captured_by_nested_func_stays_global() {
+        assert_eq!(
+            unescaped("loop (1) { var j = 2 }\nfunc f() { return j }\nf()\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn scoped_blocks_do_not_promote_inner_var() {
+        assert_eq!(unescaped("{ var m = 1 }\n"), Vec::<String>::new());
+        assert_eq!(
+            unescaped("for (x in [1, 2]) { var y = x }\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            unescaped("with (ctx) { var z = 1 }\n"),
             Vec::<String>::new()
         );
     }
