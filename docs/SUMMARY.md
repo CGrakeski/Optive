@@ -13,12 +13,10 @@
 - [C FFI：本机库互操作](user/c-ffi.md)
 - [Python 双向互操作](user/python.md)
 - [标准库手册](user/stdlib.md)
-- [API 签名参考表](dev/api-signatures.md)
 - [包管理与能力](user/packages.md)
 - [文件与构建产物](user/file-formats.md)
 - [并发、异常与能力](user/concurrency.md)
 - [宏与高级特性](user/macros.md)
-- [Token 宏设计参考](design-token-macros.md)
 - [LSP 编辑器支持](user/lsp.md)
 - [DAP 调试](user/dap.md)
 - [安全与信任边界](user/security.md)
@@ -37,8 +35,9 @@
 - [模块运行时与环境](dev/module-runtime.md)
 - [调度器与并发实现](dev/scheduler.md)
 - [GC、字节码缓存与生命周期](dev/gc-cache.md)
+- [JIT 编译层与 AOT 路线](dev/jit.md)
 - [解释器内部 API](dev/api.md)
-- [JIT 与 AOT 任务交接](dev/jit-handoff.md)
+- [API 签名参考表](dev/api-signatures.md)
 
 # 开发与扩展
 
@@ -48,8 +47,11 @@
 - [扩展控制流](dev/extend/extend-control-flow.md)
 - [CLI、LSP、DAP 与 RPC](tools.md)
 - [解释器开发练习](tutorial/README.md)
+- [编辑器集成开发](vscode-extension.md)
 - [贡献、测试与故障定位](dev/contributing.md)
 - [版本发布清单](dev/release.md)
+- [Token 宏设计参考](design-token-macros.md)
+- [运行时加固记录](runtime-hardening-progress.md)
 
 # 源码速查
 
@@ -66,4 +68,3 @@
 - [DAP 实现速查](dev/quick-ref/dap.md)
 - [Customization Packs](dev/quick-ref/custom-packs.md)
 - [Customization Packs 教程](dev/quick-ref/custom-tutorial.md)
-- [VS Code 扩展实现](vscode-extension.md)

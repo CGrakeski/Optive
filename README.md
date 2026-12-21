@@ -6,6 +6,8 @@ Optive 是一门动态、表达式优先的脚本语言，使用 `.tive` 作为�
 
 语言提供渐进式类型、精确数值、支持继承的 `struct`、`variant`、宏、模块与 Git 包依赖；并发使用 `go` / `await`，标准库包含 HTTP、网络、SQLite，以及 C FFI 和 Python 双向互操作。`struct` 承担类的角色，函数无需 `async` 声明即可进入任务。
 
+执行层由字节码解释器与 T1 baseline JIT 组成：热函数与顶层简单循环默认在 `feat/jit` 分支按热点编译为 native，遇到无法内联的值或异常路径时回退解释器；`OPTIVE_JIT=off` 可强制解释执行，语义保持一致。
+
 ```tive
 func total(price, count) { price * count }
 
@@ -84,6 +86,7 @@ python tools/build-python-backend.py --release
 - [外部语言互操作](docs/user/python.md)：Python 环境、双向调用与对象生命周期；本机动态库另见 [C FFI](docs/user/c-ffi.md)；
 - [设计沿革](docs/user/design-history.md)：项目起源、命名变化和主要语言取舍；
 - [解释器开发手册](docs/dev/architecture.md)：前端、编译器、VM、GC、调度器和扩展流程；
+- [JIT 编译层与 AOT 路线](docs/dev/jit.md)：T1 baseline 配置、可编译范围、回退不变量与后续里程碑；
 - [安全与故障排查](docs/user/security.md)：运行第三方代码的边界、常见错误与恢复办法；
 - [贡献与测试](docs/dev/contributing.md)：开发工作流、测试选择和提交前检查；
 - [工具说明](tools/README.md)：仓库内辅助工具。

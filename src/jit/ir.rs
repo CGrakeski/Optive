@@ -105,6 +105,13 @@ pub enum RuntimeSymbol {
     Ge = 11,
     Neg = 12,
     Not = 13,
+    BitAnd = 14,
+    BitOr = 15,
+    BitXor = 16,
+    LShift = 17,
+    RShift = 18,
+    Invert = 19,
+    TruthyNot = 20,
 }
 
 impl RuntimeSymbol {
@@ -125,13 +132,23 @@ impl RuntimeSymbol {
             Self::Ge => "rt.ge",
             Self::Neg => "rt.neg",
             Self::Not => "rt.not",
+            Self::BitAnd => "rt.bitand",
+            Self::BitOr => "rt.bitor",
+            Self::BitXor => "rt.bitxor",
+            Self::LShift => "rt.lshift",
+            Self::RShift => "rt.rshift",
+            Self::Invert => "rt.invert",
+            Self::TruthyNot => "rt.truthy_not",
         }
     }
 
     /// 该符号是否为一元运算。
     #[must_use]
     pub const fn is_unary(self) -> bool {
-        matches!(self, Self::Neg | Self::Not)
+        matches!(
+            self,
+            Self::Neg | Self::Not | Self::Invert | Self::TruthyNot
+        )
     }
 
     /// 由 helper 传入的编码还原符号；未知编码返回 `None`。
@@ -152,6 +169,13 @@ impl RuntimeSymbol {
             11 => Self::Ge,
             12 => Self::Neg,
             13 => Self::Not,
+            14 => Self::BitAnd,
+            15 => Self::BitOr,
+            16 => Self::BitXor,
+            17 => Self::LShift,
+            18 => Self::RShift,
+            19 => Self::Invert,
+            20 => Self::TruthyNot,
             _ => return None,
         })
     }
@@ -315,6 +339,33 @@ impl IrInst {
         }
     }
 
+    /// 遍历本指令读取的虚拟寄存器（可变版本，供 IR 优化改写引用）。
+    pub fn for_each_use_mut(&mut self, mut f: impl FnMut(&mut VReg)) {
+        match self {
+            Self::ConstInt { .. }
+            | Self::ConstBool { .. }
+            | Self::ConstNone { .. }
+            | Self::LoadSlot { .. }
+            | Self::LoadGlobal { .. }
+            | Self::Safepoint { .. } => {}
+            Self::StoreSlot { src, .. } | Self::Drop { src } | Self::StoreGlobal { src, .. } => {
+                f(src)
+            }
+            Self::UnboxInt { src, .. } | Self::ToBool { src, .. } => f(src),
+            Self::CheckedIntOp { lhs, rhs, .. } | Self::IntCompare { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            Self::CallRuntime { args, .. }
+            | Self::CallSelf { args, .. }
+            | Self::CallGlobal { args, .. } => {
+                for arg in args {
+                    f(arg);
+                }
+            }
+        }
+    }
+
     /// 本指令引用的回退点。
     #[must_use]
     pub fn bailout(&self) -> Option<BailoutId> {
@@ -369,6 +420,22 @@ impl Terminator {
             Self::Return { value } => {
                 if let Some(value) = value {
                     f(*value);
+                }
+            }
+        }
+    }
+
+    pub fn for_each_use_mut(&mut self, mut f: impl FnMut(&mut VReg)) {
+        match self {
+            Self::Jump(_) | Self::Bailout(_) => {}
+            Self::Branch { cond, .. } => f(cond),
+            Self::BranchInt { lhs, rhs, .. } => {
+                f(lhs);
+                f(rhs);
+            }
+            Self::Return { value } => {
+                if let Some(value) = value {
+                    f(value);
                 }
             }
         }

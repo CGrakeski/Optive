@@ -554,6 +554,47 @@ fib(20)
     }
 }
 
+/// LoadGlobal 内联缓存：稳定期间 native 快路径命中不调用 helper；
+/// 任意全局写入推进 `global_epoch` 后缓存失效并在下一次读取重新解析。
+#[test]
+fn load_global_native_ic_hits_and_invalidates_on_write() {
+    let source = r#"
+var g = 7
+func read_g() { return g }
+var i = 0
+var sum = 0
+while (i < 40) {
+    sum = sum + read_g()
+    i = i + 1
+}
+let before = sum
+g = 99
+var j = 0
+var tail = 0
+while (j < 10) {
+    tail = tail + read_g()
+    j = j + 1
+}
+[before, tail, read_g()]
+"#;
+    let expected = eval_in_mode(source, JitMode::Off);
+    assert_eq!(expected.as_deref(), Ok("[280, 990, 99]"));
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(source, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for global IC");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert_eq!(
+            stats.bails, 0,
+            "global IC reads should stay native: {stats:?}"
+        );
+        assert!(
+            stats.global_ic_misses >= 2,
+            "expected slow-path fills before/after write: {stats:?}"
+        );
+    }
+}
+
 /// M2 修复：`%` / `/` 的内联整数快路径保持 Python 风格余数、精确整除与
 /// 慢路径回退语义（非整商 / 除零 / 非内联输入）三态一致。
 #[test]
@@ -644,5 +685,162 @@ divv(1, 0)
         assert_eq!(result, expected_err, "mode {mode:?} diverged error");
         assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
         assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+}
+
+/// 一元运算（取负、按位取反、严格布尔 `!`、真值 `not`）与整数位运算的
+/// 内联快路径：纯内联输入不应回退，边界/错误路径仍与解释器一致。
+#[test]
+fn unary_and_bitwise_fast_paths_match_modes() {
+    let source = r#"
+func jit_neg(x) { return -x }
+func jit_inv(x) { return ~x }
+func jit_strict_not(x) { return !x }
+func jit_truthy_not(x) { return not x }
+var i = 0
+var acc = 0
+var flag = false
+while (i < 64) {
+    let n = i - 32
+    acc = acc + jit_neg(n) + jit_inv(n)
+    flag = jit_strict_not(i % 2 == 0)
+    i = i + 1
+}
+[
+    acc,
+    flag,
+    jit_truthy_not(0),
+    jit_truthy_not(5),
+    jit_truthy_not(true),
+    jit_truthy_not(false),
+    jit_truthy_not(none),
+]
+"#;
+    let expected = eval_in_mode(source, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(source, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for unary ops");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert_eq!(
+            stats.bails, 0,
+            "inline unary inputs should not bail: {stats:?}"
+        );
+    }
+
+    let bitwise = r#"
+func bitops(a, b) {
+    return (a & b) + (a | b) + (a ^ b) + (a << b) + (a >> b)
+}
+var i = 0
+var acc = 0
+while (i < 64) {
+    acc = acc + bitops(i, i % 4)
+    i = i + 1
+}
+acc
+"#;
+    let expected = eval_in_mode(bitwise, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(bitwise, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for bitwise ops");
+        assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert_eq!(
+            stats.bails, 0,
+            "small inline bitwise/shift inputs should not bail: {stats:?}"
+        );
+    }
+}
+
+/// 溢出、超大移位与非布尔 `!`：快路径必须退到 helper/解释器并保持结果或错误文本。
+#[test]
+fn unary_and_bitwise_edge_cases_match_modes() {
+    let neg_edge = r#"
+func jit_neg(x) { return -x }
+var i = 0
+var s = 0
+while (i < 20) {
+    s = s + jit_neg(i)
+    i = i + 1
+}
+[jit_neg(-4611686018427387904), jit_neg(4611686018427387903), s]
+"#;
+    let expected = eval_in_mode(neg_edge, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(neg_edge, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for neg edge");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    let shift_edge = r#"
+func jit_shl(a, b) { return a << b }
+func jit_shr(a, b) { return a >> b }
+var i = 0
+var s = 0
+while (i < 20) {
+    s = s + jit_shl(1, i % 4) + jit_shr(-7, i % 3)
+    i = i + 1
+}
+[
+    jit_shl(1, 62),
+    jit_shl(1, 63),
+    jit_shl(0, 64),
+    jit_shl(-1, 2),
+    jit_shr(-1, 70),
+    jit_shr(7, 90),
+    s,
+]
+"#;
+    let expected = eval_in_mode(shift_edge, JitMode::Off);
+    assert!(expected.is_ok(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(shift_edge, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for shift edge");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    let wrong_not = r#"
+func jit_strict_not(x) { return !x }
+var i = 0
+var flag = true
+while (i < 20) {
+    flag = jit_strict_not(true)
+    i = i + 1
+}
+jit_strict_not(0)
+"#;
+    let expected = eval_in_mode(wrong_not, JitMode::Off);
+    assert!(expected.is_err(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(wrong_not, mode);
+        assert_eq!(result, expected, "mode {mode:?} diverged for !int error");
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+    }
+
+    let negative_shift = r#"
+func jit_shl(a, b) { return a << b }
+var i = 0
+var s = 0
+while (i < 20) {
+    s = s + jit_shl(1, 3)
+    i = i + 1
+}
+jit_shl(1, -1)
+"#;
+    let expected = eval_in_mode(negative_shift, JitMode::Off);
+    assert!(expected.is_err(), "{expected:?}");
+    for mode in [JitMode::Baseline, JitMode::Auto] {
+        let (result, stats) = eval_in_mode_with_stats(negative_shift, mode);
+        assert_eq!(
+            result, expected,
+            "mode {mode:?} diverged for negative shift error"
+        );
+        assert!(stats.enters >= 1, "mode {mode:?}: {stats:?}");
     }
 }

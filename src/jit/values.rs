@@ -98,8 +98,9 @@ pub fn is_valid(v: u64) -> bool {
     is_int(v) || matches!(v, JIT_NONE | JIT_FALSE | JIT_TRUE)
 }
 
-/// native JIT 代码入口签名。
-pub type JitEntryFn = extern "C" fn(ctx: *mut JitCtx) -> u64;
+/// native JIT 代码入口签名：`(ctx, kind)`，`kind` 为本帧入口类型（`JIT_FRAME_*`）。
+/// 帧序言把 `(func_id << 3) | kind` 写入 `ctx.funcs[depth]` 供回退物化识别来源。
+pub type JitEntryFn = extern "C" fn(ctx: *mut JitCtx, kind: u64) -> u64;
 
 /// native 帧入口类型：来自 `CallSelf` 自递归。
 pub const JIT_FRAME_SELF: u64 = 1;
@@ -120,7 +121,8 @@ pub struct JitCallIc {
     pub _pad: [u64; 2],
 }
 
-/// 内联缓存槽字节大小（native 代码按 `site * JIT_CALL_IC_SIZE` 寻址）。
+/// 内联缓存槽字节大小（native 代码按 `site * JIT_CALL_IC_SIZE` 寻址；
+/// 调用点 IC 与全局访问 IC 共用该槽宽）。
 pub const JIT_CALL_IC_SIZE: u64 = 32;
 
 impl JitCallIc {
@@ -174,10 +176,9 @@ pub struct JitCtx {
     pub lens: *mut u64,
     /// 每帧 `CallSelf` 实参数（用于物化调用链）。
     pub argcs: *mut u64,
-    /// 每帧的编译函数 ID（由被调帧序言写入，宿主据此物化解释器帧）。
+    /// 每帧的编译函数 ID（由被调帧序言写入，`(func_id << 3) | kind`，
+    /// 低 3 位携带本帧入口类型 `JIT_FRAME_*`）。
     pub funcs: *mut u64,
-    /// 每帧的入口类型（`JIT_FRAME_*`；调用方在进入子帧前写入）。
-    pub kinds: *mut u64,
     /// 调用点内联缓存基址（`max_site * JIT_CALL_IC_SIZE` 字节）。
     pub call_ic: *mut u8,
     /// 指向共享 JIT 绑定纪元（`AtomicU64` 位模式）；native 代码按原子读校验 IC。
@@ -202,6 +203,11 @@ pub struct JitCtx {
     pub tick: u64,
 }
 
+// SAFETY: JitCtx 的原始指针只指向所属 Vm 的 scratch / IC 缓冲或共享 GC
+// 纪元，且只在 `&mut Vm` 的 native 调用期间经由该 Vm 串行使用；不跨线程
+// 共享同一 Vm 的 JIT 运行态，但允许 Vm 本身像引入 JIT 前一样在线程间移动。
+unsafe impl Send for JitCtx {}
+
 impl JitCtx {
     /// 创建全零上下文（由宿主填写指针与容量后调用 native 入口）。
     #[must_use]
@@ -214,7 +220,6 @@ impl JitCtx {
             lens: std::ptr::null_mut(),
             argcs: std::ptr::null_mut(),
             funcs: std::ptr::null_mut(),
-            kinds: std::ptr::null_mut(),
             call_ic: std::ptr::null_mut(),
             epoch_ptr: std::ptr::null_mut(),
             global_epoch_ptr: std::ptr::null_mut(),

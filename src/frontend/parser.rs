@@ -2440,6 +2440,7 @@ impl Parser {
                 | TokenKind::LBrace
                 | TokenKind::Minus
                 | TokenKind::Bang
+                | TokenKind::Tilde
                 | TokenKind::KwNot
                 | TokenKind::KwMatch
                 | TokenKind::KwSelect

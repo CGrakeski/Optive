@@ -56,7 +56,7 @@ Python 双向互操作的完整配置与语义见 [Python 用户指南](../docs/
 
 ## 运行时验证工具
 
-- `cargo run --bin api-reference` 更新 [API 签名表](../docs/api-signatures.md)，追加 `-- --check` 仅检查是否过期。
+- `cargo run --bin api-reference` 更新 [API 签名表](../docs/dev/api-signatures.md)，追加 `-- --check` 仅检查是否过期。
 - `cargo run --bin fuzz-corpus` 为 `.tivc`、`.tivi`、`.tivb` 生成合法 fuzz 种子；目标和运行命令见 [fuzz 说明](fuzz/README.md)。
 - `python tools/runtime-cost-report.py` 使用 release 可执行文件报告进程启动至退出的延迟、吞吐和峰值子进程 RSS，原始采样保存在 `target/runtime-cost.json`。可用 `--binary` 和 `--samples` 指定其他构建及采样次数；该报告不设跨机器耗时门槛。
 - `.github/workflows/runtime-hardening.yml` 提供 feature/GC/release 回归，以及 Linux 定时 fuzz 和 ASan 专项。

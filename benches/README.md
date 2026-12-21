@@ -43,23 +43,24 @@ M:N 与这组核相关的运行时：独占 CPU `go` 不再每 8192 tick 切纤�
 
 ```bash
 cargo bench --bench optive -- primes_to_100001
-python docs/OptiveDocs/_bench/bench_python_fair.py
+python tools/python-language-compare.py
 ```
 
-Python 对照：`bench_python_fair.py`（`timeit`，同一奇数轮转，π=9592）。`bench_python.py` / `bench_python_parallel.py` 仍是 `2..50001` 切块，**不是**同一组核。
+Python 对照：`tools/python-language-compare.py`（`timeit`，同一奇数轮转，π=9592）；整进程启动对照用 `tools/startup-language-compare.py`。
 
 ## Regression
 
 `tests/bench_regression.rs` runs small kernels under a generous wall-clock ceiling so CI catches catastrophic slowdowns, not micro-jitter.
 
-当前 `feat/jit` 分支默认 `JIT=auto`，上述 Criterion 基准默认在 JIT 下运行（顶层脚本循环仍由解释器执行，热点函数达到阈值后进入 JIT）。做解释器/JIT 对照时显式关闭或固定模式：
+当前 `feat/jit` 分支默认 `OPTIVE_JIT=auto`，上述 Criterion 基准默认在 JIT 下运行：热函数达到阈值后进入 T1 native；顶层简单脚本在循环采样变热后，于下一次 `run()` 入口通过脚本 OSR 进入 native。做解释器/JIT 对照时显式关闭或固定模式：
 
 ```bash
 OPTIVE_JIT=off cargo bench --bench optive -- <filter>
 OPTIVE_JIT=baseline cargo bench --bench optive -- <filter>
+OPTIVE_JIT=auto cargo bench --bench optive -- <filter>
 ```
 
-排查热点升级与编译/回退时可加 `OPTIVE_JIT_TRACE=1` 查看 `[jit] compiled` 日志。`OPTIVE_METRICS=1` 仍可用于解释器 opcode/GC/call 采样。
+排查热点升级与编译/回退时可加 `OPTIVE_JIT_TRACE=1` 查看 stderr 上的 `jit_event=...` 日志（如 `jit_event=compile`、`jit_event=script_osr`）。`OPTIVE_METRICS=1` 仍可用于解释器 opcode/GC/call 采样。完整机制见 [`docs/dev/jit.md`](../docs/dev/jit.md)。
 
 ```bash
 OPTIVE_METRICS=1 cargo run --release --bin Optive -- -c "loop (100000) { }"

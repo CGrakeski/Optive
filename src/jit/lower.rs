@@ -92,7 +92,7 @@ fn unsupported(pc: usize, ins: &Instruction, kind: UnsupportedKind) -> Unsupport
     }
 }
 
-fn opcode_name(ins: &Instruction) -> String {
+pub(crate) fn opcode_name(ins: &Instruction) -> String {
     let debug = format!("{ins:?}");
     debug
         .split(['(', ' ', '{'])
@@ -225,6 +225,11 @@ fn is_natively_lowered(ins: &Instruction) -> bool {
         | Instruction::ModNumNum
         | Instruction::Pow
         | Instruction::PowNumNum
+        | Instruction::BitAnd
+        | Instruction::BitOr
+        | Instruction::BitXor
+        | Instruction::LShift
+        | Instruction::RShift
         | Instruction::Eq
         | Instruction::EqNumNum
         | Instruction::Ne
@@ -239,6 +244,8 @@ fn is_natively_lowered(ins: &Instruction) -> bool {
         | Instruction::GeNumNum
         | Instruction::Neg
         | Instruction::Not
+        | Instruction::Invert
+        | Instruction::TruthyNot
         | Instruction::CallSelf { .. }
         | Instruction::CallGlobal { .. }
         | Instruction::LoadGlobal(_)
@@ -489,12 +496,280 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
         deopts: std::mem::take(&mut lower.deopts),
     };
     ir.init_slots = compute_init_slots(&ir);
+    optimize_value_kinds(&mut ir);
     ir.validate().map_err(|message| Unsupported {
         pc: 0,
         opcode: message,
         kind: UnsupportedKind::UnsupportedOpcode,
     })?;
     Ok(ir)
+}
+
+/// IR 值种类格：用于消除冗余的整数/布尔守卫与块内重复槽位读取。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValKind {
+    Unknown,
+    Int,
+    Bool,
+    None,
+}
+
+impl ValKind {
+    fn join(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else {
+            Self::Unknown
+        }
+    }
+}
+
+fn runtime_symbol_kind(symbol: RuntimeSymbol) -> ValKind {
+    match symbol {
+        RuntimeSymbol::Add
+        | RuntimeSymbol::Sub
+        | RuntimeSymbol::Mul
+        | RuntimeSymbol::Div
+        | RuntimeSymbol::Mod
+        | RuntimeSymbol::Pow
+        | RuntimeSymbol::Neg
+        | RuntimeSymbol::BitAnd
+        | RuntimeSymbol::BitOr
+        | RuntimeSymbol::BitXor
+        | RuntimeSymbol::LShift
+        | RuntimeSymbol::RShift
+        | RuntimeSymbol::Invert => ValKind::Int,
+        RuntimeSymbol::Eq
+        | RuntimeSymbol::Ne
+        | RuntimeSymbol::Lt
+        | RuntimeSymbol::Le
+        | RuntimeSymbol::Gt
+        | RuntimeSymbol::Ge
+        | RuntimeSymbol::Not
+        | RuntimeSymbol::TruthyNot => ValKind::Bool,
+    }
+}
+
+fn inst_result_kind(inst: &IrInst) -> Option<(VReg, ValKind)> {
+    match inst {
+        IrInst::ConstInt { dst, .. } | IrInst::CheckedIntOp { dst, .. } => {
+            Some((*dst, ValKind::Int))
+        }
+        IrInst::ConstBool { dst, .. }
+        | IrInst::IntCompare { dst, .. }
+        | IrInst::ToBool { dst, .. } => Some((*dst, ValKind::Bool)),
+        IrInst::ConstNone { dst } => Some((*dst, ValKind::None)),
+        IrInst::UnboxInt { dst, .. } => Some((*dst, ValKind::Int)),
+        IrInst::CallRuntime {
+            dst: Some(dst),
+            symbol,
+            ..
+        } => Some((*dst, runtime_symbol_kind(*symbol))),
+        IrInst::CallRuntime { dst: None, .. } => None,
+        IrInst::CallSelf { dst, .. }
+        | IrInst::CallGlobal { dst, .. }
+        | IrInst::LoadGlobal { dst, .. } => Some((*dst, ValKind::Unknown)),
+        _ => None,
+    }
+}
+
+/// 数据流推导每个块入口的槽位种类，并据此消除：
+/// - 已知为内联整数的 `UnboxInt`（原样使用源 vreg）；
+/// - 已知为布尔编码的 `ToBool`（恒等映射到源 vreg）；
+/// - 同块内 `StoreSlot` 之后对同一槽位的重复 `LoadSlot`（前递已存的值）。
+fn optimize_value_kinds(ir: &mut JitIr) {
+    let slots_n = ir
+        .frame_slots
+        .saturating_add(ir.stack_slots) as usize;
+    if slots_n == 0 || ir.blocks.is_empty() {
+        return;
+    }
+    let mut entry_kinds = vec![ValKind::Unknown; slots_n];
+    for &slot in &ir.init_slots {
+        if let Some(kind) = entry_kinds.get_mut(slot as usize) {
+            *kind = ValKind::None;
+        }
+    }
+    let reg_count = ir.reg_count as usize;
+    let mut scratch_kinds = vec![ValKind::Unknown; reg_count];
+
+    let transfer = |block: &Block, in_kinds: &[ValKind], reg_kind: &mut [ValKind]| -> Vec<ValKind> {
+        let mut slots = in_kinds.to_vec();
+        reg_kind.fill(ValKind::Unknown);
+        for inst in &block.insts {
+            match inst {
+                IrInst::LoadSlot { dst, slot } => {
+                    reg_kind[dst.0 as usize] = slots
+                        .get(*slot as usize)
+                        .copied()
+                        .unwrap_or(ValKind::Unknown);
+                }
+                IrInst::StoreSlot { slot, src } => {
+                    if let Some(cell) = slots.get_mut(*slot as usize) {
+                        *cell = reg_kind.get(src.0 as usize).copied().unwrap_or(ValKind::Unknown);
+                    }
+                }
+                _ => {
+                    if let Some((dst, kind)) = inst_result_kind(inst) {
+                        if (dst.0 as usize) < reg_kind.len() {
+                            reg_kind[dst.0 as usize] = kind;
+                        }
+                    }
+                }
+            }
+        }
+        slots
+    };
+
+    let mut in_kinds: Vec<Option<Vec<ValKind>>> = vec![None; ir.blocks.len()];
+    in_kinds[0] = Some(entry_kinds);
+    loop {
+        let mut changed = false;
+        for index in 0..ir.blocks.len() {
+            let Some(incoming) = in_kinds[index].clone() else {
+                continue;
+            };
+            let out = transfer(&ir.blocks[index], &incoming, &mut scratch_kinds);
+            let targets: Vec<usize> = ir.blocks[index]
+                .terminator
+                .block_targets()
+                .into_iter()
+                .map(|target| target.0 as usize)
+                .collect();
+            for target in targets {
+                let merged = match &in_kinds[target] {
+                    None => out.clone(),
+                    Some(existing) => existing
+                        .iter()
+                        .zip(out.iter())
+                        .map(|(left, right)| left.join(*right))
+                        .collect(),
+                };
+                if in_kinds[target].as_ref() != Some(&merged) {
+                    in_kinds[target] = Some(merged);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    let mut map: Vec<Option<VReg>> = vec![None; reg_count];
+    let resolve = |map: &[Option<VReg>], reg: VReg| -> VReg {
+        let mut current = reg;
+        for _ in 0..64 {
+            match map.get(current.0 as usize).copied().flatten() {
+                Some(next) if next != current => current = next,
+                _ => break,
+            }
+        }
+        current
+    };
+
+    for index in 0..ir.blocks.len() {
+        let Some(incoming) = in_kinds[index].clone() else {
+            continue;
+        };
+        let mut slots = incoming;
+        let mut slot_val: Vec<Option<VReg>> = vec![None; slots_n];
+        let mut reg_kind = vec![ValKind::Unknown; reg_count];
+        let old_insts = std::mem::take(&mut ir.blocks[index].insts);
+        let mut new_insts = Vec::with_capacity(old_insts.len());
+        for inst in &old_insts {
+            match inst {
+                IrInst::UnboxInt { dst, src, on_fail } => {
+                    let src_r = resolve(&map, *src);
+                    let kind = reg_kind
+                        .get(src_r.0 as usize)
+                        .copied()
+                        .unwrap_or(ValKind::Unknown);
+                    reg_kind[dst.0 as usize] = ValKind::Int;
+                    if kind == ValKind::Int {
+                        map[dst.0 as usize] = Some(src_r);
+                    } else {
+                        new_insts.push(IrInst::UnboxInt {
+                            dst: *dst,
+                            src: src_r,
+                            on_fail: *on_fail,
+                        });
+                    }
+                }
+                IrInst::ToBool { dst, src, on_fail } => {
+                    let src_r = resolve(&map, *src);
+                    let kind = reg_kind
+                        .get(src_r.0 as usize)
+                        .copied()
+                        .unwrap_or(ValKind::Unknown);
+                    reg_kind[dst.0 as usize] = ValKind::Bool;
+                    if kind == ValKind::Bool {
+                        map[dst.0 as usize] = Some(src_r);
+                    } else {
+                        new_insts.push(IrInst::ToBool {
+                            dst: *dst,
+                            src: src_r,
+                            on_fail: *on_fail,
+                        });
+                    }
+                }
+                IrInst::LoadSlot { dst, slot } => {
+                    if let Some(cached) = slot_val.get(*slot as usize).copied().flatten() {
+                        let cached = resolve(&map, cached);
+                        map[dst.0 as usize] = Some(cached);
+                        reg_kind[dst.0 as usize] = reg_kind
+                            .get(cached.0 as usize)
+                            .copied()
+                            .unwrap_or(ValKind::Unknown);
+                    } else {
+                        let kind = slots
+                            .get(*slot as usize)
+                            .copied()
+                            .unwrap_or(ValKind::Unknown);
+                        reg_kind[dst.0 as usize] = kind;
+                        new_insts.push(IrInst::LoadSlot {
+                            dst: *dst,
+                            slot: *slot,
+                        });
+                    }
+                }
+                IrInst::StoreSlot { slot, src } => {
+                    let src_r = resolve(&map, *src);
+                    let kind = reg_kind
+                        .get(src_r.0 as usize)
+                        .copied()
+                        .unwrap_or(ValKind::Unknown);
+                    if let Some(cell) = slots.get_mut(*slot as usize) {
+                        *cell = kind;
+                    }
+                    if let Some(cell) = slot_val.get_mut(*slot as usize) {
+                        *cell = Some(src_r);
+                    }
+                    new_insts.push(IrInst::StoreSlot {
+                        slot: *slot,
+                        src: src_r,
+                    });
+                }
+                other => {
+                    let mut inst = other.clone();
+                    inst.for_each_use_mut(|reg| *reg = resolve(&map, *reg));
+                    if let Some((dst, kind)) = inst_result_kind(&inst) {
+                        reg_kind[dst.0 as usize] = kind;
+                    }
+                    new_insts.push(inst);
+                }
+            }
+        }
+        ir.blocks[index].insts = new_insts;
+        let mut terminator = ir.blocks[index].terminator.clone();
+        terminator.for_each_use_mut(|reg| *reg = resolve(&map, *reg));
+        ir.blocks[index].terminator = terminator;
+    }
+    for deopt in &mut ir.deopts {
+        for reg in &mut deopt.stack {
+            *reg = resolve(&map, *reg);
+        }
+    }
 }
 
 /// 计算序言必须清零的槽位：从入口的形参槽出发做 must-written 数据流，
@@ -1189,6 +1464,26 @@ impl Lowerer {
                     self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Pow)?;
                     pc += 1;
                 }
+                Instruction::BitAnd => {
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::BitAnd)?;
+                    pc += 1;
+                }
+                Instruction::BitOr => {
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::BitOr)?;
+                    pc += 1;
+                }
+                Instruction::BitXor => {
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::BitXor)?;
+                    pc += 1;
+                }
+                Instruction::LShift => {
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::LShift)?;
+                    pc += 1;
+                }
+                Instruction::RShift => {
+                    self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::RShift)?;
+                    pc += 1;
+                }
                 Instruction::Eq | Instruction::EqNumNum => {
                     self.lower_runtime_binary(&mut block, pc, ins, RuntimeSymbol::Eq)?;
                     pc += 1;
@@ -1219,6 +1514,14 @@ impl Lowerer {
                 }
                 Instruction::Not => {
                     self.lower_runtime_unary(&mut block, pc, ins, RuntimeSymbol::Not)?;
+                    pc += 1;
+                }
+                Instruction::Invert => {
+                    self.lower_runtime_unary(&mut block, pc, ins, RuntimeSymbol::Invert)?;
+                    pc += 1;
+                }
+                Instruction::TruthyNot => {
+                    self.lower_runtime_unary(&mut block, pc, ins, RuntimeSymbol::TruthyNot)?;
                     pc += 1;
                 }
                 Instruction::CallSelf { argc } => {
@@ -1421,6 +1724,27 @@ mod tests {
             .any(|inst| matches!(inst, IrInst::CheckedIntOp { op: IntOp::Add, .. })));
         assert!(ir.deopts.iter().any(|deopt| deopt.pc == 2));
         println!("{ir}");
+    }
+
+    #[test]
+    fn value_kind_pass_removes_redundant_unbox_and_slot_loads() {
+        let func = function(
+            "func chain(x) {\n    var a = x + 1\n    var b = a + 2\n    return b + 3\n}\nchain(1)",
+            "chain",
+        );
+        let ir = lower_function(&func).expect("lower chain");
+        ir.validate().expect("valid ir");
+        let insts = &ir.blocks[0].insts;
+        let unboxes = insts
+            .iter()
+            .filter(|inst| matches!(inst, IrInst::UnboxInt { .. }))
+            .count();
+        let loads = insts
+            .iter()
+            .filter(|inst| matches!(inst, IrInst::LoadSlot { .. }))
+            .count();
+        assert_eq!(unboxes, 1, "only the unknown param keeps UnboxInt: {ir}");
+        assert_eq!(loads, 1, "local slot forwarding should drop reloads: {ir}");
     }
 
     #[test]

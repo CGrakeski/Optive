@@ -1357,6 +1357,27 @@ impl Vm {
         self.jit.stats()
     }
 
+    /// 按触发次数降序返回回退热点 `(函数名, 字节码 PC, 次数)`。
+    #[must_use]
+    pub fn jit_bail_hotspots(&self) -> Vec<(String, usize, u64)> {
+        self.jit.bail_hotspots()
+    }
+
+    /// 触发次数最多的回退点 `(函数名, PC, opcode, 次数)`。
+    #[must_use]
+    pub fn jit_top_bail(&self) -> Option<(String, usize, String, u64)> {
+        if self.jit.top_bail_count == 0 {
+            None
+        } else {
+            Some((
+                self.jit.top_bail_function.clone(),
+                self.jit.top_bail_pc as usize,
+                self.jit.top_bail_opcode.clone(),
+                self.jit.top_bail_count,
+            ))
+        }
+    }
+
     /// 当前正在执行代码的所属函数：轻量自调用链看 `active_lightweight_func`，
     /// 模块/重函数看 `func_stack` 顶。
     #[inline]
@@ -1387,6 +1408,9 @@ impl Vm {
         self.jit.calls = self.jit.calls.saturating_add(1);
         let became_hot = match self.current_code_function() {
             Some(func) => {
+                if !func.jit.is_cold() {
+                    return;
+                }
                 let threshold = self.jit_threshold_for(func);
                 func.jit.count_call(threshold)
             }
@@ -1407,6 +1431,9 @@ impl Vm {
             return;
         }
         self.jit.calls = self.jit.calls.saturating_add(1);
+        if !func.jit.is_cold() {
+            return;
+        }
         let threshold = self.jit_threshold_for(func);
         if func.jit.count_call(threshold) {
             self.promote_jit_function(func);
@@ -1497,7 +1524,7 @@ impl Vm {
             return None;
         }
         let func = self.jit.script_jit.clone()?;
-        let compiled = func.jit.compiled()?.clone();
+        let compiled = func.jit.entry_compiled()?.clone();
         let slots = self.script_frame_slots;
         if slots > compiled.frame_slots as usize {
             return None;
@@ -1511,9 +1538,10 @@ impl Vm {
         }
         self.jit_set_frame_env(0, None);
         self.jit.enters = self.jit.enters.saturating_add(1);
-        match self.jit_invoke(&compiled, 1) {
+        match self.jit_invoke(&compiled, crate::jit::values::JIT_FRAME_GLOBAL_LIGHT) {
             JitInvokeOutcome::Returned(value) => {
                 let value = crate::jit::values::jitval_to_value(value)?;
+                func.jit.note_native_success();
                 self.op_clear();
                 self.pc = self.code.len();
                 Some(Ok(value))
@@ -1541,11 +1569,62 @@ impl Vm {
                     self.op_push(jitval_to_stackval(jv)?);
                 }
                 self.pc = pc;
+                self.record_jit_bail(&func, pc);
                 None
             }
             JitInvokeOutcome::Corrupt(message) => Some(Err(RuntimeError::msg(format!(
                 "jit internal error: {message}"
             )))),
+        }
+    }
+
+    /// 记录一次顶层 native 调用的回退；连续回退过多时停用该函数 native 入口
+    /// 并推进共享 JIT 纪元使调用点 IC 失效。
+    fn record_jit_bail(&mut self, func: &Arc<FunctionObject>, pc: usize) {
+        if !self.jit.enabled {
+            return;
+        }
+        let opcode = func
+            .body
+            .get(pc)
+            .map(crate::jit::lower::opcode_name)
+            .unwrap_or_else(|| "?".to_string());
+        let count = {
+            let entry = self
+                .jit
+                .bail_hotspots
+                .entry((func.name.clone(), pc))
+                .or_insert(0);
+            *entry = entry.saturating_add(1);
+            *entry
+        };
+        if count > self.jit.top_bail_count {
+            self.jit.top_bail_count = count;
+            self.jit.top_bail_pc = u64::try_from(pc).unwrap_or(u64::MAX);
+            self.jit.top_bail_function.clone_from(&func.name);
+            self.jit.top_bail_opcode.clone_from(&opcode);
+        }
+        if self.jit.config.trace {
+            eprintln!(
+                "jit_event=bail name={} pc={} opcode={} count={} bails={}",
+                func.name,
+                pc,
+                opcode,
+                count,
+                func.jit.bails().saturating_add(1)
+            );
+        }
+        if func.jit.note_bail(pc, crate::jit::BAIL_DEOPT_STREAK) {
+            self.jit.deopts = self.jit.deopts.saturating_add(1);
+            self.gc.bump_jit_epoch();
+            if self.jit.config.trace {
+                eprintln!(
+                    "jit_event=deopt name={} pc={} bails={}",
+                    func.name,
+                    pc,
+                    func.jit.bails()
+                );
+            }
         }
     }
 
@@ -1629,31 +1708,43 @@ impl Vm {
         let max_frames = max_frames.min(self.jit.frame_capacity.max(1));
         let frames_len = max_frames * frame_stride;
         let stacks_len = max_frames * stack_stride;
-        let scratch = &mut self.jit.scratch;
-        if scratch.frames.len() < frames_len {
-            scratch.frames.resize(frames_len, JIT_NONE);
+        let relocated;
+        {
+            let scratch = &mut self.jit.scratch;
+            relocated = scratch.frame_stride != frame_stride
+                || scratch.stack_stride != stack_stride
+                || scratch.frames.len() < frames_len
+                || scratch.stacks.len() < stacks_len
+                || scratch.pcs.len() < max_frames
+                || scratch.lens.len() < max_frames
+                || scratch.argcs.len() < max_frames
+                || scratch.funcs.len() < max_frames;
+            if scratch.frames.len() < frames_len {
+                scratch.frames.resize(frames_len, JIT_NONE);
+            }
+            if scratch.stacks.len() < stacks_len {
+                scratch.stacks.resize(stacks_len, JIT_NONE);
+            }
+            if scratch.pcs.len() < max_frames {
+                scratch.pcs.resize(max_frames, 0);
+            }
+            if scratch.lens.len() < max_frames {
+                scratch.lens.resize(max_frames, 0);
+            }
+            if scratch.argcs.len() < max_frames {
+                scratch.argcs.resize(max_frames, 0);
+            }
+            if scratch.funcs.len() < max_frames {
+                scratch.funcs.resize(max_frames, 0);
+            }
+            scratch.frame_stride = frame_stride;
+            scratch.stack_stride = stack_stride;
+            scratch.frames[..frame_stride].fill(JIT_NONE);
         }
-        if scratch.stacks.len() < stacks_len {
-            scratch.stacks.resize(stacks_len, JIT_NONE);
+        if relocated {
+            // 预填的 JitCtx 指向 Vec 缓冲区；重新分配后下一次进入必须重新绑定指针。
+            self.jit.ctx_ready = false;
         }
-        if scratch.pcs.len() < max_frames {
-            scratch.pcs.resize(max_frames, 0);
-        }
-        if scratch.lens.len() < max_frames {
-            scratch.lens.resize(max_frames, 0);
-        }
-        if scratch.argcs.len() < max_frames {
-            scratch.argcs.resize(max_frames, 0);
-        }
-        if scratch.funcs.len() < max_frames {
-            scratch.funcs.resize(max_frames, 0);
-        }
-        if scratch.kinds.len() < max_frames {
-            scratch.kinds.resize(max_frames, 0);
-        }
-        scratch.frame_stride = frame_stride;
-        scratch.stack_stride = stack_stride;
-        scratch.frames[..frame_stride].fill(JIT_NONE);
         true
     }
 
@@ -1703,16 +1794,23 @@ impl Vm {
         true
     }
 
-    /// 记录帧 `idx` 的有效模块全局环境。
+    /// 记录帧 `idx` 的有效模块全局环境；同一环境不重复 clone Arc。
     fn jit_set_frame_env(
         &mut self,
         idx: usize,
-        env: Option<std::sync::Arc<crate::opcode::ModuleGlobalEnv>>,
+        env: Option<&std::sync::Arc<crate::opcode::ModuleGlobalEnv>>,
     ) {
         if self.jit.frame_envs.len() <= idx {
             self.jit.frame_envs.resize(idx + 1, None);
         }
-        self.jit.frame_envs[idx] = env;
+        let same = match (&self.jit.frame_envs[idx], env) {
+            (Some(existing), Some(incoming)) => std::sync::Arc::ptr_eq(existing, incoming),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.jit.frame_envs[idx] = env.cloned();
+        }
     }
 
     /// 在宿主侧注册（或更新）编译函数的稳定调用目标，返回其地址（给 IC 缓存）。
@@ -1724,6 +1822,11 @@ impl Vm {
         argc: usize,
     ) -> u64 {
         use crate::jit::values::JitCallTarget;
+        if let Some((fid, cached_kind, cached_argc, ptr)) = self.jit.last_target {
+            if fid == compiled.func_id && cached_kind == kind && cached_argc == argc as u64 {
+                return ptr;
+            }
+        }
         let target = JitCallTarget {
             entry: compiled.entry as usize as u64,
             func_id: compiled.func_id,
@@ -1731,87 +1834,110 @@ impl Vm {
             argc: argc as u64,
         };
         // 浅函数每次调用都会走到这里；目标未变化时不重复写 Box 与 HashMap。
-        let entry = match self.jit.call_targets.get(&compiled.func_id) {
+        let ptr = match self.jit.call_targets.get(&compiled.func_id) {
             Some(existing)
                 if existing.target.entry == target.entry
                     && existing.target.kind == kind
                     && existing.target.argc == target.argc =>
             {
-                return &*existing.target as *const JitCallTarget as u64;
+                &*existing.target as *const JitCallTarget as u64
             }
-            _ => self
-                .jit
-                .call_targets
-                .entry(compiled.func_id)
-                .or_insert_with(|| crate::jit::JitCallTargetEntry {
-                    func: func.clone(),
-                    target: Box::new(target),
-                }),
+            _ => {
+                let entry = self
+                    .jit
+                    .call_targets
+                    .entry(compiled.func_id)
+                    .or_insert_with(|| crate::jit::JitCallTargetEntry {
+                        func: func.clone(),
+                        target: Box::new(target),
+                    });
+                entry.func = func.clone();
+                // 更新稳定 Box 内的字段（地址不变，已缓存进 IC 的指针仍有效）。
+                *entry.target = target;
+                &*entry.target as *const JitCallTarget as u64
+            }
         };
-        entry.func = func.clone();
-        // 更新稳定 Box 内的字段（地址不变，已缓存进 IC 的指针仍有效）。
-        *entry.target = target;
-        &*entry.target as *const JitCallTarget as u64
+        self.jit.last_target = Some((compiled.func_id, kind, argc as u64, ptr));
+        ptr
     }
 
-    /// 确保调用点 IC 缓冲覆盖当前已分配的调用点；新槽初始化为未命中。
+    /// 确保调用点 IC 与全局访问 IC 缓冲覆盖当前已分配的站点；新槽初始化为未命中。
     fn jit_ensure_ic(&mut self) {
         let slots = crate::jit::lower::call_site_limit() as usize;
         let need = slots.max(1).saturating_mul(4);
         let old = self.jit.call_ic.len();
-        if old >= need {
+        if old >= need && self.jit.global_ic.len() >= need {
             return;
         }
-        self.jit.call_ic.resize(need, 0);
-        let mut slot = old / 4;
-        while slot * 4 + 1 < need {
-            self.jit.call_ic[slot * 4] = u64::MAX;
-            self.jit.call_ic[slot * 4 + 1] = 0;
-            slot += 1;
-        }
+        let grow = |buf: &mut Vec<u64>| {
+            let old = buf.len();
+            if old >= need {
+                return;
+            }
+            buf.resize(need, 0);
+            let mut slot = old / 4;
+            while slot * 4 + 1 < need {
+                buf[slot * 4] = u64::MAX;
+                buf[slot * 4 + 1] = 0;
+                slot += 1;
+            }
+        };
+        grow(&mut self.jit.call_ic);
+        grow(&mut self.jit.global_ic);
+        self.jit.ctx_ready = false;
     }
 
-    /// 调用 native 入口；返回结果或回退帧数（活跃帧总数，最内层下标 = total - 1）。
+    /// 调用 native 入口；`kind` 为根帧入口类型（`JIT_FRAME_*`）。
+    /// 返回结果或回退帧数（活跃帧总数，最内层下标 = total - 1）。
     fn jit_invoke(
         &mut self,
         compiled: &crate::jit::codegen::CompiledFunction,
-        _max_frames: usize,
+        kind: u64,
     ) -> JitInvokeOutcome {
-        use crate::jit::values::{JitCtx, JIT_NONE, JIT_STATUS_BAIL, JIT_STATUS_OK};
+        use crate::jit::values::{JIT_NONE, JIT_STATUS_BAIL, JIT_STATUS_OK};
         self.jit_ensure_ic();
         let epoch_ptr = self.gc.jit_epoch_ptr();
-        let mut ctx = JitCtx::zeroed();
+        let global_epoch_ptr = self.gc.global_epoch_ptr();
+        let vm_ptr = std::ptr::from_mut(self).cast::<u8>();
         {
             let state = &mut self.jit;
-            let scratch = &mut state.scratch;
-            ctx.frames = scratch.frames.as_mut_ptr();
-            ctx.stacks = scratch.stacks.as_mut_ptr();
-            ctx.pcs = scratch.pcs.as_mut_ptr();
-            ctx.lens = scratch.lens.as_mut_ptr();
-            ctx.argcs = scratch.argcs.as_mut_ptr();
-            ctx.funcs = scratch.funcs.as_mut_ptr();
-            ctx.kinds = scratch.kinds.as_mut_ptr();
-            ctx.frame_stride = scratch.frame_stride as u64;
-            ctx.stack_stride = scratch.stack_stride as u64;
-            ctx.call_ic = state.call_ic.as_mut_ptr().cast::<u8>();
-            ctx.global_ic = state.global_ic.as_mut_ptr().cast::<u8>();
-            let actual_max_frames = scratch
-                .frames
-                .len()
-                .checked_div(scratch.frame_stride)
-                .unwrap_or(0);
-            ctx.max_frames = actual_max_frames as u64;
+            if !state.ctx_ready {
+                {
+                    let scratch = &mut state.scratch;
+                    let ctx = &mut state.ctx;
+                    ctx.frames = scratch.frames.as_mut_ptr();
+                    ctx.stacks = scratch.stacks.as_mut_ptr();
+                    ctx.pcs = scratch.pcs.as_mut_ptr();
+                    ctx.lens = scratch.lens.as_mut_ptr();
+                    ctx.argcs = scratch.argcs.as_mut_ptr();
+                    ctx.funcs = scratch.funcs.as_mut_ptr();
+                    ctx.frame_stride = scratch.frame_stride as u64;
+                    ctx.stack_stride = scratch.stack_stride as u64;
+                    ctx.call_ic = state.call_ic.as_mut_ptr().cast::<u8>();
+                    ctx.global_ic = state.global_ic.as_mut_ptr().cast::<u8>();
+                    let actual_max_frames = scratch
+                        .frames
+                        .len()
+                        .checked_div(scratch.frame_stride)
+                        .unwrap_or(0);
+                    ctx.max_frames = actual_max_frames as u64;
+                }
+                state.ctx_ready = true;
+            }
+            let ctx = &mut state.ctx;
+            ctx.epoch_ptr = epoch_ptr;
+            ctx.global_epoch_ptr = global_epoch_ptr;
+            ctx.depth = 0;
+            ctx.tick = 0;
+            ctx.depth_overflow = 0;
+            ctx.ret = JIT_NONE;
+            ctx.vm = vm_ptr;
         }
-        ctx.epoch_ptr = epoch_ptr;
-        ctx.global_epoch_ptr = self.gc.global_epoch_ptr();
-        ctx.depth = 0;
-        ctx.tick = 0;
-        ctx.depth_overflow = 0;
-        ctx.ret = JIT_NONE;
-        ctx.vm = std::ptr::from_mut(self).cast::<u8>();
-        // SAFETY: scratch 缓冲区在本调用期间不再 realloc；helper 只通过 `ctx.vm`
-        // 短暂借用 `Vm` 计算纯运算 / 安全点 / 全局与调用解析，不会重入 JIT。
-        let status = (compiled.entry)(std::ptr::addr_of_mut!(ctx));
+        // SAFETY: scratch/IC 缓冲区在本调用期间除非 helper 扩容否则不 realloc；
+        // helper 只通过 `ctx.vm` 短暂借用 `Vm`，不会重入 JIT。常驻 ctx 在
+        // scratch/IC 扩容时由 `ctx_ready = false` 触发下一次重绑指针。
+        let status = (compiled.entry)(std::ptr::addr_of_mut!(self.jit.ctx), kind);
+        let ctx = &self.jit.ctx;
         if status == JIT_STATUS_OK {
             JitInvokeOutcome::Returned(ctx.ret)
         } else if status == JIT_STATUS_BAIL {
@@ -1841,7 +1967,7 @@ impl Vm {
         if !self.jit_entry_allowed() || !func.lightweight() {
             return None;
         }
-        let compiled = func.jit.compiled()?.clone();
+        let compiled = func.jit.entry_compiled()?;
         if self.stack_sp < argc
             || self.lw_depth >= self.cached_max_depth
             || self.user_call_frames.len() >= self.cached_max_depth
@@ -1850,25 +1976,26 @@ impl Vm {
         }
         let base = self.lw_depth.max(self.user_call_frames.len());
         let max_frames = self.cached_max_depth - base;
-        if !self.jit_prepare_scratch(&compiled, argc, max_frames)
+        if !self.jit_prepare_scratch(compiled, argc, max_frames)
             || !self.jit_fill_frame0_from_stack(argc)
         {
             return None;
         }
-        let env = func
-            .module_env
-            .clone()
-            .or_else(|| self.active_module_env_arc());
-        self.jit_set_frame_env(0, env);
+        if let Some(env) = func.module_env.as_ref() {
+            self.jit_set_frame_env(0, Some(env));
+        } else {
+            let env = self.active_module_env_arc();
+            self.jit_set_frame_env(0, env.as_ref());
+        }
         self.jit_register_target(
             func,
-            &compiled,
+            compiled,
             crate::jit::values::JIT_FRAME_GLOBAL_LIGHT,
             argc,
         );
         self.note_jit_call_func(func);
         self.jit.enters = self.jit.enters.saturating_add(1);
-        match self.jit_invoke(&compiled, max_frames) {
+        match self.jit_invoke(compiled, crate::jit::values::JIT_FRAME_GLOBAL_LIGHT) {
             JitInvokeOutcome::Returned(value) => {
                 let Some(sv) = jitval_to_stackval(value) else {
                     self.set_hot_error(RuntimeError::msg(
@@ -1876,6 +2003,7 @@ impl Vm {
                     ));
                     return Some(HotFlow::Fail);
                 };
+                func.jit.note_native_success();
                 self.op_truncate(self.stack_sp - argc);
                 self.op_push(sv);
                 Some(HotFlow::Cont)
@@ -1894,8 +2022,12 @@ impl Vm {
             }
             JitInvokeOutcome::Bailed { total } => {
                 self.jit.bails = self.jit.bails.saturating_add(1);
+                let bail_pc = self.jit.scratch.pcs[total - 1] as usize;
                 match self.materialize_jit_bail(func, JitRootEntry::Light, call_pc, argc, total) {
-                    Ok(()) => Some(HotFlow::Switched),
+                    Ok(()) => {
+                        self.record_jit_bail(func, bail_pc);
+                        Some(HotFlow::Switched)
+                    }
                     Err(e) => {
                         self.set_hot_error(e);
                         Some(HotFlow::Fail)
@@ -1919,25 +2051,26 @@ impl Vm {
         if !func.lightweight() || self.stack_sp < argc {
             return None;
         }
-        let compiled = func.jit.compiled()?.clone();
+        let compiled = func.jit.entry_compiled()?;
         if self.lw_depth >= self.cached_max_depth {
             return None;
         }
         let max_frames = self.cached_max_depth - self.lw_depth;
-        if !self.jit_prepare_scratch(&compiled, argc, max_frames)
+        if !self.jit_prepare_scratch(compiled, argc, max_frames)
             || !self.jit_fill_frame0_from_stack(argc)
         {
             return None;
         }
-        let env = func
-            .module_env
-            .clone()
-            .or_else(|| self.active_module_env_arc());
-        self.jit_set_frame_env(0, env);
-        self.jit_register_target(&func, &compiled, crate::jit::values::JIT_FRAME_SELF, argc);
+        if let Some(env) = func.module_env.as_ref() {
+            self.jit_set_frame_env(0, Some(env));
+        } else {
+            let env = self.active_module_env_arc();
+            self.jit_set_frame_env(0, env.as_ref());
+        }
+        self.jit_register_target(&func, compiled, crate::jit::values::JIT_FRAME_SELF, argc);
         self.note_jit_call_current();
         self.jit.enters = self.jit.enters.saturating_add(1);
-        match self.jit_invoke(&compiled, max_frames) {
+        match self.jit_invoke(compiled, crate::jit::values::JIT_FRAME_SELF) {
             JitInvokeOutcome::Returned(value) => {
                 let Some(sv) = jitval_to_stackval(value) else {
                     self.set_hot_error(RuntimeError::msg(
@@ -1945,6 +2078,7 @@ impl Vm {
                     ));
                     return Some(HotFlow::Fail);
                 };
+                func.jit.note_native_success();
                 self.op_truncate(self.stack_sp - argc);
                 self.op_push(sv);
                 Some(HotFlow::Cont)
@@ -1964,10 +2098,14 @@ impl Vm {
             }
             JitInvokeOutcome::Bailed { total } => {
                 self.jit.bails = self.jit.bails.saturating_add(1);
+                let bail_pc = self.jit.scratch.pcs[total - 1] as usize;
                 match self.materialize_jit_bail(&func, JitRootEntry::SelfRec, call_pc, argc, total)
                 {
                     // 同一轻量函数的自调用帧链，外层 `'hot` 循环的 ops 仍有效。
-                    Ok(()) => Some(HotFlow::Cont),
+                    Ok(()) => {
+                        self.record_jit_bail(&func, bail_pc);
+                        Some(HotFlow::Cont)
+                    }
                     Err(e) => {
                         self.set_hot_error(e);
                         Some(HotFlow::Fail)
@@ -1994,32 +2132,33 @@ impl Vm {
         {
             return Ok(JitHeavyOutcome::NotTaken);
         }
-        let Some(compiled) = func.jit.compiled().cloned() else {
+        let Some(compiled) = func.jit.entry_compiled() else {
             return Ok(JitHeavyOutcome::NotTaken);
         };
         if self.user_call_frames.len() >= self.cached_max_depth {
             return Ok(JitHeavyOutcome::NotTaken);
         }
         let max_frames = self.cached_max_depth - self.user_call_frames.len();
-        if !self.jit_prepare_scratch(&compiled, args.len(), max_frames)
+        if !self.jit_prepare_scratch(compiled, args.len(), max_frames)
             || !self.jit_fill_frame0_from_values(args)
         {
             return Ok(JitHeavyOutcome::NotTaken);
         }
-        let env = func
-            .module_env
-            .clone()
-            .or_else(|| self.active_module_env_arc());
-        self.jit_set_frame_env(0, env);
+        if let Some(env) = func.module_env.as_ref() {
+            self.jit_set_frame_env(0, Some(env));
+        } else {
+            let env = self.active_module_env_arc();
+            self.jit_set_frame_env(0, env.as_ref());
+        }
         self.jit_register_target(
             func,
-            &compiled,
+            compiled,
             crate::jit::values::JIT_FRAME_GLOBAL_HEAVY,
             args.len(),
         );
         self.note_jit_call_func(func);
         self.jit.enters = self.jit.enters.saturating_add(1);
-        match self.jit_invoke(&compiled, max_frames) {
+        match self.jit_invoke(compiled, crate::jit::values::JIT_FRAME_GLOBAL_HEAVY) {
             JitInvokeOutcome::Returned(value) => {
                 let Some(value) = crate::jit::values::jitval_to_value(value) else {
                     self.set_hot_error(RuntimeError::msg(
@@ -2027,6 +2166,7 @@ impl Vm {
                     ));
                     return Ok(JitHeavyOutcome::NotTaken);
                 };
+                func.jit.note_native_success();
                 Ok(JitHeavyOutcome::Returned(value))
             }
             JitInvokeOutcome::DepthOverflow { total } => {
@@ -2038,7 +2178,9 @@ impl Vm {
             }
             JitInvokeOutcome::Bailed { total } => {
                 self.jit.bails = self.jit.bails.saturating_add(1);
+                let bail_pc = self.jit.scratch.pcs[total - 1] as usize;
                 self.materialize_jit_bail(func, JitRootEntry::Heavy, 0, args.len(), total)?;
+                self.record_jit_bail(func, bail_pc);
                 Ok(JitHeavyOutcome::Bailed)
             }
             JitInvokeOutcome::Corrupt(message) => {
@@ -2075,7 +2217,6 @@ impl Vm {
             && self.jit.scratch.lens.len() >= total
             && self.jit.scratch.argcs.len() >= total
             && self.jit.scratch.funcs.len() >= total
-            && self.jit.scratch.kinds.len() >= total
             && self.jit.scratch.frames.len() >= total * frame_stride
             && self.jit.scratch.stacks.len() >= total * stack_stride;
         if !scratch_ok {
@@ -2111,7 +2252,10 @@ impl Vm {
                         kind,
                     )
                 } else {
-                    let fid = scratch.funcs[k];
+                    // `funcs[k] = (func_id << 3) | kind`，低 3 位携带本帧入口类型。
+                    let packed = scratch.funcs[k];
+                    let fid = packed >> 3;
+                    let kind = packed & 0x7;
                     let entry = self.jit.call_targets.get(&fid).ok_or_else(|| {
                         RuntimeError::msg("internal: jit bail unknown frame function")
                     })?;
@@ -2123,7 +2267,7 @@ impl Vm {
                         func_k,
                         compiled.frame_slots as usize,
                         compiled.lw_slots as usize,
-                        scratch.kinds[k],
+                        kind,
                     )
                 };
                 let pc = usize::try_from(scratch.pcs[k])
@@ -2343,6 +2487,12 @@ impl Vm {
         use crate::jit::values::JIT_BAIL;
         let epoch = self.gc.global_epoch();
         self.ensure_global_ic(site);
+        // helper 内可能因并发新调用点而扩容全局 IC，刷新常驻 ctx 的基址。
+        let global_ic = self.jit.global_ic.as_mut_ptr().cast::<u8>();
+        // SAFETY: 调用方传入的 ctx 指向本次 native 调用的有效 JitCtx。
+        unsafe {
+            (*ctx).global_ic = global_ic;
+        }
         let base = site * 4;
         if self.jit.global_ic[base] == epoch {
             self.jit.global_ic_hits = self.jit.global_ic_hits.saturating_add(1);
@@ -2415,7 +2565,7 @@ impl Vm {
             },
             _ => return 0,
         };
-        let Some(compiled) = func.jit.compiled().cloned() else {
+        let Some(compiled) = func.jit.entry_compiled().cloned() else {
             return 0;
         };
         let kind = if func.lightweight() {
@@ -2452,7 +2602,7 @@ impl Vm {
             &*entry.target as *const JitCallTarget as u64
         };
         // 子帧下标 = 调用方帧深度。
-        self.jit_set_frame_env(depth, child_env);
+        self.jit_set_frame_env(depth, child_env.as_ref());
         let slot = site.saturating_mul((JIT_CALL_IC_SIZE as usize) / 8);
         if slot + 1 < self.jit.call_ic.len() {
             let epoch = self.gc.jit_epoch();
@@ -11256,6 +11406,11 @@ impl Vm {
             S::Div if both_num => a.div(&b),
             S::Pow if both_num => a.pow(&b),
             S::Mod if both_num => a.rem(&b),
+            S::BitAnd if both_num => a.bitand(&b),
+            S::BitOr if both_num => a.bitor(&b),
+            S::BitXor if both_num => a.bitxor(&b),
+            S::LShift if both_num => a.lshift(&b),
+            S::RShift if both_num => a.rshift(&b),
             // 只对纯标量做相等比较；容器 / 结构体的相等与比较可能触发用户代码
             // 或分配，一律回退解释器执行。
             S::Eq if scalar(&a) && scalar(&b) => a.eq(&b).map(Value::Bool),
@@ -11286,9 +11441,21 @@ impl Vm {
         use crate::jit::ir::RuntimeSymbol as S;
         let bail = || RuntimeError::msg("jit: helper bailout");
         match symbol {
-            S::Neg if matches!(a, Value::Num(_)) => a.neg(),
+            S::Neg | S::Invert if matches!(a, Value::Num(_)) => {
+                if matches!(symbol, S::Invert) {
+                    a.invert()
+                } else {
+                    a.neg()
+                }
+            }
             S::Not => match a {
                 Value::Bool(b) => Ok(Value::Bool(!b)),
+                _ => Err(bail()),
+            },
+            S::TruthyNot => match a {
+                Value::None => Ok(Value::Bool(true)),
+                Value::Bool(b) => Ok(Value::Bool(!b)),
+                Value::Num(Num::Small(n)) => Ok(Value::Bool(n == 0)),
                 _ => Err(bail()),
             },
             _ => Err(bail()),

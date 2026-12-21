@@ -182,6 +182,86 @@ fn script_osr_defers_compilation_to_next_run_entry() {
 }
 
 #[test]
+fn consecutive_bails_deoptimize_native_entry() {
+    // 热函数每次进入 native 都在内联整数溢出处回退：连续回退达到阈值后
+    // 自动停用 native 入口（Compiled → Deoptimized），其余循环交给解释器。
+    let source = r#"
+func bigadd(a, b) { a + b }
+var i = 0
+var t = 0
+while (i < 40) {
+    t = bigadd(4000000000000000000, 4000000000000000000)
+    i = i + 1
+}
+t
+"#;
+    let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
+    let program = optive::compile(source).expect("compile");
+    let bigadd = program.functions.get("bigadd").expect("bigadd").clone();
+    vm.load_program(program).expect("load");
+    let value = vm.run().expect("run");
+    assert_eq!(value.display_string(), "8000000000000000000");
+
+    let stats = vm.jit_stats();
+    assert!(stats.compiled >= 1, "{stats:?}");
+    assert_eq!(stats.deopts, 1, "expected one deopt: {stats:?}");
+    assert_eq!(bigadd.jit.state(), JitFunctionState::Deoptimized);
+    assert!(
+        bigadd.jit.compiled().is_some(),
+        "compiled metadata must stay for bail materialization"
+    );
+    assert!(bigadd.jit.entry_compiled().is_none());
+    assert!(!bigadd.jit.enterable());
+    assert!(bigadd.jit.bails() >= 8, "{stats:?}");
+    assert!(
+        stats.top_bail_count >= 8,
+        "bail hotspot should be counted: {stats:?}"
+    );
+    assert_eq!(stats.top_bail_pc as usize, bigadd.jit.last_bail_pc());
+    let hotspots = vm.jit_bail_hotspots();
+    assert!(
+        hotspots
+            .iter()
+            .any(|(name, _pc, count)| name == "bigadd" && *count >= 8),
+        "missing per-function bail hotspot: {hotspots:?}"
+    );
+    assert_eq!(
+        stats.enters, stats.bails,
+        "every native entry before deopt bailed: {stats:?}"
+    );
+    assert_eq!(stats.enters, 8, "deopt after 8 consecutive bails: {stats:?}");
+}
+
+#[test]
+fn bail_streak_resets_after_native_success() {
+    // 交替溢出 / 正常返回：成功返回会清零连续回退计数，不应触发停用。
+    let source = r#"
+func maybe(a, b) { return a + b }
+var i = 0
+var t = 0
+while (i < 60) {
+    t = maybe(4000000000000000000 * (i % 2), 4000000000000000000)
+    i = i + 1
+}
+t
+"#;
+    let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
+    let program = optive::compile(source).expect("compile");
+    let maybe = program.functions.get("maybe").expect("maybe").clone();
+    vm.load_program(program).expect("load");
+    let value = vm.run().expect("run");
+    assert_eq!(value.display_string(), "8000000000000000000");
+
+    let stats = vm.jit_stats();
+    assert!(stats.compiled >= 1, "{stats:?}");
+    assert!(stats.enters >= 1, "{stats:?}");
+    assert!(stats.bails >= 1, "{stats:?}");
+    assert_eq!(stats.deopts, 0, "alternating success resets streak: {stats:?}");
+    assert_eq!(maybe.jit.state(), JitFunctionState::Compiled);
+    assert!(maybe.jit.compiled().is_some());
+}
+
+#[test]
 fn load_program_invalidates_script_osr() {
     // 换程序后旧的脚本 OSR 产物必须失效，不能切入上一份字节码。
     let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));

@@ -33,6 +33,9 @@ pub(crate) struct JitCallTargetEntry {
 pub const TIER1_DEFAULT_THRESHOLD: u32 = 1024;
 /// 预算采样（默认每 8192 条指令一次）累计达到该次数时认为函数存在热循环。
 pub const LOOP_SAMPLE_DEFAULT_THRESHOLD: u32 = 64;
+/// 连续回退达到该次数后停用该函数的 native 入口（退化为解释执行），
+/// 避免热路径上的冷指令导致每次调用都白付“进入 native + 物化回退帧”。
+pub const BAIL_DEOPT_STREAK: u32 = 8;
 /// 首次进入 JIT 时 scratch 预留的帧数；深度不够时由宿主扩容并由解释器重入。
 pub const JIT_INITIAL_FRAME_CAPACITY: usize = 64;
 
@@ -160,10 +163,17 @@ pub struct JitFunction {
     samples: AtomicU32,
     state: AtomicU8,
     last_sample_pc: AtomicU32,
+    /// 累计回退次数（诊断统计）。
+    bails: AtomicU32,
+    /// 最近一次回退的字节码 PC（诊断统计）。
+    last_bail_pc: AtomicU32,
+    /// 连续回退次数（成功原生返回清零），达到阈值后转入 `Deoptimized`。
+    bail_streak: AtomicU32,
     compiled: OnceLock<Arc<CompiledFunction>>,
 }
 
-/// 函数 JIT 状态机：`Cold → Hot → Compiled | Unsupported`。
+/// 函数 JIT 状态机：`Cold → Hot → Compiled | Unsupported`，原生入口可因
+/// 连续回退转入 `Deoptimized`（停止进入 native，解释器继续执行）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum JitFunctionState {
@@ -175,6 +185,8 @@ pub enum JitFunctionState {
     Unsupported = 2,
     /// 已编译，可在调用点进入 native 入口。
     Compiled = 3,
+    /// 已编译但连续回退过多：不再进入 native，始终解释执行。
+    Deoptimized = 4,
 }
 
 impl JitFunctionState {
@@ -183,6 +195,7 @@ impl JitFunctionState {
             1 => Self::Hot,
             2 => Self::Unsupported,
             3 => Self::Compiled,
+            4 => Self::Deoptimized,
             _ => Self::Cold,
         }
     }
@@ -196,6 +209,9 @@ impl JitFunction {
             samples: AtomicU32::new(0),
             state: AtomicU8::new(JitFunctionState::Cold as u8),
             last_sample_pc: AtomicU32::new(0),
+            bails: AtomicU32::new(0),
+            last_bail_pc: AtomicU32::new(0),
+            bail_streak: AtomicU32::new(0),
             compiled: OnceLock::new(),
         }
     }
@@ -218,6 +234,47 @@ impl JitFunction {
     #[must_use]
     pub fn last_sample_pc(&self) -> usize {
         self.last_sample_pc.load(Ordering::Relaxed) as usize
+    }
+
+    #[must_use]
+    pub fn bails(&self) -> u32 {
+        self.bails.load(Ordering::Relaxed)
+    }
+
+    #[must_use]
+    pub fn last_bail_pc(&self) -> usize {
+        self.last_bail_pc.load(Ordering::Relaxed) as usize
+    }
+
+    /// 记录一次连续回退；达到阈值后把 `Compiled` 转为 `Deoptimized`，
+    /// 返回 `true` 表示本次完成了停用（调用方需推进共享 JIT 纪元）。
+    pub fn note_bail(&self, pc: usize, streak_limit: u32) -> bool {
+        self.bails.fetch_add(1, Ordering::Relaxed);
+        self.last_bail_pc
+            .store(u32::try_from(pc).unwrap_or(u32::MAX), Ordering::Relaxed);
+        let streak = self
+            .bail_streak
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        if streak < streak_limit.max(1) {
+            return false;
+        }
+        self.state
+            .compare_exchange(
+                JitFunctionState::Compiled as u8,
+                JitFunctionState::Deoptimized as u8,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            )
+            .is_ok()
+    }
+
+    /// 一次原生顶层调用正常返回：清零连续回退计数。
+    #[inline]
+    pub fn note_native_success(&self) {
+        if self.bail_streak.load(Ordering::Relaxed) != 0 {
+            self.bail_streak.store(0, Ordering::Relaxed);
+        }
     }
 
     /// 记一次函数调用；达到阈值且仍是 `Cold` 时返回 `true`（仅一次）。
@@ -276,6 +333,32 @@ impl JitFunction {
         self.compiled.get()
     }
 
+    /// 可进入 native 的已编译入口：仅 `Compiled` 状态返回；`Deoptimized`
+    /// 仍保留 `CompiledFunction` 元数据供回退物化，但不再接受新调用。
+    #[inline]
+    #[must_use]
+    pub fn entry_compiled(&self) -> Option<&Arc<CompiledFunction>> {
+        if self.state.load(Ordering::Acquire) == JitFunctionState::Compiled as u8 {
+            self.compiled.get()
+        } else {
+            None
+        }
+    }
+
+    /// 当前是否仍可进入 native 入口。
+    #[inline]
+    #[must_use]
+    pub fn enterable(&self) -> bool {
+        self.state.load(Ordering::Acquire) == JitFunctionState::Compiled as u8
+    }
+
+    /// 是否仍处于冷状态（尚未触发热点升级）。
+    #[inline]
+    #[must_use]
+    pub fn is_cold(&self) -> bool {
+        self.state.load(Ordering::Relaxed) == JitFunctionState::Cold as u8
+    }
+
     /// 安装编译结果并切换到 `Compiled`（只应调用一次）。
     pub fn install_compiled(&self, compiled: Arc<CompiledFunction>) {
         let _ = self.compiled.set(compiled);
@@ -321,8 +404,6 @@ pub struct JitScratch {
     pub argcs: Vec<u64>,
     /// 每帧的编译函数 ID（由被调帧序言写入）。
     pub funcs: Vec<u64>,
-    /// 每帧入口类型（`JIT_FRAME_*`，由调用方写入）。
-    pub kinds: Vec<u64>,
     /// 本次 native 调用使用的统一槽位跨度。
     pub frame_stride: usize,
     /// 本次 native 调用使用的统一操作数栈跨度。
@@ -347,6 +428,8 @@ pub struct JitVmState {
     pub bails: u64,
     /// 因帧深度上限回退的次数（宿主会扩容 scratch 后由解释器重入）。
     pub depth_bails: u64,
+    /// 连续回退过多而停用 native 入口的函数数。
+    pub deopts: u64,
     /// scratch 帧容量扩容次数。
     pub frame_grows: u64,
     /// CallGlobal 调用点 IC 慢路径解析次数。
@@ -378,6 +461,21 @@ pub struct JitVmState {
     pub script_jit_hot: bool,
     /// 每个 native 帧的有效模块全局环境（下标 = 帧深度）。
     pub(crate) frame_envs: Vec<Option<Arc<crate::opcode::ModuleGlobalEnv>>>,
+    /// 常驻 native 调用上下文：避免每次进入 JIT 都重建并零初始化；
+    /// 只有 scratch/IC 缓冲重新分配时才刷新其指针字段。
+    pub(crate) ctx: values::JitCtx,
+    /// `ctx` 的缓冲指针是否仍与当前 scratch / IC 缓冲匹配。
+    pub(crate) ctx_ready: bool,
+    /// 最近一次注册的调用目标缓存 `(func_id, kind, argc, target_ptr)`，
+    /// 热调用点无需每次查询 HashMap。
+    pub(crate) last_target: Option<(u64, u64, u64, u64)>,
+    /// 按 `(函数名, 字节码 PC)` 聚合的回退次数，用于定位下一步应补齐的热点指令。
+    pub(crate) bail_hotspots: HashMap<(String, usize), u64>,
+    /// 当前触发次数最多的回退点。
+    pub(crate) top_bail_function: String,
+    pub(crate) top_bail_pc: u64,
+    pub(crate) top_bail_opcode: String,
+    pub(crate) top_bail_count: u64,
 }
 
 impl JitVmState {
@@ -396,6 +494,7 @@ impl JitVmState {
             enters: 0,
             bails: 0,
             depth_bails: 0,
+            deopts: 0,
             frame_grows: 0,
             ic_misses: 0,
             global_ic_hits: 0,
@@ -411,6 +510,14 @@ impl JitVmState {
             script_jit_attempted: false,
             script_jit_hot: false,
             frame_envs: Vec::new(),
+            ctx: values::JitCtx::zeroed(),
+            ctx_ready: false,
+            last_target: None,
+            bail_hotspots: HashMap::new(),
+            top_bail_function: String::new(),
+            top_bail_pc: 0,
+            top_bail_opcode: String::new(),
+            top_bail_count: 0,
         }
     }
 
@@ -432,13 +539,34 @@ impl JitVmState {
             enters: self.enters,
             bails: self.bails,
             depth_bails: self.depth_bails,
+            deopts: self.deopts,
             frame_grows: self.frame_grows,
             ic_misses: self.ic_misses,
             global_ic_hits: self.global_ic_hits,
             global_ic_misses: self.global_ic_misses,
             safepoints: self.safepoints,
             compile_ns: self.compile_ns,
+            top_bail_pc: self.top_bail_pc,
+            top_bail_count: self.top_bail_count,
         }
+    }
+
+    /// 按次数降序返回 `(函数名, 字节码 PC, 回退次数)`；并列时按名称与 PC 排序。
+    #[must_use]
+    pub fn bail_hotspots(&self) -> Vec<(String, usize, u64)> {
+        let mut rows: Vec<(String, usize, u64)> = self
+            .bail_hotspots
+            .iter()
+            .map(|((name, pc), count)| (name.clone(), *pc, *count))
+            .collect();
+        rows.sort_by(|left, right| {
+            right
+                .2
+                .cmp(&left.2)
+                .then_with(|| left.0.cmp(&right.0))
+                .then_with(|| left.1.cmp(&right.1))
+        });
+        rows
     }
 }
 
@@ -455,12 +583,16 @@ pub struct JitStats {
     pub enters: u64,
     pub bails: u64,
     pub depth_bails: u64,
+    pub deopts: u64,
     pub frame_grows: u64,
     pub ic_misses: u64,
     pub global_ic_hits: u64,
     pub global_ic_misses: u64,
     pub safepoints: u64,
     pub compile_ns: u64,
+    /// 触发次数最多的回退 PC 与累计次数（诊断用）。
+    pub top_bail_pc: u64,
+    pub top_bail_count: u64,
 }
 
 #[cfg(test)]
