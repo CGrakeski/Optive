@@ -3,6 +3,8 @@ target/
 # Local build/scratch artifacts
 /target-fix/
 /.workbuddy/
+/.optive-tmp/*
+!/.optive-tmp/.gitkeep
 
 __pycache__/
 *.py[cod]

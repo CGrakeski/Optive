@@ -1,0 +1,8 @@
+# 测试与开发运行统一使用工作区内的可写临时目录，避免系统临时目录
+# 权限受限（受限账户、沙箱或损坏的 %TEMP%）时临时文件用例失败。
+# `force = true` 确保即使外部已设置 TEMP/TMP 也会被覆盖。
+# 目录本身由 .optive-tmp/.gitkeep 保留（其内容已被 .gitignore 忽略）。
+[env]
+TMPDIR = { value = ".optive-tmp", relative = true, force = true }
+TMP = { value = ".optive-tmp", relative = true, force = true }
+TEMP = { value = ".optive-tmp", relative = true, force = true }
