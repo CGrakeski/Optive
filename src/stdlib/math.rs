@@ -308,11 +308,7 @@ pub(super) fn bigint_gcd(mut a: BigInt, mut b: BigInt) -> BigInt {
 }
 
 pub(super) fn math_gcd(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "gcd requires 2 arguments",
-        ));
-    }
+    super::expect_arity("gcd", args, 2)?;
     let (Value::Num(a), Value::Num(b)) = (&args[0], &args[1]) else {
         return Err(crate::error::RuntimeError::type_err("gcd requires nums"));
     };
@@ -324,11 +320,7 @@ pub(super) fn math_gcd(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
 pub(super) fn math_lcm(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     use num_traits::{Signed, Zero};
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "lcm requires 2 arguments",
-        ));
-    }
+    super::expect_arity("lcm", args, 2)?;
     let (Value::Num(a), Value::Num(b)) = (&args[0], &args[1]) else {
         return Err(crate::error::RuntimeError::type_err("lcm requires nums"));
     };
@@ -361,11 +353,7 @@ pub(super) fn math_sign(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn math_mod(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "mod requires 2 arguments",
-        ));
-    }
+    super::expect_arity("mod", args, 2)?;
     match (&args[0], &args[1]) {
         (Value::Num(a), Value::Num(b)) => {
             let aa = a.to_rational();

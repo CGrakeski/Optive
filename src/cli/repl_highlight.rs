@@ -251,12 +251,11 @@ mod tests {
 
     #[test]
     fn cache_hits_same_line() {
-        let c = LineHighlightCache::default();
-        // 不依赖全局 color flag：直接测 highlight_tive_line 稳定性。
-        let a = highlight_tive_line("func f() { 1 }");
-        let b = highlight_tive_line("func f() { 1 }");
-        assert_eq!(a, b);
-        let _ = c;
+        let cache = LineHighlightCache::default();
+        let line = "func f() { 1 }";
+        let first = cache.get_or_highlight(line).into_owned();
+        let second = cache.get_or_highlight(line).into_owned();
+        assert_eq!(first, second);
     }
 
     #[test]

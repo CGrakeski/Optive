@@ -1137,14 +1137,13 @@ impl Generator {
             }
             Stmt::MacroDecl {
                 name,
-                is_const,
+                is_const: _,
                 param_name,
                 body,
                 visibility,
             } => {
                 // const macro 与运行期 macro 都编译为普通函数；
                 // const 语义（编译期展开预算）由调用点的 eval 路径等价承载。
-                let _ = is_const;
                 let mac = self.compile_macro(name, param_name, body)?;
                 self.program
                     .macros
@@ -1254,7 +1253,7 @@ impl Generator {
                 let end = self.codegen.fresh_label();
                 self.codegen.mark_label(start);
                 self.gen_expr(cond)?;
-                let jmp = self.codegen.emit(Instruction::GotoIfNot(end));
+                self.codegen.emit(Instruction::GotoIfNot(end));
                 self.loop_break_labels.push(end);
                 self.loop_continue_labels.push(start);
                 self.loop_names.push(label.clone());
@@ -1270,7 +1269,6 @@ impl Generator {
                 self.loop_owns_iterator.pop();
                 self.codegen.emit(Instruction::Goto(start));
                 self.codegen.mark_label(end);
-                let _ = jmp;
             }
             Stmt::Loop { label, count, body } => {
                 let start = self.codegen.fresh_label();

@@ -47,7 +47,7 @@ pub struct ModuleInterface {
     pub exports: Vec<Export>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Export {
     pub name: String,
     pub kind: String,
@@ -71,6 +71,17 @@ pub struct Export {
     pub effects: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doc: Option<String>,
+}
+
+impl Export {
+    fn new(name: &str, kind: &'static str, visibility: Visibility) -> Self {
+        Self {
+            name: name.to_string(),
+            kind: kind.into(),
+            visibility: visibility_name(visibility).into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -129,7 +140,7 @@ pub fn exports_of(program: &Program, consts: &ConstContext) -> Result<Vec<Export
         .map_err(|error| error.message().to_string())?;
     let mut result = Vec::new();
     for located in &lowered.stmts {
-        let Some(mut export) = export_of(&located.stmt, consts)? else {
+        let Some(mut export) = export_of(&located.stmt)? else {
             continue;
         };
         if export.visibility == "internal" {
@@ -147,7 +158,7 @@ pub fn exports_of(program: &Program, consts: &ConstContext) -> Result<Vec<Export
     Ok(result)
 }
 
-fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, String> {
+fn export_of(stmt: &Stmt) -> Result<Option<Export>, String> {
     Ok(match stmt {
         Stmt::VarDecl {
             visibility,
@@ -156,19 +167,9 @@ fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, Stri
             type_expr,
             ..
         } => Some(Export {
-            name: name.clone(),
-            kind: "value".into(),
-            visibility: visibility_name(*visibility).into(),
             compile_time: *is_const,
-            value: None,
-            params: Vec::new(),
             return_type: type_expr.as_ref().map(type_text),
-            type_params: Vec::new(),
-            fields: Vec::new(),
-            variants: Vec::new(),
-            methods: Vec::new(),
-            effects: Vec::new(),
-            doc: None,
+            ..Export::new(name, "value", *visibility)
         }),
         Stmt::FuncDecl {
             visibility,
@@ -179,23 +180,16 @@ fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, Stri
             type_params,
             ..
         } => Some(Export {
-            name: name.clone(),
-            kind: "function".into(),
-            visibility: visibility_name(*visibility).into(),
             compile_time: *is_const,
-            value: None,
             params: params.iter().map(param_sig).collect(),
             return_type: return_type.as_ref().map(type_text),
             type_params: type_params.iter().map(type_param_sig).collect(),
-            fields: Vec::new(),
-            variants: Vec::new(),
-            methods: Vec::new(),
             effects: if *is_const {
                 vec!["pure".into()]
             } else {
                 Vec::new()
             },
-            doc: None,
+            ..Export::new(name, "function", *visibility)
         }),
         Stmt::StructDecl {
             visibility,
@@ -205,26 +199,10 @@ fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, Stri
             methods,
             ..
         } => Some(Export {
-            name: name.clone(),
-            kind: "struct".into(),
-            visibility: visibility_name(*visibility).into(),
-            compile_time: false,
-            value: None,
-            params: Vec::new(),
-            return_type: None,
             type_params: type_params.iter().map(type_param_sig).collect(),
             fields: fields.iter().map(field_sig).collect(),
-            variants: Vec::new(),
-            methods: methods
-                .iter()
-                .map(|method| MethodSig {
-                    name: method.name.clone(),
-                    params: method.params.iter().map(param_sig).collect(),
-                    return_type: method.return_type.as_ref().map(type_text),
-                })
-                .collect(),
-            effects: Vec::new(),
-            doc: None,
+            methods: methods.iter().map(struct_method_sig).collect(),
+            ..Export::new(name, "struct", *visibility)
         }),
         Stmt::EnumDecl {
             visibility,
@@ -233,26 +211,9 @@ fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, Stri
             methods,
             ..
         } => Some(Export {
-            name: name.clone(),
-            kind: "enum".into(),
-            visibility: visibility_name(*visibility).into(),
-            compile_time: false,
-            value: None,
-            params: Vec::new(),
-            return_type: None,
-            type_params: Vec::new(),
-            fields: Vec::new(),
             variants: members.iter().map(enum_variant_sig).collect(),
-            methods: methods
-                .iter()
-                .map(|method| MethodSig {
-                    name: method.name.clone(),
-                    params: method.params.iter().map(param_sig).collect(),
-                    return_type: None,
-                })
-                .collect(),
-            effects: Vec::new(),
-            doc: None,
+            methods: methods.iter().map(enum_method_sig).collect(),
+            ..Export::new(name, "enum", *visibility)
         }),
         Stmt::VariantDecl {
             visibility,
@@ -261,19 +222,9 @@ fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, Stri
             cases,
             ..
         } => Some(Export {
-            name: name.clone(),
-            kind: "variant".into(),
-            visibility: visibility_name(*visibility).into(),
-            compile_time: false,
-            value: None,
-            params: Vec::new(),
-            return_type: None,
             type_params: type_params.iter().map(type_param_sig).collect(),
-            fields: Vec::new(),
             variants: cases.iter().map(variant_case_sig).collect(),
-            methods: Vec::new(),
-            effects: Vec::new(),
-            doc: None,
+            ..Export::new(name, "variant", *visibility)
         }),
         Stmt::ProtocolDecl {
             visibility,
@@ -281,22 +232,28 @@ fn export_of(stmt: &Stmt, _consts: &ConstContext) -> Result<Option<Export>, Stri
             members,
             ..
         } => Some(Export {
-            name: name.clone(),
-            kind: "protocol".into(),
-            visibility: visibility_name(*visibility).into(),
-            compile_time: false,
-            value: None,
-            params: Vec::new(),
-            return_type: None,
-            type_params: Vec::new(),
             fields: protocol_fields(members),
-            variants: Vec::new(),
             methods: protocol_methods(members),
-            effects: Vec::new(),
-            doc: None,
+            ..Export::new(name, "protocol", *visibility)
         }),
         _ => None,
     })
+}
+
+fn struct_method_sig(method: &crate::ast::StructMethod) -> MethodSig {
+    MethodSig {
+        name: method.name.clone(),
+        params: method.params.iter().map(param_sig).collect(),
+        return_type: method.return_type.as_ref().map(type_text),
+    }
+}
+
+fn enum_method_sig(method: &crate::ast::EnumMethodDecl) -> MethodSig {
+    MethodSig {
+        name: method.name.clone(),
+        params: method.params.iter().map(param_sig).collect(),
+        return_type: None,
+    }
 }
 
 fn param_sig(param: &FuncParam) -> ParamSig {
@@ -471,7 +428,7 @@ pub fn const_value_from_json(value: &serde_json::Value) -> Result<Value, String>
                 .and_then(serde_json::Value::as_i64)
                 .ok_or("bad int const")?,
         )),
-        "num" => Value::Num(decode_number(
+        "num" => Value::Num(Num::from_serialized_text(
             payload
                 .and_then(serde_json::Value::as_str)
                 .ok_or("bad num const")?,
@@ -539,33 +496,6 @@ pub fn const_value_from_json(value: &serde_json::Value) -> Result<Value, String>
     })
 }
 
-/// Encoders emit decimal integers or exact fractions, never exponent notation.
-/// Enforce that representation before parsing: a tiny forged `1e2147483647`
-/// otherwise expands into an enormous BigInt during artifact loading.
-pub(crate) fn decode_number(text: &str) -> Result<Num, String> {
-    check_serialized_number(text)?;
-    Num::from_literal(text).map_err(|error| error.to_string())
-}
-
-pub(crate) fn check_serialized_number(text: &str) -> Result<(), String> {
-    if text.len() > 65_536 {
-        return Err("serialized number exceeds digit limit".into());
-    }
-    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
-    let mut parts = unsigned.split('/');
-    let numerator = parts.next().unwrap_or("");
-    let denominator = parts.next();
-    if numerator.is_empty()
-        || !numerator.bytes().all(|c| c.is_ascii_digit())
-        || denominator
-            .is_some_and(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()))
-        || parts.next().is_some()
-    {
-        return Err("invalid serialized number representation".into());
-    }
-    Ok(())
-}
-
 fn decode_value_array(value: Option<&serde_json::Value>) -> Result<Vec<Value>, String> {
     value
         .and_then(serde_json::Value::as_array)
@@ -582,7 +512,7 @@ pub fn const_value_json(value: &Value) -> Result<serde_json::Value, String> {
         Value::Num(Num::Small(value)) => serde_json::json!({ "kind": "int", "value": value }),
         Value::Num(value) => {
             let text = value.to_string();
-            check_serialized_number(&text)?;
+            Num::check_serialized_text(&text)?;
             serde_json::json!({ "kind": "num", "value": text })
         }
         Value::Sized(value) => {

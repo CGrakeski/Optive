@@ -99,20 +99,7 @@ impl SizedNum {
 
     #[must_use]
     pub fn display_string(self) -> String {
-        match self {
-            Self::I8(v) => format!("{v}i8"),
-            Self::U8(v) => format!("{v}u8"),
-            Self::I16(v) => format!("{v}i16"),
-            Self::U16(v) => format!("{v}u16"),
-            Self::I32(v) => format!("{v}i32"),
-            Self::U32(v) => format!("{v}u32"),
-            Self::I64(v) => format!("{v}i64"),
-            Self::U64(v) => format!("{v}u64"),
-            Self::Isize(v) => format!("{v}isize"),
-            Self::Usize(v) => format!("{v}usize"),
-            Self::F32(v) => format!("{v}f32"),
-            Self::F64(v) => format!("{v}f64"),
-        }
+        format!("{}{}", self.print_string(), self.type_name())
     }
 
     #[must_use]
@@ -178,14 +165,7 @@ impl SizedNum {
                 continue;
             }
             // 后缀前必须是数字字面量主体（禁止把标识符误切成后缀）
-            let ok = body
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '+' || c == '.')
-                && body
-                    .chars()
-                    .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'));
-            if !ok {
+            if !crate::value::valid_number_body(body) {
                 continue;
             }
             return match *suf {

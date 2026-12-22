@@ -166,11 +166,7 @@ fn coll_sorted(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn coll_reversed(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "reversed requires 1 argument",
-        ));
-    }
+    super::expect_arity("reversed", args, 1)?;
     let mut items = materialize_iter(vm, &args[0])?;
     items.reverse();
     Ok(IteratorState::from_list(items).into_value())
@@ -299,11 +295,7 @@ fn coll_last(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn coll_nth(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "nth requires 2 arguments",
-        ));
-    }
+    super::expect_arity("nth", args, 2)?;
     let n_i = expect_int("nth", args, 1)?;
     if n_i < 0 {
         return coll_index_err(vm, format!("nth index must be non-negative: {n_i}"));
@@ -328,11 +320,7 @@ fn coll_index_err(vm: &mut Vm, msg: String) -> Result<Value> {
 }
 
 fn coll_flatten(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "flatten requires 1 argument",
-        ));
-    }
+    super::expect_arity("flatten", args, 1)?;
     let mut out = Vec::new();
     for item in materialize_iter(vm, &args[0])? {
         match &item {
@@ -346,11 +334,7 @@ fn coll_flatten(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn coll_chunk(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "chunk requires 2 arguments",
-        ));
-    }
+    super::expect_arity("chunk", args, 2)?;
     let size = expect_int("chunk", args, 1)?;
     if size <= 0 {
         return Err(crate::error::RuntimeError::type_err(

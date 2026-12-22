@@ -668,14 +668,14 @@ fn optimize_value_kinds(ir: &mut JitIr) {
         current
     };
 
-    for index in 0..ir.blocks.len() {
-        let Some(incoming) = in_kinds[index].clone() else {
+    for (block, incoming) in ir.blocks.iter_mut().zip(in_kinds.iter()) {
+        let Some(incoming) = incoming.clone() else {
             continue;
         };
         let mut slots = incoming;
         let mut slot_val: Vec<Option<VReg>> = vec![None; slots_n];
         let mut reg_kind = vec![ValKind::Unknown; reg_count];
-        let old_insts = std::mem::take(&mut ir.blocks[index].insts);
+        let old_insts = std::mem::take(&mut block.insts);
         let mut new_insts = Vec::with_capacity(old_insts.len());
         for inst in &old_insts {
             match inst {
@@ -760,10 +760,10 @@ fn optimize_value_kinds(ir: &mut JitIr) {
                 }
             }
         }
-        ir.blocks[index].insts = new_insts;
-        let mut terminator = ir.blocks[index].terminator.clone();
-        terminator.for_each_use_mut(|reg| *reg = resolve(&map, *reg));
-        ir.blocks[index].terminator = terminator;
+        block.insts = new_insts;
+        block
+            .terminator
+            .for_each_use_mut(|reg| *reg = resolve(&map, *reg));
     }
     for deopt in &mut ir.deopts {
         for reg in &mut deopt.stack {

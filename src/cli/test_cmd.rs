@@ -467,8 +467,7 @@ fn xml_escape(s: &str) -> String {
 
 fn write_lcov(cov: &CoverageState, path: &Path) -> io::Result<()> {
     let mut out = String::new();
-    for (file, (hit, exec)) in cov.per_file() {
-        let _ = (hit, exec);
+    for (file, _) in cov.per_file() {
         out.push_str("TN:\n");
         out.push_str(&format!("SF:{file}\n"));
         let mut lines: Vec<usize> = cov

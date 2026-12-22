@@ -32,11 +32,7 @@ pub(super) fn os_getenv(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn os_setenv(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "setenv requires 2 arguments",
-        ));
-    }
+    super::expect_arity("setenv", args, 2)?;
     vm.caps.check_env("setenv")?;
     let key = expect_text("setenv", args, 0)?;
     let val = args[1].print_string();

@@ -14381,7 +14381,10 @@ mod python_layout_guards {
         // 2752 → 2840：P0/P1 新增 JIT 统计计数、LoadGlobal IC 缓冲与 scratch 帧容量，
         // 有意为之。
         // 2840 → 2848：顶层脚本 OSR 的脚本函数与尝试标记，有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 2848);
+        // 2848 → 3128：JIT 常驻上下文 `JitCtx` / 调用目标缓存 / 回退热点统计
+        // （`script_jit_hot`、`ctx`、`ctx_ready`、`last_target`、`bail_hotspots`
+        // 与 top-bail 字段、`deopts` 计数），有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 3128);
     }
 }
 

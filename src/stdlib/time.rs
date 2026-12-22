@@ -485,42 +485,41 @@ pub(super) fn time_format(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::Text(format_with_wall(&fmt, &wall)))
 }
 
+/// 从字符流取恰好 `n` 个字符；不足时以 `missing` 报错。
+fn take_chars(
+    it: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    n: usize,
+    missing: &str,
+) -> Result<String> {
+    let mut out = String::with_capacity(n);
+    for _ in 0..n {
+        out.push(
+            it.next()
+                .ok_or_else(|| RuntimeError::value_err(missing))?,
+        );
+    }
+    Ok(out)
+}
+
 pub(super) fn time_take_digits(
     it: &mut std::iter::Peekable<std::str::Chars<'_>>,
     n: usize,
 ) -> Result<u32> {
-    let mut s = String::new();
-    for _ in 0..n {
-        match it.next() {
-            Some(c) if c.is_ascii_digit() => s.push(c),
-            _ => {
-                return Err(RuntimeError::value_err("time.parse: expected digits"));
-            }
-        }
+    let s = take_chars(it, n, "time.parse: expected digits")?;
+    if !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(RuntimeError::value_err("time.parse: expected digits"));
     }
     s.parse::<u32>()
         .map_err(|_| RuntimeError::value_err("time.parse: invalid number"))
 }
 
 fn take_offset_basic(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<i32> {
-    let mut s = String::new();
-    for _ in 0..5 {
-        match it.next() {
-            Some(c) => s.push(c),
-            None => return Err(RuntimeError::value_err("time.parse: expected %z offset")),
-        }
-    }
+    let s = take_chars(it, 5, "time.parse: expected %z offset")?;
     parse_offset_text(&s).ok_or_else(|| RuntimeError::value_err("time.parse: invalid %z offset"))
 }
 
 fn take_offset_colon(it: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<i32> {
-    let mut s = String::new();
-    for _ in 0..6 {
-        match it.next() {
-            Some(c) => s.push(c),
-            None => return Err(RuntimeError::value_err("time.parse: expected %:z offset")),
-        }
-    }
+    let s = take_chars(it, 6, "time.parse: expected %:z offset")?;
     parse_offset_text(&s).ok_or_else(|| RuntimeError::value_err("time.parse: invalid %:z offset"))
 }
 

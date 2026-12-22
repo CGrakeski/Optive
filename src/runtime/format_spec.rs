@@ -11,7 +11,7 @@
 use num_bigint::BigInt;
 
 use crate::error::RuntimeError;
-use crate::value::{Num, Value};
+use crate::value::Value;
 use crate::vm::Vm;
 use crate::Result;
 
@@ -200,32 +200,15 @@ fn parse_spec(spec: &str) -> Result<Spec> {
         i += 1;
     }
     // width
-    let start = i;
-    while i < n && chars[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i > start {
-        s.width = chars[start..i]
-            .iter()
-            .collect::<String>()
-            .parse::<usize>()
-            .ok();
-    }
+    s.width = take_spec_number(&chars, &mut i).1;
     // precision
     if i < n && chars[i] == '.' {
         i += 1;
-        let start = i;
-        while i < n && chars[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == start {
+        let (found, precision) = take_spec_number(&chars, &mut i);
+        if !found {
             return Err(spec_err(spec, "'.' must be followed by digits"));
         }
-        s.precision = chars[start..i]
-            .iter()
-            .collect::<String>()
-            .parse::<usize>()
-            .ok();
+        s.precision = precision;
     }
     // type
     if i < n {
@@ -241,20 +224,22 @@ fn parse_spec(spec: &str) -> Result<Spec> {
     Ok(s)
 }
 
-/// 取整数值（Small/Int/分母为 1 的有理数），否则 None。
-fn as_integer(n: &Num) -> Option<BigInt> {
-    if let Some(i) = n.to_i64() {
-        return Some(BigInt::from(i));
+/// 读取 `chars[*i..]` 开头的十进制数字。
+/// 返回是否至少读到一位，以及数值（溢出 `usize` 时为 `None`）。
+fn take_spec_number(chars: &[char], i: &mut usize) -> (bool, Option<usize>) {
+    let start = *i;
+    while *i < chars.len() && chars[*i].is_ascii_digit() {
+        *i += 1;
     }
-    if let Num::Int(i) = n {
-        return Some(i.as_ref().clone());
+    if *i == start {
+        return (false, None);
     }
-    if let Num::Rat(r) = n {
-        if r.denom() == &num_traits::One::one() {
-            return Some(r.numer().clone());
-        }
-    }
-    None
+    let value = chars[start..*i]
+        .iter()
+        .collect::<String>()
+        .parse::<usize>()
+        .ok();
+    (true, value)
 }
 
 fn group_thousands(digits: &str) -> String {
@@ -278,13 +263,13 @@ fn group_thousands(digits: &str) -> String {
 /// 科学计数法输出成 Python 风格（指数至少两位、带显式符号）。
 fn sci_string(x: f64, precision: usize) -> String {
     let raw = format!("{:.*e}", precision, x);
-    match raw.split_once('e') {
-        Some((mantissa, exp)) => {
-            let e: i32 = exp.parse().unwrap_or(0);
-            format!("{mantissa}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
-        }
-        None => raw,
-    }
+    let Some((mantissa, exp)) = raw.split_once('e') else {
+        return raw;
+    };
+    let Ok(e) = exp.parse::<i32>() else {
+        return raw;
+    };
+    format!("{mantissa}e{}{:02}", if e < 0 { '-' } else { '+' }, e.abs())
 }
 
 fn float_core(x: f64, spec: &Spec, spec_text: &str) -> Result<String> {
@@ -342,7 +327,7 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
         Value::Num(n) => {
             let body = match spec.ty {
                 Some('d') => {
-                    let i = as_integer(n).ok_or_else(|| {
+                    let i = n.to_integer_bigint().ok_or_else(|| {
                         spec_err(
                             spec_text,
                             &format!("type 'd' requires an integer, got {}", v.print_string()),
@@ -356,7 +341,7 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
                     }
                 }
                 Some(t @ ('x' | 'X' | 'o' | 'b')) => {
-                    let i = as_integer(n).ok_or_else(|| {
+                    let i = n.to_integer_bigint().ok_or_else(|| {
                         spec_err(
                             spec_text,
                             &format!("type '{t}' requires an integer, got {}", v.print_string()),
@@ -378,9 +363,10 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
                 }
                 Some(other) => unreachable!("validated numeric type '{other}'"),
                 // `,` 单独使用时等价于 `,d`（Python 语义），仅对整数生效。
-                None if spec.group && as_integer(n).is_some() => {
-                    group_thousands(&int_core(&as_integer(n).unwrap(), &spec))
-                }
+                None if spec.group => match n.to_integer_bigint() {
+                    Some(i) => group_thousands(&int_core(&i, &spec)),
+                    None => v.print_string(),
+                },
                 None => v.print_string(),
             };
             (body, true)

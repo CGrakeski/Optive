@@ -7,7 +7,7 @@ use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
 use crate::Result;
 
-use super::{builtin, expect_text, fs_exists, fs_remove, submodule};
+use super::{builtin, expect_arity, expect_text, fs_exists, fs_remove, submodule};
 
 pub(super) fn build_io_module() -> Shared<ModuleObject> {
     submodule(
@@ -28,11 +28,7 @@ pub(super) fn build_io_module() -> Shared<ModuleObject> {
 }
 
 pub(super) fn io_read_file(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "read_file requires 1 argument",
-        ));
-    }
+    expect_arity("read_file", args, 1)?;
     let path = expect_text("read_file", args, 0)?;
     let caps = vm.caps.clone();
     let Some(content) = vm.run_blocking(move || caps.read_to_string("read_file", path))? else {
@@ -42,47 +38,25 @@ pub(super) fn io_read_file(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn io_write_file(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "write_file requires 2 arguments",
-        ));
-    }
+    expect_arity("write_file", args, 2)?;
     let path = expect_text("write_file", args, 0)?;
     let content = args[1].print_string();
     let caps = vm.caps.clone();
-    if vm
-        .run_blocking(move || caps.write("write_file", path, content))?
-        .is_none()
-    {
-        return Ok(Value::None);
-    }
+    let _ = vm.run_blocking(move || caps.write("write_file", path, content))?;
     Ok(Value::None)
 }
 
 pub(super) fn io_append_file(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "append_file requires 2 arguments",
-        ));
-    }
+    expect_arity("append_file", args, 2)?;
     let path = expect_text("append_file", args, 0)?;
     let content = args[1].print_string();
     let caps = vm.caps.clone();
-    if vm
-        .run_blocking(move || caps.append("append_file", path, content.as_bytes()))?
-        .is_none()
-    {
-        return Ok(Value::None);
-    }
+    let _ = vm.run_blocking(move || caps.append("append_file", path, content.as_bytes()))?;
     Ok(Value::None)
 }
 
 pub(super) fn io_read_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "read_bytes requires 1 argument",
-        ));
-    }
+    expect_arity("read_bytes", args, 1)?;
     let path = expect_text("read_bytes", args, 0)?;
     let caps = vm.caps.clone();
     let Some(bytes) = vm.run_blocking(move || caps.read("read_bytes", path))? else {
@@ -92,11 +66,7 @@ pub(super) fn io_read_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn io_write_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "write_bytes requires 2 arguments",
-        ));
-    }
+    expect_arity("write_bytes", args, 2)?;
     let path = expect_text("write_bytes", args, 0)?;
     let bytes = match &args[1] {
         Value::Bytes(b) => b.as_ref().clone(),
@@ -108,12 +78,7 @@ pub(super) fn io_write_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         }
     };
     let caps = vm.caps.clone();
-    if vm
-        .run_blocking(move || caps.write("write_bytes", path, bytes))?
-        .is_none()
-    {
-        return Ok(Value::None);
-    }
+    let _ = vm.run_blocking(move || caps.write("write_bytes", path, bytes))?;
     Ok(Value::None)
 }
 

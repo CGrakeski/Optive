@@ -73,11 +73,7 @@ pub(super) fn format_format(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn format_join(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "join requires 2 arguments",
-        ));
-    }
+    super::expect_arity("join", args, 2)?;
     let sep = expect_text("join", args, 0)?;
     if let Value::List(items) = &args[1] {
         let items = items.borrow();

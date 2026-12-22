@@ -13,12 +13,8 @@ pub(super) fn collect_assigned_names(body: &Block, out: &mut HashSet<String>) {
             } => {
                 out.insert(n.clone());
             }
-            Stmt::VarDecl {
-                name, is_var: true, ..
-            } => {
-                // 块内新建 var 无妨；跨任务写的是 Assign。
-                let _ = name;
-            }
+            // 块内新建 var 无妨；跨任务写的是 Assign。
+            Stmt::VarDecl { is_var: true, .. } => {}
             Stmt::If {
                 then_block,
                 elifs,

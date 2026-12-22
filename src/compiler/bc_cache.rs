@@ -487,8 +487,7 @@ fn encode_value_at_depth(w: &mut Vec<u8>, v: &Value, depth: usize) -> Result<()>
         Value::Num(n) => {
             w.push(7);
             let text = n.to_string();
-            crate::module_interface::check_serialized_number(&text)
-                .map_err(crate::RuntimeError::msg)?;
+            Num::check_serialized_text(&text).map_err(crate::RuntimeError::msg)?;
             write_str(w, &text);
         }
         Value::Sized(number) => {
@@ -565,8 +564,7 @@ fn decode_value_at_depth(r: &mut Cursor<&[u8]>, depth: usize) -> Result<Value> {
             Ok(Value::Function(Arc::new(f)))
         }
         7 => Ok(Value::Num(
-            crate::module_interface::decode_number(&read_str(r)?)
-                .map_err(crate::RuntimeError::msg)?,
+            Num::from_serialized_text(&read_str(r)?).map_err(crate::RuntimeError::msg)?,
         )),
         12 => {
             let tag = read_u8(r)?;

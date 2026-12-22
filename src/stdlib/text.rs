@@ -150,11 +150,7 @@ fn text_split(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn text_contains(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "contains requires 2 arguments",
-        ));
-    }
+    super::expect_arity("contains", args, 2)?;
     let hay = expect_text("contains", args, 0)?;
     let needle = args[1].print_string();
     Ok(Value::Bool(hay.contains(&needle)))
@@ -167,11 +163,7 @@ fn text_len(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn text_replace(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(crate::error::RuntimeError::type_err(
-            "replace requires 3 arguments",
-        ));
-    }
+    super::expect_arity("replace", args, 3)?;
     let s = expect_text("replace", args, 0)?;
     let from = expect_text("replace", args, 1)?;
     let to = expect_text("replace", args, 2)?;
@@ -202,11 +194,7 @@ fn text_affix_check(
 }
 
 fn text_find(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "find requires 2 arguments",
-        ));
-    }
+    super::expect_arity("find", args, 2)?;
     let s = expect_text("find", args, 0)?;
     let needle = expect_text("find", args, 1)?;
     Ok(match s.find(&needle) {
@@ -216,11 +204,7 @@ fn text_find(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn text_join(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "join requires 2 arguments",
-        ));
-    }
+    super::expect_arity("join", args, 2)?;
     let sep = expect_text("join", args, 0)?;
     if let Value::List(parts) = &args[1] {
         let parts = parts.borrow();
@@ -256,11 +240,7 @@ fn text_join(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn text_repeat(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "repeat requires 2 arguments",
-        ));
-    }
+    super::expect_arity("repeat", args, 2)?;
     let s = expect_text("repeat", args, 0)?;
     let n = expect_int("repeat", args, 1)?.max(0) as usize;
     Ok(Value::Text(s.repeat(n)))

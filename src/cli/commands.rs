@@ -78,7 +78,7 @@ pub fn cmd_add(project: &Project, opts: AddOptions) -> Result<String, Box<dyn st
         let version = match ver_opt {
             Some(v) => {
                 // 校验约束语法；真正选 tag 在 ensure 时做。
-                let _ = super::semver::parse_req(&v)
+                super::semver::parse_req(&v)
                     .map_err(|e| format!("invalid version constraint `{v}`: {e}"))?;
                 v
             }
@@ -89,7 +89,7 @@ pub fn cmd_add(project: &Project, opts: AddOptions) -> Result<String, Box<dyn st
 
     manifest::upsert_dependency(&project.manifest_path, &name, &dep)?;
     let project = manifest::load_project(&project.manifest_path)?;
-    let _ = deps::ensure_for_update(&project, None)?;
+    deps::ensure_for_update(&project, None)?;
     let rev_desc = match &dep.rev {
         RevSpec::Commit(r) => format!("rev={r}"),
         RevSpec::Tag(t) => format!("tag={t}"),
@@ -106,7 +106,7 @@ pub fn cmd_remove(project: &Project, name: &str) -> Result<String, Box<dyn std::
         return Err(format!("dependency `{name}` not found in Optive.toml").into());
     }
     let project = manifest::load_project(&project.manifest_path)?;
-    let _ = super::resolve::ensure_graph(
+    super::resolve::ensure_graph(
         &project,
         EnsureOptions {
             mode: ResolveMode::Update,

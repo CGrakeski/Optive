@@ -92,7 +92,6 @@ pub fn doctor(verbose: bool) -> Result<i32, Box<dyn std::error::Error>> {
     println!();
 
     let mut errors = 0;
-    let mut warnings = 0;
 
     let project = match find_project(None) {
         Ok(p) => Some(p),
@@ -103,7 +102,7 @@ pub fn doctor(verbose: bool) -> Result<i32, Box<dyn std::error::Error>> {
     };
 
     if let Some(ref project) = project {
-        doctor_project(project, verbose, &mut errors, &mut warnings)?;
+        doctor_project(project, verbose, &mut errors)?;
     }
 
     // 孤儿 pack
@@ -117,7 +116,6 @@ pub fn doctor(verbose: bool) -> Result<i32, Box<dyn std::error::Error>> {
             if orphans.is_empty() {
                 println!("orphans: 0");
             } else {
-                warnings += 1;
                 println!(
                     "orphans: {} packages ({})",
                     orphans.len(),
@@ -140,20 +138,13 @@ pub fn doctor(verbose: bool) -> Result<i32, Box<dyn std::error::Error>> {
         }
     }
 
-    if errors > 0 {
-        Ok(1)
-    } else {
-        // warnings 不影响退出码（仅作提示）；与 errors 分开以保留语义可读性。
-        let _ = warnings;
-        Ok(0)
-    }
+    Ok(i32::from(errors > 0))
 }
 
 fn doctor_project(
     project: &Project,
     verbose: bool,
     errors: &mut i32,
-    warnings: &mut i32,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ver_label =
         super::repo_meta::project_version_label(&project.root).unwrap_or_else(|| "(no git)".into());
@@ -174,14 +165,12 @@ fn doctor_project(
     match super::repo_meta::head_exact_tag(&project.root) {
         Some(tag) => println!("git tag at HEAD: {tag}"),
         None => {
-            *warnings += 1;
             println!("git tag at HEAD: (none) — release with `Optive publish <version>`");
         }
     }
 
     match super::repo_meta::is_worktree_dirty(&project.root) {
         Ok(true) => {
-            *warnings += 1;
             println!("worktree: dirty (publish requires a clean worktree)");
         }
         Ok(false) => println!("worktree: clean"),
@@ -224,7 +213,6 @@ fn doctor_project(
     }
 
     if !project.manifest.dependencies.is_empty() {
-        *warnings += 1;
         println!(
             "sandbox: {} project dependenc{} default to read-only package roots without network/env/FFI; pass --trust-deps to grant host capabilities",
             project.manifest.dependencies.len(),

@@ -902,90 +902,10 @@ impl Lexer {
             let next = self.source[self.pos + 1..].chars().next();
             match next {
                 Some('x' | 'X') => {
-                    self.consume_char();
-                    self.consume_char();
-                    let hex_start = self.pos;
-                    while matches!(self.peek_char(), Some(c) if c.is_ascii_hexdigit()) {
-                        self.consume_char();
-                    }
-                    if self.pos == hex_start {
-                        return Token::new(
-                            TokenKind::Mismatch,
-                            "hex literal needs at least one digit after 0x",
-                            line,
-                            col,
-                        );
-                    }
-                    let digits = &self.source[hex_start..self.pos];
-                    return match i64::from_str_radix(digits, 16) {
-                        Ok(n) => {
-                            let n = if negative {
-                                match n.checked_neg() {
-                                    Some(v) => v,
-                                    None => {
-                                        return Token::new(
-                                            TokenKind::Mismatch,
-                                            format!("invalid hex literal: -0x{digits}"),
-                                            line,
-                                            col,
-                                        );
-                                    }
-                                }
-                            } else {
-                                n
-                            };
-                            Token::new(TokenKind::NumLiteral, n.to_string(), line, col)
-                        }
-                        Err(_) => Token::new(
-                            TokenKind::Mismatch,
-                            format!("invalid hex literal: 0x{digits}"),
-                            line,
-                            col,
-                        ),
-                    };
+                    return self.read_radix_literal(line, col, negative, "hex", "0x", 16);
                 }
                 Some('b' | 'B') => {
-                    self.consume_char();
-                    self.consume_char();
-                    let bin_start = self.pos;
-                    while matches!(self.peek_char(), Some('0' | '1')) {
-                        self.consume_char();
-                    }
-                    if self.pos == bin_start {
-                        return Token::new(
-                            TokenKind::Mismatch,
-                            "binary literal needs at least one digit after 0b",
-                            line,
-                            col,
-                        );
-                    }
-                    let digits = &self.source[bin_start..self.pos];
-                    return match i64::from_str_radix(digits, 2) {
-                        Ok(n) => {
-                            let n = if negative {
-                                match n.checked_neg() {
-                                    Some(v) => v,
-                                    None => {
-                                        return Token::new(
-                                            TokenKind::Mismatch,
-                                            format!("invalid binary literal: -0b{digits}"),
-                                            line,
-                                            col,
-                                        );
-                                    }
-                                }
-                            } else {
-                                n
-                            };
-                            Token::new(TokenKind::NumLiteral, n.to_string(), line, col)
-                        }
-                        Err(_) => Token::new(
-                            TokenKind::Mismatch,
-                            format!("invalid binary literal: 0b{digits}"),
-                            line,
-                            col,
-                        ),
-                    };
+                    return self.read_radix_literal(line, col, negative, "binary", "0b", 2);
                 }
                 Some(c) if c.is_ascii_alphabetic() => {
                     // `0i32` / `0u64` 等定宽后缀合法；仅拒绝真正的非法前缀（如 `0z`）。
@@ -1014,29 +934,19 @@ impl Lexer {
                 _ => {}
             }
         }
-        while matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) {
-            self.consume_char();
-        }
-        let mut is_rational = false;
+        self.consume_ascii_digits();
         if self.peek_char() == Some('.') {
-            is_rational = true;
             self.consume_char();
-            while matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) {
-                self.consume_char();
-            }
+            self.consume_ascii_digits();
         }
         if matches!(self.peek_char(), Some('e' | 'E')) {
-            is_rational = true;
             self.consume_char();
             if matches!(self.peek_char(), Some('+' | '-')) {
                 self.consume_char();
             }
-            while matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) {
-                self.consume_char();
-            }
+            self.consume_ascii_digits();
         }
         let text = self.source[start..self.pos].to_string();
-        let _ = is_rational;
         // 定宽后缀：`1i32`、`3.14f64`（较长优先）
         let saved = self.pos;
         let saved_col = self.column;
@@ -1056,6 +966,65 @@ impl Lexer {
             }
         }
         Token::new(TokenKind::NumLiteral, text, line, col)
+    }
+
+    /// 读取 `0x` / `0b` 字面量；进入时 `self.pos` 指向 `0`，可选符号已消费。
+    fn read_radix_literal(
+        &mut self,
+        line: usize,
+        col: usize,
+        negative: bool,
+        kind: &str,
+        prefix: &str,
+        radix: u32,
+    ) -> Token {
+        self.consume_char(); // '0'
+        self.consume_char(); // 'x' / 'b'
+        let digits_start = self.pos;
+        while matches!(self.peek_char(), Some(c) if c.is_digit(radix)) {
+            self.consume_char();
+        }
+        if self.pos == digits_start {
+            return Token::new(
+                TokenKind::Mismatch,
+                format!("{kind} literal needs at least one digit after {prefix}"),
+                line,
+                col,
+            );
+        }
+        let digits = &self.source[digits_start..self.pos];
+        match i64::from_str_radix(digits, radix) {
+            Ok(n) => {
+                let n = if negative {
+                    match n.checked_neg() {
+                        Some(v) => v,
+                        None => {
+                            return Token::new(
+                                TokenKind::Mismatch,
+                                format!("invalid {kind} literal: -{prefix}{digits}"),
+                                line,
+                                col,
+                            );
+                        }
+                    }
+                } else {
+                    n
+                };
+                Token::new(TokenKind::NumLiteral, n.to_string(), line, col)
+            }
+            Err(_) => Token::new(
+                TokenKind::Mismatch,
+                format!("invalid {kind} literal: {prefix}{digits}"),
+                line,
+                col,
+            ),
+        }
+    }
+
+    fn consume_ascii_digits(&mut self) {
+        while matches!(self.peek_char(), Some(c) if c.is_ascii_digit()) {
+            self.consume_char();
+        }
     }
 
     fn read_ident(&mut self, line: usize, col: usize) -> Token {

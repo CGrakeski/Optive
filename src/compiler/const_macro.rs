@@ -335,9 +335,8 @@ fn expand_stmt(ctx: &mut Expander<'_>, stmt: &mut Stmt) -> Result<()> {
                 expand_stmt_list(ctx, b)?;
             }
         }
-        Stmt::MacroDecl { body, .. } => {
+        Stmt::MacroDecl { .. } => {
             // 运行期 macro 声明的宏体不属于调用者作用域，跳过。
-            let _ = body;
         }
         other => {
             expand_stmt_exprs(ctx, other)?;
@@ -439,8 +438,7 @@ fn expand_expr(ctx: &mut Expander<'_>, expr: &mut Expr) -> Result<()> {
                 MacroProduct::Expr(e) => e,
                 MacroProduct::Stmt(s) => match *s {
                     Stmt::Expr(inner) => inner,
-                    other => {
-                        let _ = other;
+                    _ => {
                         return Err(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
                     }
                 },

@@ -317,21 +317,13 @@ ast_export_natural2! {
 }
 
 fn ast_unparse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "unparse requires 1 argument",
-        ));
-    }
+    expect_arity("unparse", args, 1)?;
     let node = runtime_ast::value_as_ast(&args[0])?;
     Ok(Value::Text(runtime_ast::ast_to_source(&node)))
 }
 
 fn ast_walk(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "walk requires 2 arguments",
-        ));
-    }
+    expect_arity("walk", args, 2)?;
     let node = runtime_ast::value_as_ast(&args[0])?;
     let visitor = expect_function("walk", args, 1)?;
     runtime_ast::walk_ast_nodes(&node, &mut |n| {
@@ -355,11 +347,7 @@ pub(crate) fn expect_function(
 }
 
 fn decos_log(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "log requires 1 argument",
-        ));
-    }
+    expect_arity("log", args, 1)?;
     let inner = expect_function("log", args, 0)?;
     Ok(Value::builtin("log", move |vm, call_args| {
         eprintln!("log: call({})", call_args.len());
@@ -368,11 +356,7 @@ fn decos_log(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn decos_once(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "once requires 1 argument",
-        ));
-    }
+    expect_arity("once", args, 1)?;
     let inner = expect_function("once", args, 0)?;
     let cached = SyncCell::new(None::<Value>);
     let called = SyncCell::new(false);
@@ -492,11 +476,7 @@ fn build_typing_module() -> Shared<ModuleObject> {
 
 /// `std.typing.fields_of(value | "TypeName")` → 字段名 text 列表（含基类字段）。
 fn typing_fields_of(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "fields_of requires 1 argument",
-        ));
-    }
+    expect_arity("fields_of", args, 1)?;
     let def = match &args[0] {
         Value::Struct(s) => Some(s.def.clone()),
         Value::TypeRef(n) | Value::Text(n) => _vm.struct_defs.get(n),
@@ -514,11 +494,7 @@ fn typing_fields_of(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
 /// `std.typing.protocol_of("Name")` → `{name, methods, fields}` 或 none（非协议）。
 fn typing_protocol_of(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "protocol_of requires 1 argument",
-        ));
-    }
+    expect_arity("protocol_of", args, 1)?;
     let name = match &args[0] {
         Value::Text(s) => s.clone(),
         Value::TypeRef(s) => s.clone(),
@@ -558,11 +534,7 @@ fn typing_protocol_of(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
 /// `std.typing.isinstanceof(value, type)` —— 运行时实例检查，替代 `is_a`。
 fn typing_isinstanceof(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "isinstanceof requires 2 arguments",
-        ));
-    }
+    expect_arity("isinstanceof", args, 2)?;
     let ok = match &args[1] {
         Value::TypeRef(s) | Value::Text(s) => crate::types::instance_is_a(vm, &args[0], s),
         Value::TypeSpec(spec) => {
@@ -1112,11 +1084,7 @@ fn func_reduce(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn func_compose(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "compose requires 2 arguments",
-        ));
-    }
+    expect_arity("compose", args, 2)?;
     let f = expect_function("compose", args, 0)?;
     let g = expect_function("compose", args, 1)?;
     Ok(Value::builtin("compose", move |vm, call_args| {
@@ -1141,20 +1109,12 @@ fn func_partial(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn func_identity(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "identity requires 1 argument",
-        ));
-    }
+    expect_arity("identity", args, 1)?;
     Ok(args[0].clone())
 }
 
 fn func_const(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "const requires 1 argument",
-        ));
-    }
+    expect_arity("const", args, 1)?;
     let x = args[0].clone();
     Ok(Value::builtin("const", move |_vm, _args| Ok(x.clone())))
 }
@@ -1372,11 +1332,7 @@ fn fs_remove_dir(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn fs_rename(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "rename requires 2 arguments",
-        ));
-    }
+    expect_arity("rename", args, 2)?;
     let from = expect_text("rename", args, 0)?;
     let to = expect_text("rename", args, 1)?;
     vm.caps.rename("rename", &from, &to)?;
@@ -1384,11 +1340,7 @@ fn fs_rename(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn fs_copy(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "copy requires 2 arguments",
-        ));
-    }
+    expect_arity("copy", args, 2)?;
     let from = expect_text("copy", args, 0)?;
     let to = expect_text("copy", args, 1)?;
     vm.caps.copy("copy", &from, &to)?;
@@ -1400,30 +1352,18 @@ fn debug_traceback(vm: &mut Vm, _args: &[Value]) -> Result<Value> {
 }
 
 fn debug_format_tb(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "format_tb requires 1 argument",
-        ));
-    }
+    expect_arity("format_tb", args, 1)?;
     Ok(Value::Text(args[0].display_string()))
 }
 
 fn debug_print_tb(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "print_tb requires 1 argument",
-        ));
-    }
+    expect_arity("print_tb", args, 1)?;
     println!("{}", args[0].display_string());
     Ok(Value::None)
 }
 
 fn debug_format_exception(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "format_exception requires 1 argument",
-        ));
-    }
+    expect_arity("format_exception", args, 1)?;
     let exc = &args[0];
     let ty = exc.type_name_string();
     let msg = match exc {
@@ -1442,11 +1382,7 @@ fn debug_format_exception(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn debug_type_name(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "type_name requires 1 argument",
-        ));
-    }
+    expect_arity("type_name", args, 1)?;
     Ok(Value::Text(args[0].type_name_string()))
 }
 
@@ -1583,11 +1519,7 @@ fn re_compile(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn re_match(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "match requires 2 arguments",
-        ));
-    }
+    expect_arity("match", args, 2)?;
     let pat = expect_text("match", args, 0)?;
     let text = expect_text("match", args, 1)?;
     let re = cached_regex(&pat)?;
@@ -1619,11 +1551,7 @@ fn re_match_impl(_vm: &mut Vm, re: &regex::Regex, args: &[Value]) -> Result<Valu
 }
 
 fn re_findall(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "findall requires 2 arguments",
-        ));
-    }
+    expect_arity("findall", args, 2)?;
     let pat = expect_text("findall", args, 0)?;
     let text = expect_text("findall", args, 1)?;
     let re = cached_regex(&pat)?;
@@ -1635,11 +1563,7 @@ fn re_findall(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn re_sub(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 3 {
-        return Err(crate::error::RuntimeError::type_err(
-            "sub requires 3 arguments",
-        ));
-    }
+    expect_arity("sub", args, 3)?;
     let pat = expect_text("sub", args, 0)?;
     let repl = expect_text("sub", args, 1)?;
     let text = expect_text("sub", args, 2)?;
@@ -1650,11 +1574,7 @@ fn re_sub(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn re_split(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "split requires 2 arguments",
-        ));
-    }
+    expect_arity("split", args, 2)?;
     let pat = expect_text("split", args, 0)?;
     let text = expect_text("split", args, 1)?;
     let re = cached_regex(&pat)?;

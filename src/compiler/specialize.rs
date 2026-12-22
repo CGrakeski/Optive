@@ -89,12 +89,10 @@ pub(crate) fn specialize_with_entry(code: &mut [Instruction], entry_env: &[Optio
                     None
                 });
             }
-            Instruction::LoadFastLeImm { slot, .. }
-            | Instruction::LoadFastLtImm { slot, .. }
-            | Instruction::LoadFastGtImm { slot, .. }
-            | Instruction::LoadFastEqImm { slot, .. } => {
-                let t = env_get(&env, *slot);
-                let _ = t;
+            Instruction::LoadFastLeImm { .. }
+            | Instruction::LoadFastLtImm { .. }
+            | Instruction::LoadFastGtImm { .. }
+            | Instruction::LoadFastEqImm { .. } => {
                 stack.push(Some(Tag::Bool));
             }
             Instruction::LoadFastSqrGt { .. } | Instruction::LoadFastModEq0 { .. } => {

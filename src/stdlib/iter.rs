@@ -41,20 +41,12 @@ pub(super) fn iter_iter(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn iter_to_list(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "to_list requires 1 argument",
-        ));
-    }
+    super::expect_arity("to_list", args, 1)?;
     Ok(Value::List(Shared::new(materialize_iter(vm, &args[0])?)))
 }
 
 pub(super) fn iter_to_set(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "to_set requires 1 argument",
-        ));
-    }
+    super::expect_arity("to_set", args, 1)?;
     let mut set = crate::value::SetMap::new();
     for item in materialize_iter(vm, &args[0])? {
         set.insert(ValueKey::from_value(&item)?);
@@ -63,11 +55,7 @@ pub(super) fn iter_to_set(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn iter_enumerate(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "enumerate requires 1 argument",
-        ));
-    }
+    super::expect_arity("enumerate", args, 1)?;
     let source = value_to_iterator_rc(vm, &args[0])?;
     // 跟踪源游标；enumerate 包装自身也需可被 GC 看见。
     vm.gc.track_iter(&source);
@@ -101,11 +89,7 @@ pub(super) fn iter_chain(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn iter_take(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "take requires 2 arguments",
-        ));
-    }
+    super::expect_arity("take", args, 2)?;
     let n = expect_int("take", args, 1)?.max(0) as usize;
     let source = value_to_iterator_rc(vm, &args[0])?;
     vm.gc.track_iter(&source);
@@ -120,11 +104,7 @@ pub(super) fn iter_take(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn iter_skip(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "skip requires 2 arguments",
-        ));
-    }
+    super::expect_arity("skip", args, 2)?;
     let n = expect_int("skip", args, 1)?.max(0) as usize;
     let source = value_to_iterator_rc(vm, &args[0])?;
     vm.gc.track_iter(&source);
@@ -193,11 +173,7 @@ pub(super) fn iter_repeat(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn iter_cycle(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "cycle requires 1 argument",
-        ));
-    }
+    super::expect_arity("cycle", args, 1)?;
     // cycle 需要可回放的有限序列，因此物化源一次。
     let items = materialize_iter(vm, &args[0])?;
     Ok(Value::Iterator(Shared::new(IteratorState {
@@ -206,11 +182,7 @@ pub(super) fn iter_cycle(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn iter_count(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "count requires 1 argument",
-        ));
-    }
+    super::expect_arity("count", args, 1)?;
     let state = value_to_iterator_rc(vm, &args[0])?;
     let mut n = 0i64;
     while vm.advance_iterator(&state)?.is_some() {
@@ -284,11 +256,7 @@ pub(super) fn value_to_iterator_rc(vm: &mut Vm, v: &Value) -> Result<Shared<Iter
 }
 
 pub(super) fn func_map(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "map requires 2 arguments",
-        ));
-    }
+    super::expect_arity("map", args, 2)?;
     let func = expect_function("map", args, 0)?;
     let source = value_to_iterator_rc(vm, &args[1])?;
     Ok(Value::Iterator(Shared::new(IteratorState {
@@ -297,11 +265,7 @@ pub(super) fn func_map(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn func_filter(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "filter requires 2 arguments",
-        ));
-    }
+    super::expect_arity("filter", args, 2)?;
     let pred = expect_function("filter", args, 0)?;
     let source = value_to_iterator_rc(vm, &args[1])?;
     Ok(Value::Iterator(Shared::new(IteratorState {

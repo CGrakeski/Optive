@@ -28,11 +28,7 @@ fn assertion_error(vm: &mut Vm, message: String) -> Result<Value> {
 }
 
 fn test_assert_false(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "assert_false requires 1 argument",
-        ));
-    }
+    super::expect_arity("assert_false", args, 1)?;
     if args[0].is_truthy() {
         return assertion_error(vm, format!("expected falsy value, got {}", args[0]));
     }
@@ -40,11 +36,7 @@ fn test_assert_false(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn test_assert_ne(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "assert_ne requires 2 arguments",
-        ));
-    }
+    super::expect_arity("assert_ne", args, 2)?;
     if args[0].print_string() == args[1].print_string() {
         return assertion_error(vm, format!("{} == {}", args[0], args[1]));
     }
@@ -173,11 +165,7 @@ fn test_tmp_dir(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn test_assert_eq(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "assert_eq requires 2 arguments",
-        ));
-    }
+    super::expect_arity("assert_eq", args, 2)?;
     if args[0].print_string() != args[1].print_string() {
         let exc = crate::exceptions::make_exception(
             vm,
@@ -190,11 +178,7 @@ fn test_assert_eq(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn test_assert_true(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "assert_true requires 1 argument",
-        ));
-    }
+    super::expect_arity("assert_true", args, 1)?;
     if !args[0].is_truthy() {
         let exc = crate::exceptions::make_exception(vm, "AssertionError", "assertion failed")?;
         vm.throw_value(exc)?;

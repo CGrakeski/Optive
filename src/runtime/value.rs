@@ -109,7 +109,7 @@ impl Num {
             }
             return Ok(Self::from_rational(BigRational::new(numer, denom)));
         }
-        if t.contains('.') || t.contains('e') || t.contains('E') || t.starts_with('.') {
+        if t.contains(['.', 'e', 'E']) {
             let rat = parse_decimal_literal(t)
                 .map_err(|_| RuntimeError::value_err(format!("invalid number literal: {text}")))?;
             return Ok(Self::from_rational(rat));
@@ -121,6 +121,33 @@ impl Num {
             .parse()
             .map_err(|_| RuntimeError::value_err(format!("invalid integer literal: {text}")))?;
         Ok(Self::from_bigint(n))
+    }
+
+    /// 反序列化外部产物中的规范数字文本：只接受有界长度的十进制整数或 `n/d`。
+    ///
+    /// 编解码层共用这一处，避免“编码校验一套、解码解析另一套”。
+    pub(crate) fn check_serialized_text(text: &str) -> std::result::Result<(), String> {
+        if text.len() > MAX_SERIALIZED_NUMBER_LEN {
+            return Err("serialized number exceeds digit limit".into());
+        }
+        let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+        let mut parts = unsigned.split('/');
+        let numerator = parts.next().unwrap_or("");
+        let denominator = parts.next();
+        if numerator.is_empty()
+            || !numerator.bytes().all(|c| c.is_ascii_digit())
+            || denominator
+                .is_some_and(|part| part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()))
+            || parts.next().is_some()
+        {
+            return Err("invalid serialized number representation".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn from_serialized_text(text: &str) -> std::result::Result<Self, String> {
+        Self::check_serialized_text(text)?;
+        Self::from_literal(text).map_err(|error| error.to_string())
     }
 
     #[must_use]
@@ -159,6 +186,17 @@ impl Num {
             Self::Rat(_) => Err(RuntimeError::type_err(
                 "bitwise operators require integers, got rational",
             )),
+        }
+    }
+
+    /// 值为整数时取 `BigInt`（含分母为 1 的有理数），否则 `None`。
+    #[must_use]
+    pub fn to_integer_bigint(&self) -> Option<BigInt> {
+        match self {
+            Self::Small(n) => Some(BigInt::from(*n)),
+            Self::Int(n) => Some(n.as_ref().clone()),
+            Self::Rat(r) if r.denom() == &One::one() => Some(r.numer().clone()),
+            _ => None,
         }
     }
 
@@ -1869,52 +1907,83 @@ fn invert_num(n: &Num) -> Result<Num> {
     Ok(Num::from_bigint(!n.to_bigint()?))
 }
 
+/// 序列化数字文本长度上限（用于反序列化时限制受控输入放大的内存占用）。
+const MAX_SERIALIZED_NUMBER_LEN: usize = 65_536;
+
+/// 十进制指数的绝对值上限，避免 `1e2147483647` 之类字面量构造巨型大整数。
+const MAX_DECIMAL_EXPONENT: i64 = 1_000_000;
+
+/// 数字字面量主体可用字符（定宽后缀之前的十进制字面量语法）。
+#[must_use]
+pub(crate) fn valid_number_body(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_digit() || matches!(first, '-' | '+' | '.'))
+        && chars.all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
+}
+
 fn parse_decimal_literal(text: &str) -> Result<BigRational> {
-    let lower = text.trim().to_ascii_lowercase();
-    if let Some((mantissa, exponent)) = lower.split_once('e') {
-        let mant = parse_decimal_plain(mantissa)?;
-        let exp: i32 = exponent
-            .parse()
-            .map_err(|_| RuntimeError::value_err("invalid scientific exponent"))?;
-        let ten = BigRational::from((BigInt::from(10), One::one()));
-        let scale = ten.pow(exp.unsigned_abs() as i32);
-        if exp >= 0 {
-            return Ok(mant * scale);
+    let (mantissa, exponent) = match text.split_once(['e', 'E']) {
+        Some((mantissa, exponent)) => {
+            let exp: i64 = exponent
+                .parse()
+                .map_err(|_| RuntimeError::value_err("invalid scientific exponent"))?;
+            if exp.unsigned_abs() > MAX_DECIMAL_EXPONENT as u64 {
+                return Err(RuntimeError::value_err("scientific exponent out of range"));
+            }
+            (mantissa, exp)
         }
-        return Ok(mant / scale);
+        None => (text, 0),
+    };
+    let mant = parse_decimal_plain(mantissa)?;
+    if exponent == 0 {
+        return Ok(mant);
     }
-    parse_decimal_plain(&lower)
+    let ten = BigRational::from((BigInt::from(10), One::one()));
+    let scale = ten.pow(exponent.unsigned_abs() as i32);
+    Ok(if exponent > 0 {
+        mant * scale
+    } else {
+        mant / scale
+    })
 }
 
 fn parse_decimal_plain(text: &str) -> Result<BigRational> {
     let t = text.trim();
-    if let Some((int_part, frac_part)) = t.split_once('.') {
-        let int_digits = if int_part.is_empty() {
-            "0".to_string()
-        } else {
-            int_part.to_string()
-        };
-        if !frac_part.chars().all(|c| c.is_ascii_digit()) {
-            return Err(RuntimeError::value_err("invalid decimal fraction"));
-        }
-        if !int_digits
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == '-' || c == '+')
-        {
-            return Err(RuntimeError::value_err("invalid decimal integer part"));
-        }
-        let frac_len = frac_part.len();
-        let combined = format!("{int_digits}{frac_part}");
-        let numer: BigInt = combined
-            .parse()
-            .map_err(|_| RuntimeError::value_err("invalid decimal"))?;
-        let denom = BigInt::from(10).pow(frac_len as u32);
-        return Ok(BigRational::new(numer, denom));
+    let (negative, unsigned) = match t.as_bytes().first() {
+        Some(b'-') => (true, &t[1..]),
+        Some(b'+') => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let (int_part, frac_part) = match unsigned.split_once('.') {
+        Some((int_part, frac_part)) => (int_part, frac_part),
+        None => (unsigned, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(RuntimeError::value_err("invalid decimal literal"));
     }
-    let n: BigInt = t
+    let mut digits = String::with_capacity(1 + int_part.len() + frac_part.len());
+    if negative {
+        digits.push('-');
+    }
+    if int_part.is_empty() {
+        digits.push('0');
+    } else {
+        digits.push_str(int_part);
+    }
+    digits.push_str(frac_part);
+    let numer: BigInt = digits
         .parse()
-        .map_err(|_| RuntimeError::value_err("invalid integer"))?;
-    Ok(BigRational::from((n, One::one())))
+        .map_err(|_| RuntimeError::value_err("invalid decimal literal"))?;
+    let frac_len = u32::try_from(frac_part.len())
+        .map_err(|_| RuntimeError::value_err("decimal literal too long"))?;
+    let denom = BigInt::from(10).pow(frac_len);
+    Ok(BigRational::new(numer, denom))
 }
 
 impl IteratorState {
@@ -2456,5 +2525,36 @@ mod tests {
     fn value_key_from_text() {
         let v = Value::Text("k".into());
         assert!(ValueKey::from_value(&v).is_ok());
+    }
+
+    #[test]
+    fn num_from_decimal_literal_forms() {
+        assert_eq!(Num::from_literal(".5").unwrap().to_string(), "1/2");
+        assert_eq!(Num::from_literal("1.").unwrap().to_string(), "1");
+        assert_eq!(Num::from_literal("+1.25").unwrap().to_string(), "5/4");
+        assert_eq!(Num::from_literal("1e-2").unwrap().to_string(), "1/100");
+        assert_eq!(Num::from_literal("-2E3").unwrap().to_string(), "-2000");
+    }
+
+    #[test]
+    fn num_rejects_malformed_and_huge_exponent_literals() {
+        assert!(Num::from_literal("1e2147483647").is_err());
+        assert!(Num::from_literal(".").is_err());
+        assert!(Num::from_literal("1.2.3").is_err());
+        assert!(Num::from_literal("1/0").is_err());
+    }
+
+    #[test]
+    fn serialized_number_text_roundtrip() {
+        for text in ["0", "-12", "3/5", "-7/9"] {
+            assert!(Num::check_serialized_text(text).is_ok(), "{text}");
+            let n = Num::from_serialized_text(text).unwrap();
+            assert_eq!(n.to_string(), text);
+        }
+        for bad in ["1e3", "1.5", "1/", "/2", "1/2/3", "abc"] {
+            assert!(Num::check_serialized_text(bad).is_err(), "{bad}");
+            assert!(Num::from_serialized_text(bad).is_err(), "{bad}");
+        }
+        assert!(Num::check_serialized_text(&"9".repeat(65_537)).is_err());
     }
 }

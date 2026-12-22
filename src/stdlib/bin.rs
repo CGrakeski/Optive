@@ -242,8 +242,7 @@ fn bytes_of(op: &str, v: &Value) -> Result<Vec<u8>> {
     }
 }
 
-fn bin_pack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    let _ = vm;
+fn bin_pack(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if args.is_empty() {
         return Err(RuntimeError::type_err(
             "bin.pack requires at least 1 argument",
@@ -323,8 +322,7 @@ fn missing(op: &str, idx: usize) -> RuntimeError {
     ))
 }
 
-fn bin_unpack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    let _ = vm;
+fn bin_unpack(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("bin.unpack", args, 2)?;
     let fmt = expect_text("bin.unpack", args, 0)?;
     let op = "unpack";
@@ -418,8 +416,7 @@ fn bin_unpack(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::List(Shared::new(items)))
 }
 
-fn bin_calcsize(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    let _ = vm;
+fn bin_calcsize(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("bin.calcsize", args, 1)?;
     let fmt = expect_text("bin.calcsize", args, 0)?;
     let spec = parse_spec("calcsize", &fmt)?;

@@ -67,11 +67,7 @@ fn random_seed(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn random_randint(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 2 {
-        return Err(crate::error::RuntimeError::type_err(
-            "randint requires 2 arguments",
-        ));
-    }
+    super::expect_arity("randint", args, 2)?;
     let lo = expect_int("randint", args, 0)?;
     let hi = expect_int("randint", args, 1)?;
     if hi < lo {
@@ -112,11 +108,7 @@ fn random_randstring(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn random_choice(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "choice requires 1 argument",
-        ));
-    }
+    super::expect_arity("choice", args, 1)?;
     let items = materialize_iter(vm, &args[0])?;
     if items.is_empty() {
         return Err(crate::error::RuntimeError::msg("choice of empty sequence"));
@@ -126,11 +118,7 @@ fn random_choice(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn random_shuffle(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "shuffle requires 1 argument",
-        ));
-    }
+    super::expect_arity("shuffle", args, 1)?;
     let Value::List(list) = &args[0] else {
         return Err(crate::error::RuntimeError::type_err(
             "shuffle requires list",

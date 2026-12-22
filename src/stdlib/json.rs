@@ -1,7 +1,5 @@
 //! `std.json`：手写 JSON 解析 / 序列化。
 
-use num_bigint::BigInt;
-
 use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
 use crate::Result;
@@ -41,20 +39,12 @@ pub(super) fn json_parse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 pub(super) fn json_stringify(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "stringify requires 1 argument",
-        ));
-    }
+    super::expect_arity("stringify", args, 1)?;
     Ok(Value::Text(json_stringify_value(&args[0], 0)?))
 }
 
 pub(super) fn json_parse_file(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "parse_file requires 1 argument",
-        ));
-    }
+    super::expect_arity("parse_file", args, 1)?;
     let path = expect_text("parse_file", args, 0)?;
     let text = vm.caps.read_to_string("json.parse_file", &path)?;
     json_parse(vm, &[Value::Text(text)])
@@ -220,16 +210,12 @@ impl JsonParser<'_> {
         if self.peek() == Some('-') {
             self.i += 1;
         }
-        while matches!(self.peek(), Some('0'..='9')) {
-            self.i += 1;
-        }
+        self.skip_digits();
         let mut is_float = false;
         if self.peek() == Some('.') {
             is_float = true;
             self.i += 1;
-            while matches!(self.peek(), Some('0'..='9')) {
-                self.i += 1;
-            }
+            self.skip_digits();
         }
         if matches!(self.peek(), Some('e' | 'E')) {
             is_float = true;
@@ -237,23 +223,25 @@ impl JsonParser<'_> {
             if matches!(self.peek(), Some('+' | '-')) {
                 self.i += 1;
             }
-            while matches!(self.peek(), Some('0'..='9')) {
-                self.i += 1;
-            }
+            self.skip_digits();
         }
         let s = &self.src[start..self.i];
         if is_float {
             let f: f64 = s
                 .parse()
                 .map_err(|_| crate::error::RuntimeError::msg("json parse: bad number"))?;
-            Ok(Value::Num(float_from_f64(f)?))
-        } else if let Ok(n) = s.parse::<i64>() {
-            Ok(Value::Num(Num::Small(n)))
-        } else {
-            Ok(Value::Num(Num::from_bigint(
-                BigInt::parse_bytes(s.as_bytes(), 10)
-                    .ok_or_else(|| crate::error::RuntimeError::msg("json parse: bad number"))?,
-            )))
+            return Ok(Value::Num(float_from_f64(f)?));
+        }
+        // JSON 整数与 Optive 整数字面量语义一致，复用同一解析入口。
+        let n = Num::from_literal(s)
+            .map_err(|_| crate::error::RuntimeError::msg("json parse: bad number"))?;
+        Ok(Value::Num(n))
+    }
+
+    /// 跳过连续 ASCII 数字（JSON 数字标量均为单字节）。
+    fn skip_digits(&mut self) {
+        while matches!(self.peek(), Some('0'..='9')) {
+            self.i += 1;
         }
     }
 
