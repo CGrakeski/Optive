@@ -1033,19 +1033,33 @@ select {
 }
 
 /// go 纤程内 `list_dir` / `read_bytes` 在协作让出后仍须返回真实值（非 Task/none）。
+///
+/// 探测目录建在临时目录下（而非仓库 `tests/` 里）：受限/只读源码树环境下仍可写。
 #[test]
 fn go_fiber_fs_list_dir_and_read_bytes() {
     assert_bool(
         r#"
-use std.fs.{ list_dir, read_bytes, write_bytes, remove }
-use std.path.{ abspath, join }
+use std.fs.{ mkdir, list_dir, read_bytes, write_bytes, remove, remove_dir }
+use std.path.{ join }
 use std.debug.{ type_name }
-let root = abspath("tests")
-let tmp = join(root, "__optive_go_fs_probe__.bin")
+use std.os.{ getenv }
+use std.time.{ now_ms }
+use std.random.{ randint }
+let temp = getenv("TEMP")
+let tmpdir = getenv("TMPDIR")
+var base = ""
+if (temp != none) {
+  base = temp
+} else if (tmpdir != none) {
+  base = tmpdir
+}
+let dir = join(base, "__optive_go_fs_probe_" + str(now_ms()) + "_" + str(randint(0, 999999)))
+let tmp = join(dir, "probe.bin")
+mkdir(dir)
 write_bytes(tmp, b"abc")
 let done = Channel(1)
 go do {
-  let names = list_dir(root)
+  let names = list_dir(dir)
   let b = read_bytes(tmp)
   done.send([
     type_name(names) == "list",
@@ -1055,7 +1069,8 @@ go do {
   ])
 }
 let r = done.recv()
-remove(tmp)
+try { remove(tmp) } catch (e) {}
+try { remove_dir(dir) } catch (e) {}
 r[0] and r[1] and r[2] and r[3]
 "#,
         true,
