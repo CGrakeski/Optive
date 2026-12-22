@@ -61,6 +61,19 @@ fn decimal_add() {
 }
 
 #[test]
+fn repeating_decimal_literals_are_exact_rationals() {
+    assert_num("0.(3)...", "1/3");
+    assert_num("0.1(6)...", "1/6");
+    assert_num("12.(3)...", "37/3");
+    assert_num("1.2(0)...", "6/5");
+    assert_num("-12.(3)...", "-37/3");
+    assert_num("123.123(1234)...", "1231108111/9999000");
+    assert_num("123.1234...", "1108111/9000");
+    assert_num("0.(3)... * 3", "1");
+    assert_num("0.1(6)... + 1/6", "1/3");
+}
+
+#[test]
 fn leading_dot_decimal() {
     assert_num(".5 + .5", "1");
 }

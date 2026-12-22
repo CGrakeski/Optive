@@ -400,6 +400,24 @@ fn lex_zero_sized_suffix() {
 }
 
 #[test]
+fn lex_repeating_decimal_literals() {
+    assert_kinds!("123.123(1234)...", NumLiteral);
+    assert_kinds!("123.1234...", NumLiteral);
+    assert_kinds!("0.(3)...", NumLiteral);
+    assert_kinds!("-12.(3)...", NumLiteral);
+    assert_kinds!(".5...", NumLiteral);
+    let toks = tokenize("123.123(1234)...").expect("lex");
+    let lit = toks
+        .iter()
+        .find(|t| t.kind == TokenKind::NumLiteral)
+        .expect("num");
+    assert_eq!(lit.value, "123.123(1234)...");
+    // 缺少完整 `...` 时不应吞掉括号或额外点号。
+    assert_kinds!("1.2(3)", NumLiteral, LParen, NumLiteral, RParen);
+    assert_kinds!("1.2....", NumLiteral, Dot);
+}
+
+#[test]
 fn lex_signed_hex_and_binary() {
     let toks = tokenize("-0x10").expect("lex");
     let lit = toks

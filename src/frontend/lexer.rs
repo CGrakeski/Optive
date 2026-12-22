@@ -937,7 +937,9 @@ impl Lexer {
         self.consume_ascii_digits();
         if self.peek_char() == Some('.') {
             self.consume_char();
+            let frac_start = self.pos;
             self.consume_ascii_digits();
+            self.consume_repeating_suffix(self.pos > frac_start);
         }
         if matches!(self.peek_char(), Some('e' | 'E')) {
             self.consume_char();
@@ -1019,6 +1021,27 @@ impl Lexer {
                 col,
             ),
         }
+    }
+
+    /// 无限循环小数后缀：`123.12(34)...` 或 `123.1234...`（末位循环）。
+    /// 只有尾随 `...` 或完整 `(digits)...` 才并入数字 token。
+    fn consume_repeating_suffix(&mut self, has_fraction_digits: bool) {
+        if has_fraction_digits && self.source[self.pos..].starts_with("...") {
+            self.pos += 3;
+            self.column += 3;
+            return;
+        }
+        if self.peek_char() != Some('(') {
+            return;
+        }
+        let rest = &self.source[self.pos + 1..];
+        let digit_count = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digit_count == 0 || !rest[digit_count..].starts_with(")...") {
+            return;
+        }
+        let consumed = 1 + digit_count + ")...".len();
+        self.pos += consumed;
+        self.column += consumed;
     }
 
     fn consume_ascii_digits(&mut self) {

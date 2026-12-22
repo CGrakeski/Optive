@@ -1916,6 +1916,9 @@ const MAX_DECIMAL_EXPONENT: i64 = 1_000_000;
 /// 数字字面量主体可用字符（定宽后缀之前的十进制字面量语法）。
 #[must_use]
 pub(crate) fn valid_number_body(text: &str) -> bool {
+    if text.contains("..") {
+        return false;
+    }
     let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -1924,7 +1927,18 @@ pub(crate) fn valid_number_body(text: &str) -> bool {
         && chars.all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E'))
 }
 
+fn split_decimal_sign(text: &str) -> (bool, &str) {
+    match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    }
+}
+
 fn parse_decimal_literal(text: &str) -> Result<BigRational> {
+    if let Some(body) = text.strip_suffix("...") {
+        return parse_repeating_decimal(body);
+    }
     let (mantissa, exponent) = match text.split_once(['e', 'E']) {
         Some((mantissa, exponent)) => {
             let exp: i64 = exponent
@@ -1950,13 +1964,63 @@ fn parse_decimal_literal(text: &str) -> Result<BigRational> {
     })
 }
 
+/// 无限循环小数：`123.12(34)...` 精确等于 `123.12 + 0.0034 34…`，
+/// 裸 `...`（`123.1234...`）表示末位数字循环。
+fn parse_repeating_decimal(body: &str) -> Result<BigRational> {
+    let invalid = || RuntimeError::value_err("invalid repeating decimal literal");
+    let (negative, unsigned) = split_decimal_sign(body);
+    let (int_part, frac_spec) = unsigned.split_once('.').ok_or_else(invalid)?;
+    if !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let (non_repeat, repeat) = match frac_spec.split_once('(') {
+        Some((non_repeat, group)) => {
+            let repeat = group.strip_suffix(')').ok_or_else(invalid)?;
+            if repeat.is_empty() || !repeat.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            (non_repeat, repeat)
+        }
+        None => {
+            if frac_spec.is_empty() || !frac_spec.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid());
+            }
+            let split = frac_spec.len() - 1;
+            (&frac_spec[..split], &frac_spec[split..])
+        }
+    };
+    if !non_repeat.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let frac_scale = BigInt::from(10).pow(
+        u32::try_from(non_repeat.len())
+            .map_err(|_| RuntimeError::value_err("decimal literal too long"))?,
+    );
+    let period_scale = BigInt::from(10).pow(
+        u32::try_from(repeat.len())
+            .map_err(|_| RuntimeError::value_err("decimal literal too long"))?,
+    ) - BigInt::from(1);
+    let parse_part = |part: &str| -> Result<BigInt> {
+        if part.is_empty() {
+            Ok(BigInt::from(0))
+        } else {
+            part.parse().map_err(|_| invalid())
+        }
+    };
+    let int_value = parse_part(int_part)?;
+    let frac_value = parse_part(non_repeat)?;
+    let repeat_value: BigInt = repeat.parse().map_err(|_| invalid())?;
+    let mut numer =
+        int_value * &frac_scale * &period_scale + frac_value * &period_scale + repeat_value;
+    if negative {
+        numer = -numer;
+    }
+    Ok(BigRational::new(numer, frac_scale * period_scale))
+}
+
 fn parse_decimal_plain(text: &str) -> Result<BigRational> {
     let t = text.trim();
-    let (negative, unsigned) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
-    };
+    let (negative, unsigned) = split_decimal_sign(t);
     let (int_part, frac_part) = match unsigned.split_once('.') {
         Some((int_part, frac_part)) => (int_part, frac_part),
         None => (unsigned, ""),
@@ -2542,6 +2606,38 @@ mod tests {
         assert!(Num::from_literal(".").is_err());
         assert!(Num::from_literal("1.2.3").is_err());
         assert!(Num::from_literal("1/0").is_err());
+    }
+
+    #[test]
+    fn num_from_repeating_decimal_literal() {
+        let cases = [
+            ("0.(3)...", "1/3"),
+            ("0.1(6)...", "1/6"),
+            ("12.(3)...", "37/3"),
+            ("1.2(0)...", "6/5"),
+            ("-0.1(6)...", "-1/6"),
+            ("123.123(4)...", "1108111/9000"),
+            ("123.1234...", "1108111/9000"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(
+                Num::from_literal(text).unwrap().to_string(),
+                expected,
+                "{text}"
+            );
+        }
+        for bad in [
+            "...",
+            "1...",
+            "1....",
+            "1.2()...",
+            "1.2(3)",
+            "1.2(3))...",
+            "1.2(a)...",
+            "1.2.3...",
+        ] {
+            assert!(Num::from_literal(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
