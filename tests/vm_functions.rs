@@ -380,3 +380,42 @@ await t
         "3",
     );
 }
+
+/// 重帧函数（含 const 局部 / 打印 / try-catch）走热路径退回冷路径执行
+/// `if ... { return local }` 时，早期返回必须保留参数或局部槽的值。
+#[test]
+fn early_return_from_conditional_preserves_local_and_param() {
+    assert_num(
+        r#"
+func pick_param(n) {
+    if (n < 0) {
+        print("negative")
+    }
+    if (n < 2) {
+        return n
+    }
+    return 99
+}
+func pick_local(n) {
+    let fallback = 5
+    if (n < 2) {
+        return fallback
+    }
+    return 99
+}
+func pick_after_try(n) {
+    try {
+        throw "boom"
+    } catch (e) {
+        let caught = 1
+    }
+    if (n < 2) {
+        return n
+    }
+    return 99
+}
+pick_param(0) * 100000 + pick_param(1) * 10000 + pick_param(5) * 1000 + pick_local(0) * 100 + pick_after_try(0) * 10 + pick_after_try(5)
+"#,
+        "109599",
+    );
+}

@@ -4304,11 +4304,6 @@ impl Vm {
         self.op_push_bool(b);
     }
 
-    #[inline]
-    fn push_none(&mut self) {
-        self.op_push(StackVal::Empty);
-    }
-
     #[cold]
     #[inline(never)]
     fn set_hot_error(&mut self, e: RuntimeError) {
@@ -6095,6 +6090,32 @@ impl Vm {
         None
     }
 
+    /// 完成 `pending_ret` 里的返回：恢复调用者帧并压入返回值。
+    /// 热路径与冷路径（`step()` 执行 Ret/RetFast 回退）共用。
+    fn finish_pending_return(
+        &mut self,
+        until_depth: Option<usize>,
+    ) -> Result<Option<InterpreterResult>> {
+        if self.user_call_frames.is_empty() {
+            self.flush_script_fast_locals();
+        }
+        if self.lw_depth > 0 && self.fast_ret_sp == 0 {
+            self.pop_lightweight_frame();
+        }
+        let (leave, result_sv) = self
+            .pending_ret
+            .take()
+            .expect("pending_ret set when finishing a pending return (theoretically unreachable)");
+        let result = result_sv.into_value();
+        if let Some(ret) = self.complete_user_return_instruction(leave, result)? {
+            return Ok(Some(InterpreterResult::Value(Some(ret))));
+        }
+        if until_depth.is_some_and(|d| self.user_call_frames.len() == d) {
+            return Ok(Some(InterpreterResult::Value(self.op_last_value())));
+        }
+        Ok(None)
+    }
+
     fn run_interpreter(&mut self, until_depth: Option<usize>) -> Result<InterpreterResult> {
         self.ensure_op_stack(256);
         'outer: loop {
@@ -6160,21 +6181,8 @@ impl Vm {
                         return self.finish_uncaught(e);
                     }
                     HotFlow::PendingRet => {
-                        if self.user_call_frames.is_empty() {
-                            self.flush_script_fast_locals();
-                        }
-                        if self.lw_depth > 0 && self.fast_ret_sp == 0 {
-                            self.pop_lightweight_frame();
-                        }
-                        let (leave, result_sv) = self.pending_ret.take().expect(
-                            "pending_ret set under HotFlow::PendingRet (theoretically unreachable)",
-                        );
-                        let result = result_sv.into_value();
-                        if let Some(ret) = self.complete_user_return_instruction(leave, result)? {
-                            return Ok(InterpreterResult::Value(Some(ret)));
-                        }
-                        if until_depth.is_some_and(|d| self.user_call_frames.len() == d) {
-                            return Ok(InterpreterResult::Value(self.op_last_value()));
+                        if let Some(result) = self.finish_pending_return(until_depth)? {
+                            return Ok(result);
                         }
                         continue 'outer;
                     }
@@ -6204,6 +6212,12 @@ impl Vm {
                             self.record_error_stack();
                             self.unwind_user_calls_on_error()?;
                             return self.finish_uncaught(e);
+                        }
+                        if self.pending_ret.is_some() {
+                            if let Some(result) = self.finish_pending_return(until_depth)? {
+                                return Ok(result);
+                            }
+                            continue 'outer;
                         }
                         self.tick_budget();
                         if self.pending_suspend || self.nested_user_call_suspended {
@@ -7223,22 +7237,41 @@ impl Vm {
                 }
             }
             StepAction::Ret => {
-                if self.stack_sp == 0 {
-                    self.push_none();
+                if let Some(ret_pc) = self.pop_fast_ret() {
+                    self.pop_lightweight_frame();
+                    self.pc = ret_pc;
+                } else {
+                    let result_sv = if self.stack_sp == 0 {
+                        StackVal::Empty
+                    } else {
+                        self.op_pop()
+                    };
+                    self.pending_ret = Some((false, result_sv));
+                    self.pc = self.code.len();
                 }
-                self.pc = self.code.len();
             }
             StepAction::RetFast(slot) => {
-                let result_sv = self.load_fast_sv(slot);
-                self.op_push(result_sv);
-                self.pc = self.code.len();
+                if let Some(ret_pc) = self.pop_fast_ret() {
+                    self.finish_lightweight_fast_return(slot, ret_pc, None);
+                } else {
+                    let result_sv = self.load_fast_sv(slot);
+                    self.pending_ret = Some((false, result_sv));
+                    self.pc = self.code.len();
+                }
             }
             StepAction::RetLeave => {
-                if self.stack_sp == 0 {
-                    self.push_none();
+                if let Some(ret_pc) = self.pop_fast_ret() {
+                    self.pop_lightweight_frame();
+                    self.pc = ret_pc;
+                } else {
+                    let result_sv = if self.stack_sp == 0 {
+                        StackVal::Empty
+                    } else {
+                        self.op_pop()
+                    };
+                    self.pending_ret = Some((true, result_sv));
+                    self.pc = self.code.len();
                 }
-                self.leave_scope();
-                self.pc = self.code.len();
             }
             StepAction::VecNew(n) => {
                 let mut elems = Vec::new();
