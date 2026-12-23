@@ -1971,6 +1971,7 @@ fn walk_stmt_uses(stmt: &Stmt, used: &mut HashSet<String>) {
         } => {
             walk_expr_uses(subject, used);
             for c in cases {
+                walk_pattern_uses(&c.pattern, used);
                 walk_block_uses(&c.body, used);
             }
             if let Some(b) = else_block {
@@ -2042,6 +2043,44 @@ fn walk_stmt_uses(stmt: &Stmt, used: &mut HashSet<String>) {
         | Stmt::Break(_)
         | Stmt::Continue(_)
         | Stmt::Comment { .. } => {}
+    }
+}
+
+fn walk_pattern_uses(pattern: &crate::ast::Pattern, used: &mut HashSet<String>) {
+    use crate::ast::{Pattern, PatternElem};
+    match pattern {
+        Pattern::Bind(_) => {}
+        Pattern::Value(expr) => walk_expr_uses(expr, used),
+        Pattern::List(items) | Pattern::Tuple(items) => {
+            for item in items {
+                match item {
+                    PatternElem::Bind(_) => {}
+                    PatternElem::Nested(nested) => walk_pattern_uses(nested, used),
+                    PatternElem::Value(expr) => walk_expr_uses(expr, used),
+                }
+            }
+        }
+        Pattern::Struct { type_name, .. } => {
+            if let Some(root) = type_name.split('.').next() {
+                used.insert(root.to_string());
+            }
+        }
+        Pattern::Call { type_name, args } => {
+            if let Some(root) = type_name.split('.').next() {
+                used.insert(root.to_string());
+            }
+            for arg in args {
+                walk_pattern_uses(arg, used);
+            }
+        }
+        Pattern::Or(patterns) => {
+            for nested in patterns {
+                walk_pattern_uses(nested, used);
+            }
+        }
+        Pattern::Destruct(pattern) => {
+            visit_destruct_defaults(pattern, &mut |expr| walk_expr_uses(expr, used));
+        }
     }
 }
 
@@ -2216,6 +2255,7 @@ fn walk_expr_uses(expr: &Expr, used: &mut HashSet<String>) {
         } => {
             walk_expr_uses(subject, used);
             for c in cases {
+                walk_pattern_uses(&c.pattern, used);
                 walk_block_uses(&c.body, used);
             }
             if let Some(b) = else_block {
@@ -4214,6 +4254,17 @@ variant Outcome {
     fn unused_import_reported() {
         let d = msgs("use std.math.{ sin }\nlet x = 1\nprint(x)\n");
         assert!(d.iter().any(|m| m.contains("unused import `sin`")), "{d:?}");
+    }
+
+    #[test]
+    fn import_referenced_only_by_match_pattern_is_used() {
+        let d = msgs(
+            "use std.variants.{ Result }\nfunc describe(value) {\n  match (value) {\n    case Result.Ok(v) { v }\n    case Result.Err(e) { e }\n  }\n}\n",
+        );
+        assert!(
+            !d.iter().any(|m| m.contains("unused import `Result`")),
+            "{d:?}"
+        );
     }
 
     #[test]

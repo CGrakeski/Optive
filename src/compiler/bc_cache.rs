@@ -1,7 +1,8 @@
 //! 按源码哈希落盘编译结果（不复用 `Optive.cache` 的 tip/id 语义）。
 //!
-//! 仅缓存「可编码」程序：无 struct/enum/macro/泛型模板。加载后仍跑
-//! `validate_hot_bytecode`。格式对不上则丢弃。
+//! 缓存可序列化的编译结果（含函数、struct/enum/variant、宏、协议等定义）。
+//! 泛型模板等尚未覆盖的结构会使 `encode` 返回具体原因；加载后仍跑
+//! `validate_program`。格式对不上则丢弃。
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,11 +13,17 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::ast::FuncParam;
+use crate::ast::{BinaryOp, Expr, ExprKind, FuncParam, ProtocolMember, SourceLoc, UnaryOp};
 use crate::hot_code::HotCode;
-use crate::opcode::{CompiledProgram, FuncFlags, FunctionObject, Instruction, ModuleGlobalEnv};
+use crate::opcode::{
+    CompiledProgram, FuncFlags, FunctionObject, Instruction, MacroObject, ModuleGlobalEnv,
+};
+use crate::protocol::ProtocolDef;
 use crate::shared::SyncCell;
-use crate::value::{value_key_to_value, FrozenValue, Num, Value, ValueKey};
+use crate::value::{
+    value_key_to_value, EnumDef, EnumMemberInfo, FieldTypeInfo, FrozenValue, Num, StructDef, Value,
+    ValueKey, VariantCaseDef, VariantDef,
+};
 use crate::Result;
 
 const MAGIC: &[u8; 4] = b"TIVC";
@@ -163,15 +170,10 @@ fn validate_maps(code_len: usize, line_map: &[usize], column_map: &[usize]) -> R
 }
 
 fn encode(prog: &CompiledProgram) -> Result<Vec<u8>> {
-    if !prog.macros.is_empty()
-        || !prog.struct_defs.is_empty()
-        || !prog.enum_defs.is_empty()
-        || !prog.variant_defs.is_empty()
-        || !prog.overload_tables.is_empty()
-        || !prog.protocols.is_empty()
-        || !prog.generic_functions.is_empty()
-    {
-        return Err(crate::error::RuntimeError::msg("uncacheable program shape"));
+    if !prog.generic_functions.is_empty() {
+        return Err(crate::error::RuntimeError::msg(
+            "uncacheable program shape: generic functions are not supported",
+        ));
     }
     let mut w = Vec::new();
     w.extend_from_slice(MAGIC);
@@ -193,6 +195,12 @@ fn encode(prog: &CompiledProgram) -> Result<Vec<u8>> {
     for (name, f) in &prog.functions {
         write_func(&mut w, name, f)?;
     }
+    write_macro_map(&mut w, &prog.macros)?;
+    write_struct_map(&mut w, &prog.struct_defs)?;
+    write_enum_map(&mut w, &prog.enum_defs)?;
+    write_variant_map(&mut w, &prog.variant_defs)?;
+    write_func_vec_map(&mut w, &prog.overload_tables)?;
+    write_protocol_map(&mut w, &prog.protocols)?;
     Ok(w)
 }
 
@@ -241,6 +249,12 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
         let (name, f) = read_func(&mut r)?;
         functions.insert(name, Arc::new(f));
     }
+    let macros = read_macro_map(&mut r)?;
+    let struct_defs = read_struct_map(&mut r)?;
+    let enum_defs = read_enum_map(&mut r)?;
+    let variant_defs = read_variant_map(&mut r)?;
+    let overload_tables = read_func_vec_map(&mut r)?;
+    let protocols = read_protocol_map(&mut r)?;
     let mut prog = CompiledProgram::new();
     prog.code = code;
     prog.hot = HotCode::encode(&prog.code);
@@ -251,6 +265,12 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
     prog.script_frame_slots = script_frame_slots;
     prog.script_local_to_global = script_local_to_global;
     prog.functions = functions;
+    prog.macros = macros;
+    prog.struct_defs = struct_defs;
+    prog.enum_defs = enum_defs;
+    prog.variant_defs = variant_defs;
+    prog.overload_tables = overload_tables;
+    prog.protocols = protocols;
     if r.position() as usize != bytes.len() {
         return Err(crate::RuntimeError::msg(
             "bytecode cache has trailing bytes",
@@ -262,13 +282,10 @@ fn decode(bytes: &[u8]) -> Result<CompiledProgram> {
 
 fn write_func(w: &mut Vec<u8>, name: &str, f: &FunctionObject) -> Result<()> {
     let _depth = FunctionDepth::enter()?;
-    if f.captured.is_some()
-        || f.return_type.is_some()
-        || f.return_wrapper.is_some()
-        || f.defaults.iter().any(Option::is_some)
-        || f.params.iter().any(|p| p.pattern.is_some())
-    {
-        return Err(crate::error::RuntimeError::msg("uncacheable function"));
+    if f.captured.is_some() {
+        return Err(crate::error::RuntimeError::msg(
+            "uncacheable function: closure captures",
+        ));
     }
     write_str(w, name);
     w.push(f.flags.bits());
@@ -285,14 +302,7 @@ fn write_func(w: &mut Vec<u8>, name: &str, f: &FunctionObject) -> Result<()> {
     write_u32(w, f.fast_locals as u32);
     write_u32(w, f.entry_label as u32);
     w.extend_from_slice(&f.hot_call_argc.to_le_bytes());
-    write_u32(w, f.params.len() as u32);
-    for p in &f.params {
-        write_str(w, &p.name);
-        w.push(u8::from(p.is_variadic));
-        w.push(u8::from(p.is_kwvariadic));
-        w.push(u8::from(p.implicit));
-        w.push(u8::from(p.type_strong));
-    }
+    write_params(w, &f.params)?;
     write_hot(w, &f.hot)?;
     write_ins_slice(w, &f.body)?;
     write_usizes(w, &f.line_map);
@@ -307,7 +317,56 @@ fn write_func(w: &mut Vec<u8>, name: &str, f: &FunctionObject) -> Result<()> {
             write_strs(w, &env.global_names);
         }
     }
+    write_opt_expr(w, f.return_type.as_ref())?;
+    write_opt_expr(w, f.return_wrapper.as_ref())?;
+    write_u32(w, f.defaults.len() as u32);
+    for default in &f.defaults {
+        match default {
+            None => w.push(0),
+            Some(value) => {
+                w.push(1);
+                encode_value(w, value)?;
+            }
+        }
+    }
     Ok(())
+}
+
+fn write_params(w: &mut Vec<u8>, params: &[FuncParam]) -> Result<()> {
+    write_u32(w, params.len() as u32);
+    for p in params {
+        if p.pattern.is_some() {
+            return Err(crate::error::RuntimeError::msg(
+                "uncacheable function parameter: destructuring pattern",
+            ));
+        }
+        write_str(w, &p.name);
+        w.push(u8::from(p.is_variadic));
+        w.push(u8::from(p.is_kwvariadic));
+        w.push(u8::from(p.implicit));
+        w.push(u8::from(p.type_strong));
+        write_opt_expr(w, p.type_expr.as_ref())?;
+        write_opt_expr(w, p.default_expr.as_ref())?;
+    }
+    Ok(())
+}
+
+fn read_params(r: &mut Cursor<&[u8]>) -> Result<Vec<FuncParam>> {
+    let nparams = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut params = Vec::with_capacity(nparams);
+    for _ in 0..nparams {
+        params.push(FuncParam {
+            name: read_str(r)?,
+            pattern: None,
+            is_variadic: read_u8(r)? != 0,
+            is_kwvariadic: read_u8(r)? != 0,
+            implicit: read_u8(r)? != 0,
+            type_expr: read_opt_expr(r)?,
+            type_strong: read_u8(r)? != 0,
+            default_expr: read_opt_expr(r)?,
+        });
+    }
+    Ok(params)
 }
 
 fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
@@ -336,20 +395,7 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
     r.read_exact(&mut argc_buf)
         .map_err(|_| crate::error::RuntimeError::msg("truncated function"))?;
     let hot_call_argc = u16::from_le_bytes(argc_buf);
-    let nparams = read_counted_len(r, MAX_CACHE_ITEMS)?;
-    let mut params = Vec::with_capacity(nparams);
-    for _ in 0..nparams {
-        params.push(FuncParam {
-            name: read_str(r)?,
-            pattern: None,
-            is_variadic: read_u8(r)? != 0,
-            is_kwvariadic: read_u8(r)? != 0,
-            implicit: read_u8(r)? != 0,
-            type_expr: None,
-            type_strong: read_u8(r)? != 0,
-            default_expr: None,
-        });
-    }
+    let params = read_params(r)?;
     let _serialized_hot = read_hot(r)?;
     let body = read_ins_vec(r)?;
     let hot = HotCode::encode(&body);
@@ -370,7 +416,17 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
             finalized: false,
         }))
     };
-    let n = params.len();
+    let return_type = read_opt_expr(r)?;
+    let return_wrapper = read_opt_expr(r)?;
+    let ndefaults = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut defaults = Vec::with_capacity(ndefaults);
+    for _ in 0..ndefaults {
+        defaults.push(match read_u8(r)? {
+            0 => None,
+            1 => Some(decode_value(r)?),
+            _ => return Err(crate::RuntimeError::msg("invalid default value flag")),
+        });
+    }
     Ok((
         name.clone(),
         FunctionObject {
@@ -390,10 +446,10 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
             column_map: Arc::new(column_map),
             variadic_param_index,
             kwvariadic_param_index,
-            defaults: vec![None; n],
+            defaults,
             captured: None,
-            return_type: None,
-            return_wrapper: None,
+            return_type,
+            return_wrapper,
             param_types: Vec::new(),
             return_type_value: None,
             module_env,
@@ -402,6 +458,787 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
             jit: Arc::new(crate::jit::JitFunction::new()),
         },
     ))
+}
+
+fn sorted_keys<V>(map: &HashMap<String, V>) -> Vec<&String> {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    keys
+}
+
+fn write_opt_str(w: &mut Vec<u8>, value: Option<&str>) {
+    match value {
+        None => w.push(0),
+        Some(text) => {
+            w.push(1);
+            write_str(w, text);
+        }
+    }
+}
+
+fn read_opt_str(r: &mut Cursor<&[u8]>) -> Result<Option<String>> {
+    match read_u8(r)? {
+        0 => Ok(None),
+        1 => Ok(Some(read_str(r)?)),
+        _ => Err(crate::error::RuntimeError::msg(
+            "invalid optional string flag",
+        )),
+    }
+}
+
+fn write_bools(w: &mut Vec<u8>, values: &[bool]) {
+    write_u32(w, values.len() as u32);
+    for &value in values {
+        w.push(u8::from(value));
+    }
+}
+
+fn read_bools(r: &mut Cursor<&[u8]>) -> Result<Vec<bool>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(read_u8(r)? != 0);
+    }
+    Ok(out)
+}
+
+fn write_macro(w: &mut Vec<u8>, macro_obj: &MacroObject) -> Result<()> {
+    write_str(w, &macro_obj.name);
+    write_str(w, &macro_obj.param_name);
+    write_func(w, &macro_obj.function.name, &macro_obj.function)
+}
+
+fn read_macro(r: &mut Cursor<&[u8]>) -> Result<MacroObject> {
+    let name = read_str(r)?;
+    let param_name = read_str(r)?;
+    let (_, function) = read_func(r)?;
+    Ok(MacroObject {
+        name,
+        param_name,
+        function: Arc::new(function),
+    })
+}
+
+fn write_macro_map(w: &mut Vec<u8>, map: &HashMap<String, Arc<MacroObject>>) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        write_str(w, key);
+        write_macro(w, &map[key])?;
+    }
+    Ok(())
+}
+
+fn read_macro_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Arc<MacroObject>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let key = read_str(r)?;
+        out.insert(key, Arc::new(read_macro(r)?));
+    }
+    Ok(out)
+}
+
+fn write_func_map(w: &mut Vec<u8>, map: &HashMap<String, Arc<FunctionObject>>) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        let func = &map[key];
+        write_func(w, key, func)?;
+    }
+    Ok(())
+}
+
+fn read_func_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Arc<FunctionObject>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let (name, func) = read_func(r)?;
+        out.insert(name, Arc::new(func));
+    }
+    Ok(out)
+}
+
+fn write_func_vec_map(
+    w: &mut Vec<u8>,
+    map: &HashMap<String, Vec<Arc<FunctionObject>>>,
+) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        write_str(w, key);
+        let funcs = &map[key];
+        write_u32(w, funcs.len() as u32);
+        for func in funcs {
+            write_func(w, &func.name, func)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_func_vec_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Vec<Arc<FunctionObject>>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let key = read_str(r)?;
+        let count = read_counted_len(r, MAX_CACHE_ITEMS)?;
+        let mut funcs = Vec::with_capacity(count);
+        for _ in 0..count {
+            let (_, func) = read_func(r)?;
+            funcs.push(Arc::new(func));
+        }
+        out.insert(key, funcs);
+    }
+    Ok(out)
+}
+
+fn write_type_params(w: &mut Vec<u8>, params: &[(String, Option<Expr>)]) -> Result<()> {
+    write_u32(w, params.len() as u32);
+    for (name, bound) in params {
+        write_str(w, name);
+        write_opt_expr(w, bound.as_ref())?;
+    }
+    Ok(())
+}
+
+fn read_type_params(r: &mut Cursor<&[u8]>) -> Result<Vec<(String, Option<Expr>)>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push((read_str(r)?, read_opt_expr(r)?));
+    }
+    Ok(out)
+}
+
+fn write_struct_map(w: &mut Vec<u8>, map: &HashMap<String, Arc<StructDef>>) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        write_str(w, key);
+        write_struct_def(w, &map[key])?;
+    }
+    Ok(())
+}
+
+fn read_struct_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Arc<StructDef>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let key = read_str(r)?;
+        out.insert(key, Arc::new(read_struct_def(r)?));
+    }
+    Ok(out)
+}
+
+fn write_struct_def(w: &mut Vec<u8>, def: &StructDef) -> Result<()> {
+    if def.native_layout.is_some() {
+        return Err(crate::error::RuntimeError::msg(
+            "uncacheable struct: native layout is not supported",
+        ));
+    }
+    write_str(w, &def.name);
+    write_str(w, &def.display_name);
+    write_opt_str(w, def.base.as_deref());
+    write_strs(w, &def.fields);
+    write_bools(w, &def.mutable_fields);
+    w.push(u8::from(def.typed));
+    write_u32(w, def.field_types.len() as u32);
+    for info in &def.field_types {
+        write_opt_expr(w, info.type_expr.as_ref())?;
+        w.push(u8::from(info.strict));
+    }
+    write_type_params(w, &def.type_params)?;
+    write_u32(w, def.field_defaults.len() as u32);
+    for default in &def.field_defaults {
+        match default {
+            None => w.push(0),
+            Some(func) => {
+                w.push(1);
+                write_func(w, &func.name, func)?;
+            }
+        }
+    }
+    write_func_map(w, &def.methods)?;
+    write_func_vec_map(w, &def.overloads)?;
+    Ok(())
+}
+
+fn read_struct_def(r: &mut Cursor<&[u8]>) -> Result<StructDef> {
+    let name = read_str(r)?;
+    let display_name = read_str(r)?;
+    let base = read_opt_str(r)?;
+    let fields = read_strs(r)?;
+    let mutable_fields = read_bools(r)?;
+    let typed = read_u8(r)? != 0;
+    let ntypes = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut field_types = Vec::with_capacity(ntypes);
+    for _ in 0..ntypes {
+        field_types.push(FieldTypeInfo {
+            type_expr: read_opt_expr(r)?,
+            strict: read_u8(r)? != 0,
+        });
+    }
+    let type_params = read_type_params(r)?;
+    let ndefaults = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut field_defaults = Vec::with_capacity(ndefaults);
+    for _ in 0..ndefaults {
+        field_defaults.push(match read_u8(r)? {
+            0 => None,
+            1 => Some(Arc::new(read_func(r)?.1)),
+            _ => return Err(crate::RuntimeError::msg("invalid default function flag")),
+        });
+    }
+    let methods = read_func_map(r)?;
+    let overloads = read_func_vec_map(r)?;
+    Ok(StructDef {
+        name,
+        display_name,
+        base,
+        fields,
+        mutable_fields,
+        typed,
+        field_types,
+        field_defaults,
+        type_params,
+        native_layout: None,
+        methods,
+        overloads,
+    })
+}
+
+fn write_num(w: &mut Vec<u8>, number: &Num) -> Result<()> {
+    let text = number.to_string();
+    Num::check_serialized_text(&text).map_err(crate::RuntimeError::msg)?;
+    write_str(w, &text);
+    Ok(())
+}
+
+fn read_num(r: &mut Cursor<&[u8]>) -> Result<Num> {
+    Num::from_serialized_text(&read_str(r)?).map_err(crate::RuntimeError::msg)
+}
+
+fn write_enum_map(w: &mut Vec<u8>, map: &HashMap<String, Arc<EnumDef>>) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        write_str(w, key);
+        let def = &map[key];
+        write_str(w, &def.name);
+        write_u32(w, def.members.len() as u32);
+        for member in &def.members {
+            write_str(w, &member.name);
+            write_num(w, &member.value)?;
+        }
+        // `members` 方法由编译器按 EnumDef 自动生成（函数体捕获 EnumMember 值），
+        // 加载时用解码出的成员表重建，避免把指向旧 EnumDef 的闭包写进缓存。
+        let user_methods: HashMap<String, Arc<FunctionObject>> = def
+            .methods
+            .iter()
+            .filter(|(name, _)| name.as_str() != "members")
+            .map(|(name, func)| (name.clone(), func.clone()))
+            .collect();
+        write_func_map(w, &user_methods)?;
+    }
+    Ok(())
+}
+
+fn read_enum_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Arc<EnumDef>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let key = read_str(r)?;
+        let name = read_str(r)?;
+        let n_members = read_counted_len(r, MAX_CACHE_ITEMS)?;
+        let mut members = Vec::with_capacity(n_members);
+        for _ in 0..n_members {
+            members.push(EnumMemberInfo {
+                name: read_str(r)?,
+                value: read_num(r)?,
+            });
+        }
+        let mut methods = read_func_map(r)?;
+        let mut def = EnumDef {
+            name,
+            members,
+            methods: HashMap::new(),
+        };
+        let placeholder = Arc::new(def.clone());
+        for (mname, func) in
+            crate::enum_variant::builtin_enum_method_entries(&def.name, &placeholder)
+        {
+            methods.insert(mname, func);
+        }
+        def.methods = methods;
+        out.insert(key, Arc::new(def));
+    }
+    Ok(out)
+}
+
+fn write_variant_map(w: &mut Vec<u8>, map: &HashMap<String, Arc<VariantDef>>) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        let def = &map[key];
+        write_str(w, key);
+        write_str(w, &def.name);
+        write_type_params(w, &def.type_params)?;
+        write_u32(w, def.cases.len() as u32);
+        for case in &def.cases {
+            write_str(w, &case.name);
+            write_str(w, &case.struct_name);
+        }
+    }
+    Ok(())
+}
+
+fn read_variant_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Arc<VariantDef>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let key = read_str(r)?;
+        let name = read_str(r)?;
+        let type_params = read_type_params(r)?;
+        let n_cases = read_counted_len(r, MAX_CACHE_ITEMS)?;
+        let mut cases = Vec::with_capacity(n_cases);
+        for _ in 0..n_cases {
+            cases.push(VariantCaseDef {
+                name: read_str(r)?,
+                struct_name: read_str(r)?,
+            });
+        }
+        out.insert(
+            key,
+            Arc::new(VariantDef {
+                name,
+                type_params,
+                cases,
+            }),
+        );
+    }
+    Ok(out)
+}
+
+fn write_protocol_map(w: &mut Vec<u8>, map: &HashMap<String, Arc<ProtocolDef>>) -> Result<()> {
+    let keys = sorted_keys(map);
+    write_u32(w, keys.len() as u32);
+    for key in keys {
+        let def = &map[key];
+        write_str(w, key);
+        write_str(w, &def.name);
+        write_strs(w, &def.methods);
+        write_u32(w, def.fields.len() as u32);
+        for (name, mutable) in &def.fields {
+            write_str(w, name);
+            w.push(u8::from(*mutable));
+        }
+        write_u32(w, def.members.len() as u32);
+        for member in &def.members {
+            match member {
+                ProtocolMember::Method {
+                    name,
+                    params,
+                    return_type,
+                    return_strong,
+                } => {
+                    w.push(0);
+                    write_str(w, name);
+                    write_params(w, params)?;
+                    write_opt_expr(w, return_type.as_ref())?;
+                    w.push(u8::from(*return_strong));
+                }
+                ProtocolMember::Field {
+                    name,
+                    mutable,
+                    type_expr,
+                    type_strong,
+                } => {
+                    w.push(1);
+                    write_str(w, name);
+                    w.push(u8::from(*mutable));
+                    write_opt_expr(w, type_expr.as_ref())?;
+                    w.push(u8::from(*type_strong));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_protocol_map(r: &mut Cursor<&[u8]>) -> Result<HashMap<String, Arc<ProtocolDef>>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = HashMap::with_capacity(n);
+    for _ in 0..n {
+        let key = read_str(r)?;
+        let name = read_str(r)?;
+        let methods = read_strs(r)?;
+        let n_fields = read_counted_len(r, MAX_CACHE_ITEMS)?;
+        let mut fields = Vec::with_capacity(n_fields);
+        for _ in 0..n_fields {
+            fields.push((read_str(r)?, read_u8(r)? != 0));
+        }
+        let n_members = read_counted_len(r, MAX_CACHE_ITEMS)?;
+        let mut members = Vec::with_capacity(n_members);
+        for _ in 0..n_members {
+            members.push(match read_u8(r)? {
+                0 => ProtocolMember::Method {
+                    name: read_str(r)?,
+                    params: read_params(r)?,
+                    return_type: read_opt_expr(r)?,
+                    return_strong: read_u8(r)? != 0,
+                },
+                1 => ProtocolMember::Field {
+                    name: read_str(r)?,
+                    mutable: read_u8(r)? != 0,
+                    type_expr: read_opt_expr(r)?,
+                    type_strong: read_u8(r)? != 0,
+                },
+                _ => return Err(crate::RuntimeError::msg("invalid protocol member tag")),
+            });
+        }
+        out.insert(
+            key,
+            Arc::new(ProtocolDef {
+                name,
+                methods,
+                fields,
+                members,
+            }),
+        );
+    }
+    Ok(out)
+}
+
+fn write_opt_expr(w: &mut Vec<u8>, expr: Option<&Expr>) -> Result<()> {
+    match expr {
+        None => {
+            w.push(0);
+            Ok(())
+        }
+        Some(expr) => {
+            w.push(1);
+            write_expr(w, expr, 0)
+        }
+    }
+}
+
+fn read_opt_expr(r: &mut Cursor<&[u8]>) -> Result<Option<Expr>> {
+    match read_u8(r)? {
+        0 => Ok(None),
+        1 => Ok(Some(read_expr(r, 0)?)),
+        _ => Err(crate::RuntimeError::msg("invalid optional expression flag")),
+    }
+}
+
+fn write_expr(w: &mut Vec<u8>, expr: &Expr, depth: usize) -> Result<()> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(crate::RuntimeError::msg(
+            "cached expression nesting is too deep",
+        ));
+    }
+    write_u32(w, expr.loc.line as u32);
+    write_u32(w, expr.loc.column as u32);
+    match &expr.kind {
+        ExprKind::Number(text) => {
+            w.push(1);
+            write_str(w, text);
+        }
+        ExprKind::String(text) => {
+            w.push(2);
+            write_str(w, text);
+        }
+        ExprKind::Bool(value) => {
+            w.push(3);
+            w.push(u8::from(*value));
+        }
+        ExprKind::None => w.push(4),
+        ExprKind::Var(name) => {
+            w.push(5);
+            write_str(w, name);
+        }
+        ExprKind::Placeholder => w.push(6),
+        ExprKind::Unary { op, operand } => {
+            w.push(7);
+            w.push(match op {
+                UnaryOp::Neg => 1,
+                UnaryOp::Not => 2,
+                UnaryOp::TruthyNot => 3,
+                UnaryOp::Invert => 4,
+            });
+            write_expr(w, operand, depth + 1)?;
+        }
+        ExprKind::Binary { op, left, right } => {
+            w.push(8);
+            w.push(binary_op_tag(*op));
+            write_expr(w, left, depth + 1)?;
+            write_expr(w, right, depth + 1)?;
+        }
+        ExprKind::Member { object, field } => {
+            w.push(9);
+            write_expr(w, object, depth + 1)?;
+            write_str(w, field);
+        }
+        ExprKind::Index { object, index } => {
+            w.push(10);
+            write_expr(w, object, depth + 1)?;
+            write_expr(w, index, depth + 1)?;
+        }
+        ExprKind::List(items) => {
+            w.push(11);
+            write_expr_vec(w, items, depth + 1)?;
+        }
+        ExprKind::Tuple(items) => {
+            w.push(12);
+            write_expr_vec(w, items, depth + 1)?;
+        }
+        ExprKind::Dict(pairs) => {
+            w.push(13);
+            write_u32(w, pairs.len() as u32);
+            for (key, value) in pairs {
+                write_expr(w, key, depth + 1)?;
+                write_expr(w, value, depth + 1)?;
+            }
+        }
+        ExprKind::Set(items) => {
+            w.push(14);
+            write_expr_vec(w, items, depth + 1)?;
+        }
+        ExprKind::Bytes(bytes) => {
+            w.push(15);
+            write_u32(w, bytes.len() as u32);
+            w.extend_from_slice(bytes);
+        }
+        ExprKind::Call { callee, args } => {
+            w.push(16);
+            write_expr(w, callee, depth + 1)?;
+            write_u32(w, args.len() as u32);
+            for arg in args {
+                write_opt_str(w, arg.name.as_deref());
+                w.push(u8::from(arg.is_splat));
+                w.push(u8::from(arg.is_kwsplat));
+                write_expr(w, &arg.value, depth + 1)?;
+            }
+        }
+        ExprKind::TypeConvert { type_expr, value } => {
+            w.push(17);
+            write_expr(w, type_expr, depth + 1)?;
+            write_expr(w, value, depth + 1)?;
+        }
+        ExprKind::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            w.push(18);
+            write_expr(w, cond, depth + 1)?;
+            write_expr(w, then_expr, depth + 1)?;
+            write_expr(w, else_expr, depth + 1)?;
+        }
+        ExprKind::Slice {
+            object,
+            start,
+            end,
+            step,
+        } => {
+            w.push(19);
+            write_expr(w, object, depth + 1)?;
+            write_opt_expr_at(w, start.as_deref(), depth + 1)?;
+            write_opt_expr_at(w, end.as_deref(), depth + 1)?;
+            write_opt_expr_at(w, step.as_deref(), depth + 1)?;
+        }
+        _ => {
+            return Err(crate::error::RuntimeError::msg(
+                "uncacheable expression in bytecode: only type annotations and simple defaults are supported",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn write_opt_expr_at(w: &mut Vec<u8>, expr: Option<&Expr>, depth: usize) -> Result<()> {
+    match expr {
+        None => {
+            w.push(0);
+            Ok(())
+        }
+        Some(expr) => {
+            w.push(1);
+            write_expr(w, expr, depth)
+        }
+    }
+}
+
+fn write_expr_vec(w: &mut Vec<u8>, items: &[Expr], depth: usize) -> Result<()> {
+    write_u32(w, items.len() as u32);
+    for item in items {
+        write_expr(w, item, depth)?;
+    }
+    Ok(())
+}
+
+fn read_opt_expr_at(r: &mut Cursor<&[u8]>, depth: usize) -> Result<Option<Expr>> {
+    match read_u8(r)? {
+        0 => Ok(None),
+        1 => Ok(Some(read_expr(r, depth)?)),
+        _ => Err(crate::RuntimeError::msg("invalid optional expression flag")),
+    }
+}
+
+fn read_expr_vec(r: &mut Cursor<&[u8]>, depth: usize) -> Result<Vec<Expr>> {
+    let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push(read_expr(r, depth)?);
+    }
+    Ok(out)
+}
+
+fn read_expr(r: &mut Cursor<&[u8]>, depth: usize) -> Result<Expr> {
+    if depth > MAX_VALUE_DEPTH {
+        return Err(crate::RuntimeError::msg(
+            "cached expression nesting is too deep",
+        ));
+    }
+    let line = read_u32(r)? as usize;
+    let column = read_u32(r)? as usize;
+    let kind = match read_u8(r)? {
+        1 => ExprKind::Number(read_str(r)?),
+        2 => ExprKind::String(read_str(r)?),
+        3 => ExprKind::Bool(read_u8(r)? != 0),
+        4 => ExprKind::None,
+        5 => ExprKind::Var(read_str(r)?),
+        6 => ExprKind::Placeholder,
+        7 => ExprKind::Unary {
+            op: match read_u8(r)? {
+                1 => UnaryOp::Neg,
+                2 => UnaryOp::Not,
+                3 => UnaryOp::TruthyNot,
+                4 => UnaryOp::Invert,
+                _ => return Err(crate::RuntimeError::msg("invalid unary operator tag")),
+            },
+            operand: Box::new(read_expr(r, depth + 1)?),
+        },
+        8 => ExprKind::Binary {
+            op: read_binary_op(r)?,
+            left: Box::new(read_expr(r, depth + 1)?),
+            right: Box::new(read_expr(r, depth + 1)?),
+        },
+        9 => ExprKind::Member {
+            object: Box::new(read_expr(r, depth + 1)?),
+            field: read_str(r)?,
+        },
+        10 => ExprKind::Index {
+            object: Box::new(read_expr(r, depth + 1)?),
+            index: Box::new(read_expr(r, depth + 1)?),
+        },
+        11 => ExprKind::List(read_expr_vec(r, depth + 1)?),
+        12 => ExprKind::Tuple(read_expr_vec(r, depth + 1)?),
+        13 => {
+            let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+            let mut pairs = Vec::with_capacity(n);
+            for _ in 0..n {
+                pairs.push((read_expr(r, depth + 1)?, read_expr(r, depth + 1)?));
+            }
+            ExprKind::Dict(pairs)
+        }
+        14 => ExprKind::Set(read_expr_vec(r, depth + 1)?),
+        15 => {
+            let n = read_counted_len(r, MAX_CACHE_BLOB)?;
+            let mut bytes = vec![0u8; n];
+            r.read_exact(&mut bytes)
+                .map_err(|_| crate::RuntimeError::msg("truncated bytes expression"))?;
+            ExprKind::Bytes(bytes)
+        }
+        16 => {
+            let callee = Box::new(read_expr(r, depth + 1)?);
+            let n = read_counted_len(r, MAX_CACHE_ITEMS)?;
+            let mut args = Vec::with_capacity(n);
+            for _ in 0..n {
+                args.push(crate::ast::CallArg {
+                    name: read_opt_str(r)?,
+                    is_splat: read_u8(r)? != 0,
+                    is_kwsplat: read_u8(r)? != 0,
+                    value: read_expr(r, depth + 1)?,
+                });
+            }
+            ExprKind::Call { callee, args }
+        }
+        17 => ExprKind::TypeConvert {
+            type_expr: Box::new(read_expr(r, depth + 1)?),
+            value: Box::new(read_expr(r, depth + 1)?),
+        },
+        18 => ExprKind::IfThenElse {
+            cond: Box::new(read_expr(r, depth + 1)?),
+            then_expr: Box::new(read_expr(r, depth + 1)?),
+            else_expr: Box::new(read_expr(r, depth + 1)?),
+        },
+        19 => ExprKind::Slice {
+            object: Box::new(read_expr(r, depth + 1)?),
+            start: read_opt_expr_at(r, depth + 1)?.map(Box::new),
+            end: read_opt_expr_at(r, depth + 1)?.map(Box::new),
+            step: read_opt_expr_at(r, depth + 1)?.map(Box::new),
+        },
+        tag => {
+            return Err(crate::error::RuntimeError::msg(format!(
+                "bad cached expression tag {tag}"
+            )));
+        }
+    };
+    Ok(Expr::new(SourceLoc::new(line, column), kind))
+}
+
+fn binary_op_tag(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Add => 1,
+        BinaryOp::Sub => 2,
+        BinaryOp::Mul => 3,
+        BinaryOp::Div => 4,
+        BinaryOp::Mod => 5,
+        BinaryOp::Pow => 6,
+        BinaryOp::BitAnd => 7,
+        BinaryOp::BitOr => 8,
+        BinaryOp::BitXor => 9,
+        BinaryOp::LShift => 10,
+        BinaryOp::RShift => 11,
+        BinaryOp::Eq => 12,
+        BinaryOp::Ne => 13,
+        BinaryOp::Lt => 14,
+        BinaryOp::Le => 15,
+        BinaryOp::Gt => 16,
+        BinaryOp::Ge => 17,
+        BinaryOp::In => 18,
+        BinaryOp::Is => 19,
+        BinaryOp::IsNot => 20,
+        BinaryOp::And => 21,
+        BinaryOp::Or => 22,
+    }
+}
+
+fn read_binary_op(r: &mut Cursor<&[u8]>) -> Result<BinaryOp> {
+    Ok(match read_u8(r)? {
+        1 => BinaryOp::Add,
+        2 => BinaryOp::Sub,
+        3 => BinaryOp::Mul,
+        4 => BinaryOp::Div,
+        5 => BinaryOp::Mod,
+        6 => BinaryOp::Pow,
+        7 => BinaryOp::BitAnd,
+        8 => BinaryOp::BitOr,
+        9 => BinaryOp::BitXor,
+        10 => BinaryOp::LShift,
+        11 => BinaryOp::RShift,
+        12 => BinaryOp::Eq,
+        13 => BinaryOp::Ne,
+        14 => BinaryOp::Lt,
+        15 => BinaryOp::Le,
+        16 => BinaryOp::Gt,
+        17 => BinaryOp::Ge,
+        18 => BinaryOp::In,
+        19 => BinaryOp::Is,
+        20 => BinaryOp::IsNot,
+        21 => BinaryOp::And,
+        22 => BinaryOp::Or,
+        _ => return Err(crate::RuntimeError::msg("invalid binary operator tag")),
+    })
 }
 
 fn write_hot(w: &mut Vec<u8>, hot: &HotCode) -> Result<()> {
@@ -484,6 +1321,15 @@ fn encode_value_at_depth(w: &mut Vec<u8>, v: &Value, depth: usize) -> Result<()>
             w.push(6);
             write_func(w, &f.name, f)?;
         }
+        Value::Macro(m) => {
+            w.push(13);
+            write_macro(w, m)?;
+        }
+        Value::GenericFunction(_) => {
+            return Err(crate::error::RuntimeError::msg(
+                "uncacheable constant value: generic function",
+            ));
+        }
         Value::Num(n) => {
             w.push(7);
             let text = n.to_string();
@@ -527,10 +1373,11 @@ fn encode_value_at_depth(w: &mut Vec<u8>, v: &Value, depth: usize) -> Result<()>
                 }
             }
         },
-        _ => {
-            return Err(crate::error::RuntimeError::msg(
-                "uncacheable constant value",
-            ));
+        other => {
+            return Err(crate::error::RuntimeError::msg(format!(
+                "uncacheable constant value: {}",
+                other.type_name()
+            )));
         }
     }
     Ok(())
@@ -573,6 +1420,7 @@ fn decode_value_at_depth(r: &mut Cursor<&[u8]>, depth: usize) -> Result<Value> {
                 tag, bits,
             )?))
         }
+        13 => Ok(Value::Macro(Arc::new(read_macro(r)?))),
         8 => {
             let len = read_counted_len(r, MAX_CACHE_ITEMS)?;
             let mut items = Vec::with_capacity(len);
@@ -672,8 +1520,13 @@ fn encode_ins(w: &mut Vec<u8>, ins: &Instruction) -> Result<()> {
             w.push(45);
             write_u32(w, *i as u32);
         }
-        LoadMacro(_) | MacroCall { .. } => {
-            return Err(crate::error::RuntimeError::msg("uncacheable macro op"));
+        LoadMacro(name) => {
+            w.push(131);
+            write_str(w, name);
+        }
+        MacroCall { argc } => {
+            w.push(132);
+            write_u32(w, *argc as u32);
         }
         Store(s) => {
             w.push(46);
@@ -835,8 +1688,14 @@ fn encode_ins(w: &mut Vec<u8>, ins: &Instruction) -> Result<()> {
             w.push(85);
             write_str(w, s);
         }
-        StructNew { .. } | VariantNew { .. } => {
-            return Err(crate::error::RuntimeError::msg("uncacheable type op"));
+        StructNew { name, argc } => {
+            w.push(133);
+            write_str(w, name);
+            write_u32(w, *argc as u32);
+        }
+        VariantNew { name } => {
+            w.push(134);
+            write_str(w, name);
         }
         SetField(s) => {
             w.push(86);
@@ -1104,6 +1963,15 @@ fn decode_ins(r: &mut Cursor<&[u8]>) -> Result<Instruction> {
         120 => SelectIdle(read_u32(r)? as usize),
         121 => SelectBegin(read_u32(r)? as usize),
         122 => SelectNextIndex,
+        131 => LoadMacro(read_str(r)?),
+        132 => MacroCall {
+            argc: read_u32(r)? as usize,
+        },
+        133 => StructNew {
+            name: read_str(r)?,
+            argc: read_u32(r)? as usize,
+        },
+        134 => VariantNew { name: read_str(r)? },
         t => {
             return Err(crate::error::RuntimeError::msg(format!(
                 "bad cached instruction tag {t}"
@@ -1420,9 +2288,56 @@ DATA
     }
 
     #[test]
-    fn struct_program_not_encoded() {
-        let prog = crate::compile("struct P { let x }\nP(1).x\n").expect("compile");
-        assert!(encode(&prog).is_err());
+    fn roundtrip_struct_enum_variant_defaults_and_annotations() {
+        let src = r#"
+struct Point {
+    let x: num
+    let y = 10
+}
+enum Color { Red = 1 Green Blue }
+variant Maybe {
+    typed Some(value: num)
+    Err = typed struct { value: text }
+}
+func add(a, b = 2) -> num {
+    return a + b
+}
+let p = Point(1)
+let m = Maybe.Some(5)
+match (m) {
+    case Maybe.Some(v) { add(p.x + p.y + v) - 1 }
+    case Maybe.Err(_e) { 0 }
+}
+"#;
+        let prog = crate::compile(src).expect("compile");
+        assert!(!prog.struct_defs.is_empty());
+        assert!(!prog.enum_defs.is_empty());
+        assert!(!prog.variant_defs.is_empty());
+        let bytes = encode(&prog).expect("encode definitions");
+        let back = decode(&bytes).expect("decode definitions");
+        assert_eq!(back.struct_defs.len(), prog.struct_defs.len());
+        assert_eq!(back.enum_defs.len(), prog.enum_defs.len());
+        assert_eq!(back.variant_defs.len(), prog.variant_defs.len());
+        let mut vm = Vm::new();
+        vm.load_program(back).expect("load");
+        let value = vm.run().expect("run decoded program");
+        assert_eq!(value.display_string(), "17");
+    }
+
+    #[test]
+    fn roundtrip_macro_declaration() {
+        let src = r#"
+macro identity(tokens) {
+    return std.tokens.parse(tokens)
+}
+1 + 2
+"#;
+        let prog = crate::compile(src).expect("compile macro program");
+        let bytes = encode(&prog).expect("encode macro program");
+        let back = decode(&bytes).expect("decode macro program");
+        let mut vm = Vm::new();
+        vm.load_program(back).expect("load");
+        assert_eq!(vm.run().expect("run").display_string(), "3");
     }
 
     #[test]

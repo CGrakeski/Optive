@@ -421,14 +421,6 @@ impl Generator {
                 .local_slots
                 .as_ref()
                 .and_then(|slots| slots.get(name).copied());
-            if local_binding.is_none()
-                && (self.program.struct_defs.contains_key(name)
-                    || crate::type_registry::is_registered_primitive(name))
-            {
-                self.codegen
-                    .emit(Instruction::Push(Value::type_ref(name.to_string())));
-                return;
-            }
             if let Some(slot) = local_binding {
                 self.codegen.emit(Instruction::LoadFast(slot));
                 return;
@@ -437,20 +429,30 @@ impl Generator {
                 self.codegen.emit(Instruction::Load(name.to_string()));
                 return;
             }
+            // 已显式绑定（变量 / 导入别名 / 类型声明）的名字优先于内建类型名，
+            // 否则 `import std.text as text` 会被内建类型 text 无声覆盖。
+            if !self.global_index.contains_key(name)
+                && (self.program.struct_defs.contains_key(name)
+                    || crate::type_registry::is_registered_primitive(name))
+            {
+                self.codegen
+                    .emit(Instruction::Push(Value::type_ref(name.to_string())));
+                return;
+            }
             let slot = self.global_slot(name);
             self.codegen.emit(Instruction::LoadGlobal(slot));
             return;
         }
-        if self.script_fast_slot(name).is_none()
+        if let Some(slot) = self.script_fast_slot(name) {
+            self.codegen.emit(Instruction::LoadFast(slot));
+            return;
+        }
+        if !self.global_index.contains_key(name)
             && (self.program.struct_defs.contains_key(name)
                 || crate::type_registry::is_registered_primitive(name))
         {
             self.codegen
                 .emit(Instruction::Push(Value::type_ref(name.to_string())));
-            return;
-        }
-        if let Some(slot) = self.script_fast_slot(name) {
-            self.codegen.emit(Instruction::LoadFast(slot));
             return;
         }
         if self.macro_depth > 0 || (self.block_depth > 0 && !self.promote_block_binding(name)) {

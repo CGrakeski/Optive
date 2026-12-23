@@ -43,6 +43,44 @@ str(opts["dry_run"]) + "|" + opts["name"] + "|" + str(opts["v"]) + "|" + opts["_
 }
 
 #[test]
+fn cli_parse_default_argv_skips_executable_and_entry_script() {
+    let mut vm = optive::vm::Vm::new();
+    vm.argv_override = Some(vec![
+        "Optive".into(),
+        "src/main.tive".into(),
+        "alpha".into(),
+        "--beta=1".into(),
+    ]);
+    let value = optive::run_source_in_vm(
+        &mut vm,
+        r#"
+let opts = std.cli.parse()
+opts["_"][0] + "|" + opts["beta"]
+"#,
+        "src/main.tive",
+    )
+    .expect("run");
+    match value {
+        optive::value::Value::Text(text) => assert_eq!(text, "alpha|1"),
+        other => panic!("expected text, got {other:?}"),
+    }
+}
+
+#[test]
+fn import_alias_shadows_builtin_type_name() {
+    assert_text(
+        r#"
+import std.text as text
+func upper_via_alias(s) {
+    return text.upper(s)
+}
+str(type(text)) + "|" + text.upper("x") + "|" + upper_via_alias("y")
+"#,
+        "module|X|Y",
+    );
+}
+
+#[test]
 fn collections_and_test_helpers_cover_common_workflows() {
     assert_text(
         r#"

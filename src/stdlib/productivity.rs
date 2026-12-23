@@ -93,7 +93,9 @@ fn cli_parse(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let values = if let Some(value) = args.first() {
         super::value_to_list(value)?
     } else if let Value::List(v) = super::os::os_args(vm, &[])? {
-        v.borrow().iter().skip(1).cloned().collect()
+        // argv 约定为 [可执行文件, 入口脚本路径, ...脚本参数]；跳过前两项，
+        // 不把入口路径当成第一个位置参数。
+        v.borrow().iter().skip(2).cloned().collect()
     } else {
         unreachable!()
     };

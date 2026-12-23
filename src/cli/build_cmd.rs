@@ -719,9 +719,9 @@ fn build_one(
     let compiled = optive::compile_with_const_imports(&node.source, imported)
         .map_err(|error| error.to_string())?;
     let bytecode = if opts.emit.write_bytecode() || opts.bundle {
-        Some(bc_cache::encode_program(&compiled).map_err(|_| {
+        Some(bc_cache::encode_program(&compiled).map_err(|error| {
             format!(
-                "module cannot be encoded as bytecode: {}",
+                "module cannot be encoded as bytecode: {}: {error}",
                 node.file.display()
             )
         })?)
