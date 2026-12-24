@@ -64,7 +64,7 @@ fn tag_exactly_at_head(repo: &gix::Repository, head_hex: &str) -> Option<String>
         if peeled != head_hex {
             continue;
         }
-        if super::semver::parse_version_from_tag(tag).is_some() {
+        if crate::semver::parse_version_from_tag(tag).is_some() {
             match &semver_hit {
                 None => semver_hit = Some(tag.to_string()),
                 Some(prev) if !prev.starts_with('v') && tag.starts_with('v') => {

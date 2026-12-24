@@ -1774,7 +1774,7 @@ pub fn code_actions(source: &str, uri: &str, docs: &HashMap<String, String>) -> 
                 "kind": "refactor",
                 "diagnostics": [{ "message": message }],
                 "command": {
-                    "title": "See docs/concurrency.md",
+                    "title": "See docs/user/syntax.md",
                     "command": "optive.explainMutex",
                     "arguments": [{ "line": line, "column": col }]
                 }

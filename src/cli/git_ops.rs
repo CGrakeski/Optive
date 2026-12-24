@@ -844,7 +844,7 @@ pub fn latest_semver_version(url: &str) -> Result<String, Box<dyn Error>> {
     let outcome = (|| -> Result<String, Box<dyn Error>> {
         clone_into(url, &tmp_root)?;
         let repo = gix::open(&tmp_root)?;
-        let mut best: Option<super::semver::Version> = None;
+        let mut best: Option<crate::semver::Version> = None;
         for (ver, _) in list_semver_tags(&repo)? {
             if best.as_ref().is_none_or(|b| ver > *b) {
                 best = Some(ver);
@@ -879,11 +879,11 @@ pub fn resolve_version_commit(url: &str, version: &str) -> Result<String, Box<dy
     }
     let outcome = (|| -> Result<String, Box<dyn Error>> {
         clone_into(url, &tmp_root)?;
-        let req = super::semver::parse_req(version)
+        let req = crate::semver::parse_req(version)
             .map_err(|e| format!("invalid version constraint `{version}`: {e}"))?;
         let repo = gix::open(&tmp_root)?;
         let tags = list_semver_tags(&repo)?;
-        let mut best: Option<(super::semver::Version, String)> = None;
+        let mut best: Option<(crate::semver::Version, String)> = None;
         for (ver, tag) in &tags {
             if !req.matches(ver) {
                 continue;
@@ -907,7 +907,7 @@ pub fn resolve_version_commit(url: &str, version: &str) -> Result<String, Box<dy
 fn missing_version_tag_err(
     url: &str,
     version: &str,
-    available: &[(super::semver::Version, String)],
+    available: &[(crate::semver::Version, String)],
 ) -> String {
     let bare = version.trim_start_matches(['v', 'V']);
     let avail = if available.is_empty() {
@@ -929,7 +929,7 @@ note: index versions only match git tags (`{bare}` or `v{bare}`), not a field in
 
 fn list_semver_tags(
     repo: &Repository,
-) -> Result<Vec<(super::semver::Version, String)>, Box<dyn Error>> {
+) -> Result<Vec<(crate::semver::Version, String)>, Box<dyn Error>> {
     let platform = repo.references()?;
     let mut out = Vec::new();
     for r in platform.all()? {
@@ -940,7 +940,7 @@ fn list_semver_tags(
         };
         // 剥 annotated tag 后缀^{} 若出现
         let tag = tag.strip_suffix("^{}").unwrap_or(tag);
-        if let Some(ver) = super::semver::parse_version_from_tag(tag) {
+        if let Some(ver) = crate::semver::parse_version_from_tag(tag) {
             out.push((ver, tag.to_string()));
         }
     }

@@ -8,7 +8,7 @@ use super::git_ops;
 use super::manifest::find_project;
 use super::registry;
 use super::repo_meta;
-use super::semver;
+use crate::semver;
 
 pub fn publish(version_arg: &str) -> Result<(), Box<dyn Error>> {
     let project = find_project(None)?;

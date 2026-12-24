@@ -1,0 +1,84 @@
+# JIT 编译层
+
+Optive 的执行层由**字节码解释器**与 **T1 baseline JIT** 组成。解释器是参考语义；JIT 只加速热点函数与顶层简单循环，遇到无法安全编译的形状、异常路径或类型不匹配时回退解释器，结果必须与 `OPTIVE_JIT=off` 一致。
+
+当前主分支默认 `OPTIVE_JIT=auto`，无需切到 `feat/jit` 分支。`Auto` 在 M1 阶段与 `Baseline` 行为一致：先完成 T1，后续 T2 分层仍按里程碑推进；不会因为名称里有 `auto` 就承诺当前已有完整 T2。
+
+## 模式与配置
+
+| 环境变量 | 取值 / 默认 | 说明 |
+| --- | --- | --- |
+| `OPTIVE_JIT` | `off` / `baseline` / `auto`，默认 `auto` | `off` 完全不计热点、不编译；无法识别时告警并回退 `auto` |
+| `OPTIVE_JIT_THRESHOLD` | 正整数，默认 `1024` | 函数入口调用次数达到该值触发 T1 编译 |
+| `OPTIVE_JIT_SAMPLE_THRESHOLD` | 正整数，默认 `64` | 预算采样累计达到该值视为存在热循环 |
+| `OPTIVE_JIT_TRACE` | `1` / `true` / `on` / `yes` | 向 stderr 输出 `jit_event=...`（如 `compile`、`script_osr`） |
+
+配置定义在 `src/jit/mod.rs` 的 `JitConfig`，每个 `Vm` 一份；`fork_worker` 复制配置但重置统计。`OPTIVE_JIT=baseline` 与 `auto` 都启用 T1，便于把未来分层策略与现有 baseline 行为分开测试。
+
+## 热点与状态机
+
+```text
+Cold ──(入口调用阈值 / 循环采样阈值)──▶ Hot ──▶ Compiled
+                                            └─▶ Unsupported（保持解释执行）
+Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（不再进入 native）
+```
+
+- **轻量热点计数**：函数入口调用计数 + 预算耗尽的循环采样；每函数使用原子计数，JIT 关闭时不计热点；
+- **T1 编译入口**：`lower::lower_function` 生成 `JitIr`，`codegen::compile_ir` 通过 Cranelift 生成 native 入口并挂到 `JitFunction`；
+- **调用点进入 native**：解释器在轻量调用 / 自调用等热点路径优先进入已编译函数；
+- **回退不变量**：凡 T1 未覆盖或运行时守卫失败的路径，都通过 `DeoptPoint` 回到解释器继续执行，不改变语言语义；
+- **连续回退停用**：原生入口连续回退达到阈值后转入 `Deoptimized`，避免每次调用都白付「进入 native + 物化回退帧」；成功原生返回会清零连续计数；
+- **脚本 OSR**：顶层简单脚本在循环采样变热后，于**下一次** `run()` 入口编译脚本函数并进入 native，避免单次 `run()` 为 OSR 编译付费；重新装载程序会使旧 OSR 产物失效。
+
+初始 native scratch 预留 64 帧；更深的调用栈由宿主扩容并经解释器重入。阈值、回退与 OSR 细节见 `src/jit/mod.rs`、`src/jit/lower.rs`、`src/runtime/vm.rs` 中的 `JitFunctionState` / `DeoptPoint`。
+
+## 文件地图
+
+| 文件 | 职责 |
+| --- | --- |
+| `src/jit/mod.rs` | 模式、配置、函数状态机、热点计数、编译/回退/OSR 状态与统计 |
+| `src/jit/ir.rs` | `JitIr`、可编译指令与回退点表示 |
+| `src/jit/lower.rs` | 从字节码函数降低到 JIT IR，判定可编译范围与不支持原因 |
+| `src/jit/codegen.rs` | Cranelift 编译、原生入口与辅助符号调用 |
+| `src/jit/runtime.rs` | JIT 运行期 helper、调用目标与宿主交互 |
+| `src/jit/values.rs` | JIT 值表示、调用目标与内联值判定 |
+
+## 诊断与验证
+
+```powershell
+# 解释器 / baseline / 默认模式对照
+OPTIVE_JIT=off cargo test --locked --test jit_differential
+OPTIVE_JIT=baseline cargo test --locked --test jit_hotness
+
+# 观察热点升级与脚本 OSR 事件
+$env:OPTIVE_JIT_TRACE = "1"
+cargo run --locked --release --bin Optive -- -c "loop (100000) { }"
+
+# 指标采样（解释器 opcode / GC / 调用）
+$env:OPTIVE_METRICS = "1"
+cargo run --locked --release --bin Optive -- -c "loop (100000) { }"
+```
+
+Criterion 基准默认在 JIT 下运行；对照时显式设置 `OPTIVE_JIT=off` 或 `baseline`：
+
+```powershell
+cargo bench --bench optive -- fib
+OPTIVE_JIT=off cargo bench --bench optive -- fib
+```
+
+回归测试：
+
+- `tests/jit_hotness.rs`：热点阈值、OSR 推迟到下一次 `run()`、重载失效、回退计数等；
+- `tests/jit_differential.rs`：在 JIT 与解释器模式下比较结果与回退行为；
+- `tests/bench_regression.rs`：宽松墙钟上限，捕捉灾难性性能回退而非微抖动；
+- `tests/fast_integer_stores.rs`、`tests/fused_integer_ops.rs` 等运行时优化回归。
+
+性能数字与基线说明见 `benches/README.md`。不同机器的绝对耗时不可直接横向比较；回归判断应使用同一机器的前后配对数据。
+
+## 设计约束
+
+1. **语义一致**：任何 JIT 快路径都必须与解释器结果、错误类型和副作用顺序一致；不能内联的值或异常路径交给解释器；
+2. **回退有界**：可回退不等于无限重试 native；连续回退会停用该函数的 native 入口；
+3. **编译成本可控**：单次 `run()` 不承担脚本 OSR 编译成本；模块重载使旧 OSR 失效；
+4. **可诊断**：`OPTIVE_JIT_TRACE` 与统计用于定位编译、回退和 OSR，不应依赖日志格式做程序输入；
+5. **默认安全**：`OPTIVE_JIT=off` 必须始终可作为语义对照与故障排查的稳定回退。

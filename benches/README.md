@@ -52,7 +52,7 @@ Python 对照：`tools/python-language-compare.py`（`timeit`，同一奇数轮�
 
 `tests/bench_regression.rs` runs small kernels under a generous wall-clock ceiling so CI catches catastrophic slowdowns, not micro-jitter.
 
-当前 `feat/jit` 分支默认 `OPTIVE_JIT=auto`，上述 Criterion 基准默认在 JIT 下运行：热函数达到阈值后进入 T1 native；顶层简单脚本在循环采样变热后，于下一次 `run()` 入口通过脚本 OSR 进入 native。做解释器/JIT 对照时显式关闭或固定模式：
+当前主分支默认 `OPTIVE_JIT=auto`，上述 Criterion 基准默认在 JIT 下运行：热函数达到阈值后进入 T1 native；顶层简单脚本在循环采样变热后，于下一次 `run()` 入口通过脚本 OSR 进入 native。做解释器/JIT 对照时显式关闭或固定模式：
 
 ```bash
 OPTIVE_JIT=off cargo bench --bench optive -- <filter>

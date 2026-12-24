@@ -493,10 +493,7 @@ fn take_chars(
 ) -> Result<String> {
     let mut out = String::with_capacity(n);
     for _ in 0..n {
-        out.push(
-            it.next()
-                .ok_or_else(|| RuntimeError::value_err(missing))?,
-        );
+        out.push(it.next().ok_or_else(|| RuntimeError::value_err(missing))?);
     }
     Ok(out)
 }

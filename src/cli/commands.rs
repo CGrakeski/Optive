@@ -78,7 +78,7 @@ pub fn cmd_add(project: &Project, opts: AddOptions) -> Result<String, Box<dyn st
         let version = match ver_opt {
             Some(v) => {
                 // 校验约束语法；真正选 tag 在 ensure 时做。
-                super::semver::parse_req(&v)
+                crate::semver::parse_req(&v)
                     .map_err(|e| format!("invalid version constraint `{v}`: {e}"))?;
                 v
             }

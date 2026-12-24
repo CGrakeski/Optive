@@ -1,6 +1,6 @@
 # 交叉编 aarch64-linux-android（arm64-v8a）。
 # 依赖：rustup target aarch64-linux-android、cargo-ndk、Android NDK。
-# 该目标不链接 libffi：extern / C.callback 运行时报错（见 docs/ffi.md）。
+# 该目标不链接 libffi：extern / C.callback 运行时报错（见 docs/user/security.md）。
 # 用法：pwsh tools/build-android.ps1
 #       pwsh tools/build-android.ps1 -- -p optive --bin Optive
 

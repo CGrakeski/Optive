@@ -2,13 +2,24 @@
 name = "optive"
 version = "0.2.0"
 edition = "2021"
-description = "Optive programming language interpreter (Rust)"
+description = "Optive programming language interpreter and toolchain"
 license = "MulanPSL-2.0"
 repository = "https://github.com/CGrakeski/Optive"
+default-run = "Optive"
+# Keep the binary inventory explicit: only the CLI and maintained developer tools.
+autobins = false
 
 [[bin]]
 name = "Optive"
 path = "src/main.rs"
+
+[[bin]]
+name = "api-reference"
+path = "src/bin/api-reference.rs"
+
+[[bin]]
+name = "fuzz-corpus"
+path = "src/bin/fuzz-corpus.rs"
 
 ## CPU 分析负载入口（配合 samply 等外部采样器）。不引入库依赖，改动面最小。
 [[bin]]

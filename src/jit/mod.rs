@@ -1,6 +1,6 @@
 //! Optive JIT：配置、热点状态机与 T1 baseline 编译入口（M1）。
 //!
-//! - `OPTIVE_JIT` 模式与阈值配置（`off` / `baseline` / `auto`，分支默认 `auto`）；
+//! - `OPTIVE_JIT` 模式与阈值配置（`off` / `baseline` / `auto`，默认 `auto`）；
 //! - 轻量热点计数：函数入口调用计数 + 预算耗尽的循环采样（每函数原子计数，关闭时零开销）；
 //! - 热点升级时用 [`lower::lower_function`] 生成 [`ir::JitIr`]，再由 Cranelift
 //!   后端（[`codegen::compile_ir`]）编译为 native 入口并挂到 [`JitFunction`]；
@@ -88,7 +88,7 @@ pub struct JitConfig {
 }
 
 impl JitConfig {
-    /// 不读环境变量的默认配置：`feat/jit` 分支默认开启 JIT（`auto`）。
+    /// 不读环境变量的默认配置：默认开启 JIT（`auto`）。
     #[must_use]
     pub const fn default_without_env() -> Self {
         Self {

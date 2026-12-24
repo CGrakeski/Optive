@@ -1,10 +1,15 @@
 # 定制包示例
 
 | 目录 | `id` | 说明 |
-|------|------|------|
-| [`zh-CN/`](zh-CN/) | `zh-CN` | 完整简体中文：当前全部 Diag 键 + 异常 gloss |
+| --- | --- | --- |
+| [`zh-CN/`](zh-CN/) | `zh-CN` | 简体中文文案：当前全部 `Diag` 键 + 异常 gloss + REPL/诊断布局 |
 
-用法见 [`docs/dev/quick-ref/custom-tutorial.md`](../../docs/dev/quick-ref/custom-tutorial.md)。  
-实现说明见 [`docs/dev/quick-ref/custom-packs.md`](../../docs/dev/quick-ref/custom-packs.md)。
+`Custom.toml` 的 `format_version = 1`，消息键与 `src/custom/keys.rs` 对应；未键化的运行时英文原文仍走 Legacy，不会出现在消息表中。
 
-安装练手：把对应目录的 `Custom.toml` 拷到 `$OPTIVE_HOME/custom/<id>/Custom.toml`，再 `Optive custom use <id> --global`。
+安装试用：把对应目录的 `Custom.toml` 复制到 `$OPTIVE_HOME/custom/<id>/Custom.toml`，再运行：
+
+```powershell
+Optive custom use zh-CN --global
+```
+
+也可用环境变量临时覆盖激活链：`OPTIVE_CUSTOM=zh-CN`。命令行与 `custom` 子命令说明见 [命令行手册](../../docs/user/cli.md)，键与布局的实现见 `src/custom/`。

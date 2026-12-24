@@ -1,0 +1,110 @@
+# Python 双向互操作
+
+Optive 支持两个方向的调用：
+
+1. **Optive 调 Python**：通过 `std.language.Python.from(module[, symbol])` 加载真实 CPython 模块；
+2. **Python 调 Optive**：通过 Python 包 `optive` 的 `Engine` 加载 `.tive` 模块、调用导出函数、求值源码并传递对象代理。
+
+默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；只有首次跨界调用才按需探测并加载 CPython 与匹配的独立后端。
+
+## 环境要求
+
+- CPython **3.12–3.15**，常规 GIL 构建，非 debug 构建，并带共享 `libpython`；
+- 解释器次版本、CPU 架构与后端必须匹配（例如 CPython 3.13 对应 `python/cp313/`）；
+- Python 互操作要求宿主具有完整的原生能力：禁网、禁环境变量、禁进程或禁 FFI 的沙箱模式会拒绝 Python 导入；
+- 解释器查找顺序：`OPTIVE_PYTHON` / `--python PATH` → `Optive.toml` 的 `[python].executable`（相对路径基于项目根）→ 项目 `.venv` → `VIRTUAL_ENV` → `python` / `python3`；
+- 后端查找：`OPTIVE_PYTHON_BACKEND` → 可执行文件旁 `python/cp3X/` → 可执行文件同目录。找不到或不匹配时会给出构建提示。
+
+## 构建与验证后端
+
+在仓库根目录，用**同一个**目标 Python 解释器执行：
+
+```powershell
+python tools/build-python-backend.py          # debug
+python tools/build-python-backend.py --release
+```
+
+脚本设置 `PYO3_PYTHON`，构建 `optive-python` 动态库并复制到 `target/<profile>/python/cp3X/`。验证脚本会同时检查两个宿主、真实 Python 库与权限拒绝路径：
+
+```powershell
+cargo build --locked --bin Optive
+python tools/build-python-backend.py
+python tools/validate-python-bridge.py
+```
+
+release 构建对应 `python tools/validate-python-bridge.py --profile release`。可选 NumPy 用例需要当前环境已安装 `numpy`。跨平台 Python 互操作 CI 见 `.github/workflows/python.yml`，覆盖 Windows、Linux、macOS 与 3.12–3.15。
+
+## Optive 调 Python
+
+```tive
+use std.language.{ Python }
+
+let math = Python.from("math")
+print(math.sqrt(81))  // 9.0
+
+func add(a, b) { a + b }
+let reduce = Python.from("functools", "reduce")
+print(reduce(add, [1, 2, 3], 0))
+```
+
+- `Python.from("module")` 返回模块对象，可访问属性；`Python.from("module", "symbol")` 直接取模块符号；
+- 模块搜索路径可在项目 `Optive.toml` 中声明：
+
+```toml
+[python]
+paths = ["."]
+executable = ".venv/Scripts/python.exe"  # 可选；Linux/macOS 为 .venv/bin/python
+```
+
+- 具体导出以 `std.language.Python` 与[API 签名表](../dev/api-signatures.md)为准。
+
+## Python 调 Optive
+
+安装 Python 包（从源码构建 wheel）：
+
+```powershell
+python -m pip install maturin
+python -m maturin build --locked --release --out target/wheels
+python -m pip install --force-reinstall target/wheels/optive-*.whl
+```
+
+最小示例（`ops.tive` 与 Python 位于同一目录）：
+
+```tive
+export func transform(values, callback) {
+    [callback(x) for (x in values)]
+}
+```
+
+```python
+import optive
+
+with optive.Engine() as engine:
+    mod = engine.load("ops.tive")
+    print(list(mod.transform([1, 2, 3], lambda x: x * 2)))  # [2, 4, 6]
+    print(engine.eval("40 + 2"))  # 42
+```
+
+- `Engine` 复用模块缓存与求值环境；应使用 `with` 管理生命周期，关闭后先前取得的导出代理失效；
+- 容器、函数与实例默认保留代理身份，Python 侧的修改可能对原 Optive 对象可见；
+- Python 入口会释放 GIL 执行 Optive 计算，因此多个宿主线程可并行运行纯 Optive 热循环；Python 回调本身仍受 CPython GIL 约束；
+- 完整的对象转换、异常、联合回收与权限行为以 `python/README.md`、`tests/python/` 和源码为准。
+
+## 性能与诊断工具
+
+- `tools/benchmark-python-bridge.py`：单独测量跨语言调用、回调与容器访问成本；
+- `tools/build-native-python-cost.py` 与 `tools/check-native-python-cost.py`：构建关闭 Python 与默认配置的 CLI，做配对的原生性能回归检查；
+- `tools/native-bridge-audit.rs`：独立核对实现前后的布局与原生分配；
+- `examples/python_sales/`：订单计价、Python/ Optive 双向调用与基准脚本。
+
+## 常见错误
+
+| 现象 | 处理 |
+| --- | --- |
+| `Python backend is not installed` | 用目标解释器运行 `tools/build-python-backend.py`，或设置 `OPTIVE_PYTHON_BACKEND` |
+| `Python backend targets 3.x, but the selected interpreter is 3.y` | 后端与解释器次版本不匹配；用当前解释器重建后端 |
+| `selected Python has no shared libpython` | 安装带共享库的常规 CPython 发行版，或改用官方安装包/可用的虚拟环境 |
+| `Python requires unrestricted native-code capabilities` | 去掉 `--sandbox`、`--no-ffi` 等限制，或在可信代码中显式允许 |
+| wheel 导入失败 | 确认 wheel 的 CPython 次版本、系统与架构与当前解释器一致 |
+
+更多背景见仓库根目录 README 与 `python/README.md`。

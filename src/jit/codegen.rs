@@ -100,7 +100,11 @@ pub fn compile_ir(ir: Arc<JitIr>) -> Result<CompiledFunction, String> {
     flag_builder
         .set(
             "enable_verifier",
-            if cfg!(debug_assertions) { "true" } else { "false" },
+            if cfg!(debug_assertions) {
+                "true"
+            } else {
+                "false"
+            },
         )
         .map_err(|e| e.to_string())?;
     let isa_builder = cranelift_native::builder().map_err(|e| e.to_string())?;
@@ -591,42 +595,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
             RuntimeSymbol::Neg => {
                 // `-JIT_INT_MIN` 超出 63 位内联范围，必须走 helper/回退。
                 let min_tag = encode_int(JIT_INT_MIN).expect("JIT_INT_MIN fits");
-                let not_min =
-                    self.bcx
-                        .ins()
-                        .icmp_imm_s(IntCC::NotEqual, a, min_tag as i64);
+                let not_min = self
+                    .bcx
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, a, min_tag as i64);
                 (self.bcx.ins().band(is_int, not_min), is_int)
             }
             RuntimeSymbol::Invert => (is_int, is_int),
             RuntimeSymbol::Not => {
                 // `!` 是严格布尔取反：非布尔值交给 helper 后回退解释器报错。
-                let is_false = self
-                    .bcx
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, a, JIT_FALSE as i64);
-                let is_true = self
-                    .bcx
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, a, JIT_TRUE as i64);
+                let is_false = self.bcx.ins().icmp_imm_s(IntCC::Equal, a, JIT_FALSE as i64);
+                let is_true = self.bcx.ins().icmp_imm_s(IntCC::Equal, a, JIT_TRUE as i64);
                 (self.bcx.ins().bor(is_false, is_true), is_int)
             }
             RuntimeSymbol::TruthyNot => {
                 // 合法内联值：任意奇数（整数）、none(0)、false(2)、true(4)。
                 let is_even = self.bcx.ins().icmp_imm_s(IntCC::Equal, low, 0);
-                let in_bool_none = self.bcx.ins().icmp_imm_s(
-                    IntCC::UnsignedLessThanOrEqual,
-                    a,
-                    JIT_TRUE as i64,
-                );
+                let in_bool_none =
+                    self.bcx
+                        .ins()
+                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, a, JIT_TRUE as i64);
                 let even_ok = self.bcx.ins().band(is_even, in_bool_none);
                 (self.bcx.ins().bor(is_int, even_ok), is_int)
             }
             _ => return Err(format!("not an inline unary symbol: {symbol:?}")),
         };
         let slow_for_entry = slow;
-        self.bcx
-            .ins()
-            .brif(fast_ok, fast, &[], slow_for_entry, &[]);
+        self.bcx.ins().brif(fast_ok, fast, &[], slow_for_entry, &[]);
 
         self.bcx.switch_to_block(fast);
         let result = match symbol {
@@ -646,20 +641,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     a,
                     encode_int(0).expect("zero encodes") as i64,
                 );
-                let bool_truthy = self
+                let bool_truthy = self.bcx.ins().icmp_imm_s(IntCC::Equal, a, JIT_TRUE as i64);
+                let truthy = self
                     .bcx
                     .ins()
-                    .icmp_imm_s(IntCC::Equal, a, JIT_TRUE as i64);
-                let truthy = self.bcx.ins().select(is_int_for_result, int_truthy, bool_truthy);
+                    .select(is_int_for_result, int_truthy, bool_truthy);
                 let t = self.iconst(JIT_TRUE);
                 let f = self.iconst(JIT_FALSE);
                 self.bcx.ins().select(truthy, f, t)
             }
             _ => unreachable!("checked above"),
         };
-        self.bcx
-            .ins()
-            .jump(join, &[BlockArg::Value(result)]);
+        self.bcx.ins().jump(join, &[BlockArg::Value(result)]);
 
         self.bcx.switch_to_block(slow);
         let ctx = self.ctx_ptr;
@@ -672,9 +665,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
         let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, is_bail, 0);
         self.guard(ok, on_fail, None)?;
-        self.bcx
-            .ins()
-            .jump(join, &[BlockArg::Value(result)]);
+        self.bcx.ins().jump(join, &[BlockArg::Value(result)]);
 
         self.bcx.switch_to_block(join);
         Ok(self.bcx.block_params(join)[0])
@@ -727,23 +718,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 };
                 let shifted = self.bcx.ins().ishl_imm_s(r, 1);
                 let tagged = self.bcx.ins().bor_imm_s(shifted, 1);
-                self.bcx
-                    .ins()
-                    .jump(join, &[BlockArg::Value(tagged)]);
+                self.bcx.ins().jump(join, &[BlockArg::Value(tagged)]);
             }
             RuntimeSymbol::LShift => {
                 let r = self.bcx.ins().ishl(x, y);
                 let back = self.bcx.ins().sshr(r, y);
                 let roundtrip = self.bcx.ins().icmp(IntCC::Equal, back, x);
-                let ge_min = self.bcx.ins().icmp_imm_s(
-                    IntCC::SignedGreaterThanOrEqual,
-                    r,
-                    JIT_INT_MIN,
-                );
-                let le_max = self
-                    .bcx
-                    .ins()
-                    .icmp_imm_s(IntCC::SignedLessThanOrEqual, r, JIT_INT_MAX);
+                let ge_min =
+                    self.bcx
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedGreaterThanOrEqual, r, JIT_INT_MIN);
+                let le_max =
+                    self.bcx
+                        .ins()
+                        .icmp_imm_s(IntCC::SignedLessThanOrEqual, r, JIT_INT_MAX);
                 let in_range = self.bcx.ins().band(ge_min, le_max);
                 let in_range = self.bcx.ins().band(roundtrip, in_range);
                 let shifted = self.bcx.ins().ishl_imm_s(r, 1);
@@ -756,9 +744,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let r = self.bcx.ins().sshr(x, y);
                 let shifted = self.bcx.ins().ishl_imm_s(r, 1);
                 let tagged = self.bcx.ins().bor_imm_s(shifted, 1);
-                self.bcx
-                    .ins()
-                    .jump(join, &[BlockArg::Value(tagged)]);
+                self.bcx.ins().jump(join, &[BlockArg::Value(tagged)]);
             }
             _ => unreachable!("only bitwise symbols call this"),
         }
@@ -774,9 +760,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .icmp_imm_s(IntCC::Equal, result, JIT_BAIL as i64);
         let ok = self.bcx.ins().icmp_imm_s(IntCC::Equal, is_bail, 0);
         self.guard(ok, on_fail, None)?;
-        self.bcx
-            .ins()
-            .jump(join, &[BlockArg::Value(result)]);
+        self.bcx.ins().jump(join, &[BlockArg::Value(result)]);
 
         self.bcx.switch_to_block(join);
         Ok(self.bcx.block_params(join)[0])
@@ -1117,8 +1101,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 // 内联全局访问 IC：epoch 相等时直接读 `global_ic[site]` 的缓存值，
                 // 未命中才调用 helper（helper 负责解析并回写缓存槽）。
                 let ctx = self.ctx_ptr;
-                let epoch_ptr =
-                    load_field(&mut self.bcx, ctx, offset_of!(JitCtx, global_epoch_ptr) as i32);
+                let epoch_ptr = load_field(
+                    &mut self.bcx,
+                    ctx,
+                    offset_of!(JitCtx, global_epoch_ptr) as i32,
+                );
                 let epoch =
                     self.bcx
                         .ins()
@@ -1140,10 +1127,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.bcx.ins().brif(hit, fast, &[], slow, &[]);
 
                 self.bcx.switch_to_block(fast);
-                let cached =
-                    self.bcx
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), ic_addr, 8);
+                let cached = self
+                    .bcx
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), ic_addr, 8);
                 self.bcx.ins().jump(join, &[BlockArg::Value(cached)]);
 
                 self.bcx.switch_to_block(slow);
@@ -1279,7 +1266,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     .bcx
                     .ins()
                     .load(types::I64, MemFlagsData::trusted(), target, 0);
-                let call = self.bcx.ins().call_indirect(self.call_sig, entry, &[ctx, kind]);
+                let call = self
+                    .bcx
+                    .ins()
+                    .call_indirect(self.call_sig, entry, &[ctx, kind]);
                 let status = self.bcx.inst_results(call)[0];
                 let call_ok = self
                     .bcx

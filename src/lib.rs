@@ -4,7 +4,6 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-#[path = "lsp/catalog.rs"]
 pub mod api_registry;
 pub mod compiler;
 pub mod custom;

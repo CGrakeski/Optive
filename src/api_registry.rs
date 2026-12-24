@@ -1,7 +1,7 @@
 //! 公开 runtime API 元数据 registry。
 //!
-//! LSP 补全、签名和静态 arity 检查只从这里读取；运行时双向同步测试保证
-//! 所有公开全局内建与 `std` 导出都在 registry 中且没有幽灵条目。
+//! LSP 补全、签名、语义检查和 API 参考生成都只从这里读取；运行时双向同步
+//! 测试保证所有公开全局内建与 `std` 导出都在 registry 中且没有幽灵条目。
 
 /// 由 VM 为每个程序或模块注入、但不是可调用 builtin 的全局值。
 pub const PREDEFINED_GLOBALS: &[(&str, &str)] = &[(

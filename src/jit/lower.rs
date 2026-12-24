@@ -578,9 +578,7 @@ fn inst_result_kind(inst: &IrInst) -> Option<(VReg, ValKind)> {
 /// - 已知为布尔编码的 `ToBool`（恒等映射到源 vreg）；
 /// - 同块内 `StoreSlot` 之后对同一槽位的重复 `LoadSlot`（前递已存的值）。
 fn optimize_value_kinds(ir: &mut JitIr) {
-    let slots_n = ir
-        .frame_slots
-        .saturating_add(ir.stack_slots) as usize;
+    let slots_n = ir.frame_slots.saturating_add(ir.stack_slots) as usize;
     if slots_n == 0 || ir.blocks.is_empty() {
         return;
     }
@@ -593,33 +591,37 @@ fn optimize_value_kinds(ir: &mut JitIr) {
     let reg_count = ir.reg_count as usize;
     let mut scratch_kinds = vec![ValKind::Unknown; reg_count];
 
-    let transfer = |block: &Block, in_kinds: &[ValKind], reg_kind: &mut [ValKind]| -> Vec<ValKind> {
-        let mut slots = in_kinds.to_vec();
-        reg_kind.fill(ValKind::Unknown);
-        for inst in &block.insts {
-            match inst {
-                IrInst::LoadSlot { dst, slot } => {
-                    reg_kind[dst.0 as usize] = slots
-                        .get(*slot as usize)
-                        .copied()
-                        .unwrap_or(ValKind::Unknown);
-                }
-                IrInst::StoreSlot { slot, src } => {
-                    if let Some(cell) = slots.get_mut(*slot as usize) {
-                        *cell = reg_kind.get(src.0 as usize).copied().unwrap_or(ValKind::Unknown);
+    let transfer =
+        |block: &Block, in_kinds: &[ValKind], reg_kind: &mut [ValKind]| -> Vec<ValKind> {
+            let mut slots = in_kinds.to_vec();
+            reg_kind.fill(ValKind::Unknown);
+            for inst in &block.insts {
+                match inst {
+                    IrInst::LoadSlot { dst, slot } => {
+                        reg_kind[dst.0 as usize] = slots
+                            .get(*slot as usize)
+                            .copied()
+                            .unwrap_or(ValKind::Unknown);
                     }
-                }
-                _ => {
-                    if let Some((dst, kind)) = inst_result_kind(inst) {
-                        if (dst.0 as usize) < reg_kind.len() {
-                            reg_kind[dst.0 as usize] = kind;
+                    IrInst::StoreSlot { slot, src } => {
+                        if let Some(cell) = slots.get_mut(*slot as usize) {
+                            *cell = reg_kind
+                                .get(src.0 as usize)
+                                .copied()
+                                .unwrap_or(ValKind::Unknown);
+                        }
+                    }
+                    _ => {
+                        if let Some((dst, kind)) = inst_result_kind(inst) {
+                            if (dst.0 as usize) < reg_kind.len() {
+                                reg_kind[dst.0 as usize] = kind;
+                            }
                         }
                     }
                 }
             }
-        }
-        slots
-    };
+            slots
+        };
 
     let mut in_kinds: Vec<Option<Vec<ValKind>>> = vec![None; ir.blocks.len()];
     in_kinds[0] = Some(entry_kinds);

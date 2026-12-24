@@ -245,7 +245,7 @@ pub fn builtin_ptr_live(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         )));
     }
     let p = expect_ptr("ptr_live", &args[0])?;
-    // Owned 且未 free；外来 unsafe_ptr 为 false（见 docs/ffi.md）。
+    // Owned 且未 free；外来 unsafe_ptr 为 false（见 docs/user/security.md）。
     Ok(Value::Bool(ptr_registry::is_live(p)))
 }
 

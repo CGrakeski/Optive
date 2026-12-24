@@ -145,10 +145,7 @@ impl RuntimeSymbol {
     /// 该符号是否为一元运算。
     #[must_use]
     pub const fn is_unary(self) -> bool {
-        matches!(
-            self,
-            Self::Neg | Self::Not | Self::Invert | Self::TruthyNot
-        )
+        matches!(self, Self::Neg | Self::Not | Self::Invert | Self::TruthyNot)
     }
 
     /// 由 helper 传入的编码还原符号；未知编码返回 `None`。

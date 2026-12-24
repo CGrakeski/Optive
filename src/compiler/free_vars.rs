@@ -693,11 +693,7 @@ pub fn unescaped_script_var_names(program: &Program) -> Vec<String> {
     declared
 }
 
-fn collect_script_scope_var_names(
-    stmt: &Stmt,
-    out: &mut Vec<String>,
-    seen: &mut HashSet<String>,
-) {
+fn collect_script_scope_var_names(stmt: &Stmt, out: &mut Vec<String>, seen: &mut HashSet<String>) {
     match stmt {
         Stmt::VarDecl {
             is_const: false,

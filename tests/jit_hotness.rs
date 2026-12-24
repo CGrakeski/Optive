@@ -229,7 +229,10 @@ t
         stats.enters, stats.bails,
         "every native entry before deopt bailed: {stats:?}"
     );
-    assert_eq!(stats.enters, 8, "deopt after 8 consecutive bails: {stats:?}");
+    assert_eq!(
+        stats.enters, 8,
+        "deopt after 8 consecutive bails: {stats:?}"
+    );
 }
 
 #[test]
@@ -256,7 +259,10 @@ t
     assert!(stats.compiled >= 1, "{stats:?}");
     assert!(stats.enters >= 1, "{stats:?}");
     assert!(stats.bails >= 1, "{stats:?}");
-    assert_eq!(stats.deopts, 0, "alternating success resets streak: {stats:?}");
+    assert_eq!(
+        stats.deopts, 0,
+        "alternating success resets streak: {stats:?}"
+    );
     assert_eq!(maybe.jit.state(), JitFunctionState::Compiled);
     assert!(maybe.jit.compiled().is_some());
 }

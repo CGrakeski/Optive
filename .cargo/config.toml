@@ -1,8 +1,9 @@
-# 测试与开发运行统一使用工作区内的可写临时目录，避免系统临时目录
-# 权限受限（受限账户、沙箱或损坏的 %TEMP%）时临时文件用例失败。
+# 测试与开发运行统一使用 Cargo 的 target/ 作为工作区临时目录：
+# - target/ 已由 .gitignore 忽略，且 cargo 在调用 rustc/测试前必然创建它；
+# - 避免系统临时目录权限受限（受限账户、沙箱或损坏的 %TEMP%）导致链接器/用例失败；
+# - 不再需要跟踪 .optive-tmp/.gitkeep 这样的占位文件。
 # `force = true` 确保即使外部已设置 TEMP/TMP 也会被覆盖。
-# 目录本身由 .optive-tmp/.gitkeep 保留（其内容已被 .gitignore 忽略）。
 [env]
-TMPDIR = { value = ".optive-tmp", relative = true, force = true }
-TMP = { value = ".optive-tmp", relative = true, force = true }
-TEMP = { value = ".optive-tmp", relative = true, force = true }
+TMPDIR = { value = "target", relative = true, force = true }
+TMP = { value = "target", relative = true, force = true }
+TEMP = { value = "target", relative = true, force = true }

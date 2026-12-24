@@ -1,0 +1,12 @@
+[book]
+title = "Optive 文档"
+authors = ["Optive contributors"]
+language = "zh-CN"
+src = "."
+
+[build]
+build-dir = "../target/book"
+
+[output.html]
+default-theme = "light"
+git-repository-url = "https://github.com/CGrakeski/Optive"
