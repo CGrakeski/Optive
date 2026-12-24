@@ -53,7 +53,7 @@ func is_prime(n:: num) cancel_flag{stop} => bool {
         if (batch >= CANCEL_CHECK_INTERVAL) {
             if (stop.requested()) {
                 throw Cancelled("素数计算已取消")
-            }eeeeee
+            }
             batch = 0
             suspend
         }
