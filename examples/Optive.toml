@@ -3,7 +3,7 @@
 
 [package]
 name = "hello"
-version = "0.1.0"
+# Version is defined by git tags (e.g. v0.1.0), not in this file.
 # entry = "src/main.tive"   # default: src/main.tive then main.tive
 
 [dependencies]

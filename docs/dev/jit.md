@@ -53,11 +53,9 @@ OPTIVE_JIT=baseline cargo test --locked --test jit_hotness
 # 观察热点升级与脚本 OSR 事件
 $env:OPTIVE_JIT_TRACE = "1"
 cargo run --locked --release --bin Optive -- -c "loop (100000) { }"
-
-# 指标采样（解释器 opcode / GC / 调用）
-$env:OPTIVE_METRICS = "1"
-cargo run --locked --release --bin Optive -- -c "loop (100000) { }"
 ```
+
+指标采样实现位于 `src/runtime/metrics.rs`（opcode / 调用 / GC 慢路径采样）。当前 CLI 不会自动挂载 metrics；嵌入或测试需要调用 `metrics::attach(&mut vm)`，执行后用 `metrics::take_report(&vm)` 读取报告。`OPTIVE_METRICS` 只是 `metrics::env_enabled()` 的读取约定，单独在 CLI 前设置不会产生报告。
 
 Criterion 基准默认在 JIT 下运行；对照时显式设置 `OPTIVE_JIT=off` 或 `baseline`：
 

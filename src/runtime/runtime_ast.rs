@@ -195,11 +195,6 @@ impl RuntimeAstNode {
     }
 }
 
-#[must_use]
-pub const fn value_is_ast(v: &Value) -> bool {
-    matches!(v, Value::RuntimeAst(_))
-}
-
 pub fn value_as_ast(v: &Value) -> Result<RuntimeAstNode> {
     match v {
         Value::RuntimeAst(n) => Ok((**n).clone()),

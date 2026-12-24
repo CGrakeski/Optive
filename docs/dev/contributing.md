@@ -38,7 +38,7 @@ mdbook build docs
   - 内建与 `std` 签名只在 `src/api_registry.rs` 维护，并运行 `cargo run --bin api-reference` 更新签名表；
   - 版本约束只在 `src/semver.rs` 实现，不新增 CLI 侧副本或兼容壳；
   - 模块接口、字节码缓存、Bundle 的版本常量集中在 `src/versions.rs`；
-- **显式边界**：`src/lib.rs` 是库 API；`src/cli/` 属于二进制侧。新增二进制必须在 `Cargo.toml` 的 `[[bin]]` 中显式登记（`autobins = false`）；
+- **显式边界**：`src/lib.rs` 是库 API；`src/cli/` 属于二进制侧。新增二进制必须在 `Cargo.toml` 的 `[[bin]]` 中显式登记（`autobins = false`）；`main.rs` 保持为轻量分发层，执行、包命令、构建参数与共享输出分别放入 `cli/{run_cmd,package_cmd,build_options,status}.rs`；
 - **错误与诊断**：使用 `RuntimeError` / 诊断辅助提供 `file:line:column`、错误码与可操作提示，不吞掉失败或伪造成功状态；
 - **能力检查**：新增文件、网络、进程、FFI 或 Python 操作前，在 `runtime/caps.rs` 对应检查点校验，并补充沙箱/权限测试；
 - **unsafe 与平台代码**：尽量限制在 FFI / Python / 平台边界，并写明安全前提；Android 不链接 `libffi` 的差异由条件编译处理；

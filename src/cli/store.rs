@@ -378,7 +378,7 @@ pub fn ensure_local_pack(
     require_full_object_id("commit", commit)?;
     let commit = commit.to_ascii_lowercase();
     let id = content_id(&source, &commit);
-    git_ops::validate_dep_dir_name_pub(name)?;
+    git_ops::validate_dep_dir_name(name)?;
     fs::create_dir_all(project_deps)?;
     let primary = project_deps.join(name);
     // A project-local development store must still be able to represent two

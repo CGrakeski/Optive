@@ -16,14 +16,14 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| [`bench-compare.sh`](bench-compare.sh) | 在 base 分支与当前工作树上各跑一次 Criterion 基准并对比（脚本会临时 stash，需干净工作树） |
+| [`bench-compare.sh`](bench-compare.sh) | 用临时 detached worktree 在 base 提交与当前工作树上各跑一次 Criterion 基准并对比；不 stash、不修改当前工作树 |
 | [`benchmark-python-bridge.py`](benchmark-python-bridge.py) | 单独测量跨语言调用、回调与容器访问成本 |
 | [`native-bridge-audit.rs`](native-bridge-audit.rs) | 独立分配/布局探针，对实现前后 release rlib 核对布局与原生分配 |
 | [`check-native-python-cost.py`](check-native-python-cost.py) | 对实现前后原生 CLI 负载进行随机配对测量，可选回归门槛 |
 | [`build-native-python-cost.py`](build-native-python-cost.py) | 为原生成本检查准备关闭 Python 与默认配置的 CLI、基准产物 |
 | [`python-language-compare.py`](python-language-compare.py) | `benches/language_compare.rs` 的 CPython 对照实现 |
 | [`startup-language-compare.py`](startup-language-compare.py) | 比较 Optive 与 CPython 的冷进程启动延迟 |
-| [`runtime-cost-report.py`](runtime-cost-report.py) | 使用 release 可执行文件报告启动/退出延迟、吞吐与峰值子进程 RSS；原始采样保存在 `target/runtime-cost.json`，支持 `--binary` 与 `--samples`，不设跨机器耗时门槛 |
+| [`runtime-cost-report.py`](runtime-cost-report.py) | 使用 release 可执行文件报告启动/退出延迟、吞吐与峰值子进程 RSS；默认查找尊重 `CARGO_TARGET_DIR` 的 release 二进制，原始采样保存在 `target/runtime-cost.json`，支持 `--binary` 与 `--samples`，不设跨机器耗时门槛 |
 
 ## 维护者二进制
 

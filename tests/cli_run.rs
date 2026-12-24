@@ -9,95 +9,15 @@
 mod common;
 
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
+
+use common::cli::{run_optive, run_optive_env, run_optive_with_stdin, scratch};
 
 const LOCAL_DEPS_ENV: &[(&str, &str)] = &[
     ("OPTIVE_USE_LOCAL_DEPS", "1"),
     ("OPTIVE_ALLOW_UNVERIFIED_FIXTURE", "1"),
 ];
-
-fn optive_bin() -> PathBuf {
-    let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .to_string_lossy()
-            .into_owned()
-    });
-    let mut p = PathBuf::from(target);
-    p.push("debug");
-    p.push(if cfg!(windows) {
-        "Optive.exe"
-    } else {
-        "Optive"
-    });
-    p
-}
-
-fn run_optive(args: &[&str], cwd: &std::path::Path) -> (i32, String, String) {
-    run_optive_env(args, cwd, &[])
-}
-
-fn run_optive_env(
-    args: &[&str],
-    cwd: &std::path::Path,
-    env: &[(&str, &str)],
-) -> (i32, String, String) {
-    let bin = optive_bin();
-    assert!(
-        bin.is_file(),
-        "Optive binary missing at {}; run `cargo build --bin Optive` first",
-        bin.display()
-    );
-    let mut cmd = Command::new(&bin);
-    cmd.args(args).current_dir(cwd);
-    // 隔离全局 home，避免污染开发者机器
-    let home = env
-        .iter()
-        .find_map(|(key, value)| (*key == "OPTIVE_HOME").then(|| PathBuf::from(value)))
-        .unwrap_or_else(|| cwd.join(".optive_home"));
-    let _ = fs::create_dir_all(&home);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    cmd.env("OPTIVE_HOME", &home);
-    let out = cmd.output().expect("spawn Optive");
-    let code = out.status.code().unwrap_or(1);
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    (code, stdout, stderr)
-}
-
-fn run_optive_with_stdin(
-    args: &[&str],
-    cwd: &std::path::Path,
-    input: &str,
-) -> (i32, String, String) {
-    let home = cwd.join(".optive_home");
-    fs::create_dir_all(&home).unwrap();
-    let mut child = Command::new(optive_bin())
-        .args(args)
-        .current_dir(cwd)
-        .env("OPTIVE_HOME", &home)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn Optive REPL");
-    child
-        .stdin
-        .take()
-        .expect("REPL stdin")
-        .write_all(input.as_bytes())
-        .expect("write REPL input");
-    let output = child.wait_with_output().expect("wait for Optive REPL");
-    (
-        output.status.code().unwrap_or(1),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
-}
 
 #[test]
 fn project_repl_runs_cells_lists_state_and_tracks_cell_sources() {
@@ -1836,9 +1756,5 @@ entry = "src/main.tive"
 }
 
 fn tempfile_project(name: &str) -> PathBuf {
-    let mut dir = std::env::temp_dir();
-    dir.push(format!("optive_test_{name}_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    scratch("optive_test", name)
 }

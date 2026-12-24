@@ -6,6 +6,7 @@ An explicit executable path may be passed as the first argument.
 
 from __future__ import annotations
 
+import os
 import statistics
 import subprocess
 import sys
@@ -18,19 +19,23 @@ SAMPLES = 20
 WARMUPS = 3
 
 
+def default_binary() -> Path:
+    target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+    if not target.is_absolute():
+        target = ROOT / target
+    return target / "release" / ("Optive.exe" if os.name == "nt" else "Optive")
+
+
 def find_optive() -> Path:
     if len(sys.argv) > 1:
         candidates = [Path(sys.argv[1])]
     else:
-        candidates = [
-            ROOT / "target" / "release" / "Optive.exe",
-            ROOT / "target-criterion-codex" / "release" / "Optive.exe",
-        ]
+        candidates = [default_binary()]
     for candidate in candidates:
         if candidate.is_file():
             return candidate.resolve()
     raise SystemExit(
-        "Optive.exe not found; run `cargo build --release --bin Optive` "
+        "Optive binary not found; run `cargo build --release --bin Optive` "
         "or pass its path as the first argument"
     )
 

@@ -3229,16 +3229,6 @@ impl Vm {
         }
     }
 
-    /// 兼容旧接口：推根并标记。
-    #[allow(dead_code)]
-    pub(crate) fn gc_mark_roots(&self, marked: &mut FxHashSet<usize>) {
-        let mut worklist: Vec<Value> = Vec::new();
-        self.gc_push_all_roots(&mut worklist);
-        while let Some(v) = worklist.pop() {
-            crate::gc::mark_value(&v, marked, &mut worklist);
-        }
-    }
-
     /// 安全点：发布本 Vm 根快照并响应 STW。
     pub(crate) fn poll_gc_safepoint(&mut self) {
         if !self.mn_parallel {

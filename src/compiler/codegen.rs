@@ -463,6 +463,52 @@ impl Generator {
         self.codegen.emit(Instruction::LoadGlobal(slot));
     }
 
+    fn emit_closure_capture(&mut self, free: &[String]) {
+        if free.is_empty() {
+            return;
+        }
+        for name in free {
+            self.codegen
+                .emit(Instruction::Push(Value::Text(name.clone())));
+            self.emit_load_name(name);
+        }
+        self.codegen.emit(Instruction::DictNew(free.len()));
+        self.codegen
+            .emit(Instruction::Load("__make_closure__".into()));
+        self.codegen.emit(Instruction::Call { argc: 2 });
+    }
+
+    fn emit_text_list(&mut self, names: &[String]) {
+        let values: Vec<Value> = names.iter().map(|name| Value::Text(name.clone())).collect();
+        self.codegen
+            .emit(Instruction::Push(Value::List(Shared::new(values))));
+    }
+
+    fn push_loop_context(
+        &mut self,
+        break_label: usize,
+        continue_label: usize,
+        label: Option<&str>,
+        owns_stack_counter: bool,
+        owns_iterator: bool,
+    ) {
+        self.loop_break_labels.push(break_label);
+        self.loop_continue_labels.push(continue_label);
+        self.loop_names.push(label.map(str::to_owned));
+        self.loop_handler_depths.push(self.handler_stack.len());
+        self.loop_owns_stack_counter.push(owns_stack_counter);
+        self.loop_owns_iterator.push(owns_iterator);
+    }
+
+    fn pop_loop_context(&mut self) {
+        self.loop_break_labels.pop();
+        self.loop_continue_labels.pop();
+        self.loop_names.pop();
+        self.loop_handler_depths.pop();
+        self.loop_owns_stack_counter.pop();
+        self.loop_owns_iterator.pop();
+    }
+
     fn emit_store_name(&mut self, name: &str) {
         if self.current_func.is_some() {
             if let Some(slots) = &self.local_slots {
@@ -1074,17 +1120,7 @@ impl Generator {
                         .functions
                         .insert(name.clone(), Arc::new(func.clone()));
                     self.emit_function_value_with_defaults(params, func)?;
-                    if !free.is_empty() {
-                        for fname in &free {
-                            self.codegen
-                                .emit(Instruction::Push(Value::Text(fname.clone())));
-                            self.emit_load_name(fname);
-                        }
-                        self.codegen.emit(Instruction::DictNew(free.len()));
-                        self.codegen
-                            .emit(Instruction::Load("__make_closure__".into()));
-                        self.codegen.emit(Instruction::Call { argc: 2 });
-                    }
+                    self.emit_closure_capture(&free);
                 } else {
                     let template = Arc::new(GenericFunctionTemplate {
                         name: name.clone(),
@@ -1256,19 +1292,9 @@ impl Generator {
                 self.codegen.mark_label(start);
                 self.gen_expr(cond)?;
                 self.codegen.emit(Instruction::GotoIfNot(end));
-                self.loop_break_labels.push(end);
-                self.loop_continue_labels.push(start);
-                self.loop_names.push(label.clone());
-                self.loop_handler_depths.push(self.handler_stack.len());
-                self.loop_owns_stack_counter.push(false);
-                self.loop_owns_iterator.push(false);
+                self.push_loop_context(end, start, label.as_deref(), false, false);
                 self.gen_block(body, false)?;
-                self.loop_break_labels.pop();
-                self.loop_continue_labels.pop();
-                self.loop_names.pop();
-                self.loop_handler_depths.pop();
-                self.loop_owns_stack_counter.pop();
-                self.loop_owns_iterator.pop();
+                self.pop_loop_context();
                 self.codegen.emit(Instruction::Goto(start));
                 self.codegen.mark_label(end);
             }
@@ -1283,37 +1309,17 @@ impl Generator {
                 if owns_counter {
                     let done = self.codegen.fresh_label();
                     self.codegen.emit(Instruction::LoopCountdown(done));
-                    self.loop_break_labels.push(end);
-                    self.loop_continue_labels.push(start);
-                    self.loop_names.push(label.clone());
-                    self.loop_handler_depths.push(self.handler_stack.len());
-                    self.loop_owns_stack_counter.push(true);
-                    self.loop_owns_iterator.push(false);
+                    self.push_loop_context(end, start, label.as_deref(), true, false);
                     self.gen_block(body, false)?;
-                    self.loop_break_labels.pop();
-                    self.loop_continue_labels.pop();
-                    self.loop_names.pop();
-                    self.loop_handler_depths.pop();
-                    self.loop_owns_stack_counter.pop();
-                    self.loop_owns_iterator.pop();
+                    self.pop_loop_context();
                     self.codegen.emit(Instruction::Goto(start));
                     self.codegen.mark_label(done);
                     // break 跳向 `end`；与 `done` 同 PC，否则 patch_labels 报 undefined label。
                     self.codegen.mark_label(end);
                 } else {
-                    self.loop_break_labels.push(end);
-                    self.loop_continue_labels.push(start);
-                    self.loop_names.push(label.clone());
-                    self.loop_handler_depths.push(self.handler_stack.len());
-                    self.loop_owns_stack_counter.push(false);
-                    self.loop_owns_iterator.push(false);
+                    self.push_loop_context(end, start, label.as_deref(), false, false);
                     self.gen_block(body, false)?;
-                    self.loop_break_labels.pop();
-                    self.loop_continue_labels.pop();
-                    self.loop_names.pop();
-                    self.loop_handler_depths.pop();
-                    self.loop_owns_stack_counter.pop();
-                    self.loop_owns_iterator.pop();
+                    self.pop_loop_context();
                     self.codegen.emit(Instruction::Goto(start));
                     self.codegen.mark_label(end);
                 }
@@ -3659,17 +3665,7 @@ impl Generator {
                     },
                 )?;
                 self.emit_function_value_with_defaults(params, func)?;
-                if !free.is_empty() {
-                    for name in &free {
-                        self.codegen
-                            .emit(Instruction::Push(Value::Text(name.clone())));
-                        self.emit_load_name(name);
-                    }
-                    self.codegen.emit(Instruction::DictNew(free.len()));
-                    self.codegen
-                        .emit(Instruction::Load("__make_closure__".into()));
-                    self.codegen.emit(Instruction::Call { argc: 2 });
-                }
+                self.emit_closure_capture(&free);
             }
             ExprKind::Pipeline {
                 left,
@@ -3725,18 +3721,8 @@ impl Generator {
                 placeholders,
                 body,
             } => {
-                let mut hyg_vals = Vec::new();
-                for name in hygienic_names {
-                    hyg_vals.push(Value::Text(name.clone()));
-                }
-                self.codegen
-                    .emit(Instruction::Push(Value::List(Shared::new(hyg_vals))));
-                let mut ph_vals = Vec::new();
-                for name in placeholders {
-                    ph_vals.push(Value::Text(name.clone()));
-                }
-                self.codegen
-                    .emit(Instruction::Push(Value::List(Shared::new(ph_vals))));
+                self.emit_text_list(hygienic_names);
+                self.emit_text_list(placeholders);
                 let body_ast = runtime_ast::ast_from_block(body);
                 self.codegen
                     .emit(Instruction::Push(Value::RuntimeAst(Arc::new(body_ast))));
@@ -3749,18 +3735,8 @@ impl Generator {
                 tokens,
                 ..
             } => {
-                let mut hyg_vals = Vec::new();
-                for name in hygienic_names {
-                    hyg_vals.push(Value::Text(name.clone()));
-                }
-                self.codegen
-                    .emit(Instruction::Push(Value::List(Shared::new(hyg_vals))));
-                let mut ph_vals = Vec::new();
-                for name in placeholders {
-                    ph_vals.push(Value::Text(name.clone()));
-                }
-                self.codegen
-                    .emit(Instruction::Push(Value::List(Shared::new(ph_vals))));
+                self.emit_text_list(hygienic_names);
+                self.emit_text_list(placeholders);
                 let tok_vals: Vec<Value> = tokens
                     .iter()
                     .map(|t| Value::Token(Arc::new(t.clone())))
@@ -4407,17 +4383,7 @@ impl Generator {
         )?;
         self.codegen
             .emit(Instruction::Push(Value::Function(Arc::new(elem_fn))));
-        if !elem_free.is_empty() {
-            for name in &elem_free {
-                self.codegen
-                    .emit(Instruction::Push(Value::Text(name.clone())));
-                self.emit_load_name(name);
-            }
-            self.codegen.emit(Instruction::DictNew(elem_free.len()));
-            self.codegen
-                .emit(Instruction::Load("__make_closure__".into()));
-            self.codegen.emit(Instruction::Call { argc: 2 });
-        }
+        self.emit_closure_capture(&elem_free);
 
         for guard in guards {
             let g_free: Vec<String> = free_vars::free_vars_in_expr(guard, &param_names)
@@ -4444,17 +4410,7 @@ impl Generator {
             )?;
             self.codegen
                 .emit(Instruction::Push(Value::Function(Arc::new(g_fn))));
-            if !g_free.is_empty() {
-                for name in &g_free {
-                    self.codegen
-                        .emit(Instruction::Push(Value::Text(name.clone())));
-                    self.emit_load_name(name);
-                }
-                self.codegen.emit(Instruction::DictNew(g_free.len()));
-                self.codegen
-                    .emit(Instruction::Load("__make_closure__".into()));
-                self.codegen.emit(Instruction::Call { argc: 2 });
-            }
+            self.emit_closure_capture(&g_free);
         }
         self.codegen.emit(Instruction::VecNew(guards.len()));
 
@@ -4493,19 +4449,9 @@ impl Generator {
             self.block_shadows.push(HashSet::new());
         }
         self.gen_for_iter_bind(items)?;
-        self.loop_break_labels.push(break_cleanup);
-        self.loop_continue_labels.push(continue_cleanup);
-        self.loop_names.push(label.map(str::to_owned));
-        self.loop_handler_depths.push(self.handler_stack.len());
-        self.loop_owns_stack_counter.push(false);
-        self.loop_owns_iterator.push(true);
+        self.push_loop_context(break_cleanup, continue_cleanup, label, false, true);
         self.gen_block(body, false)?;
-        self.loop_break_labels.pop();
-        self.loop_continue_labels.pop();
-        self.loop_names.pop();
-        self.loop_handler_depths.pop();
-        self.loop_owns_stack_counter.pop();
-        self.loop_owns_iterator.pop();
+        self.pop_loop_context();
         if runtime_scope {
             self.block_shadows.pop();
             self.block_depth -= 1;

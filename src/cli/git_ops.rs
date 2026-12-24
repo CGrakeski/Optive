@@ -229,7 +229,7 @@ fn strip_url_suffix(url: &str) -> &str {
     url.trim().trim_end_matches('/').trim_end_matches(".git")
 }
 
-fn extract_repo_name(url: &str) -> Result<String, Box<dyn Error>> {
+pub fn repo_name_from_url(url: &str) -> Result<String, Box<dyn Error>> {
     let trimmed = strip_url_suffix(url);
     let name = if let Some(last_slash) = trimmed.rfind('/') {
         &trimmed[last_slash + 1..]
@@ -390,16 +390,6 @@ fn path_for_gix_local(path: &std::path::Path) -> String {
         s = s.replace('\\', "/");
     }
     s
-}
-
-/// 公开：依赖目录名校验。
-pub fn validate_dep_dir_name_pub(name: &str) -> Result<(), Box<dyn Error>> {
-    validate_dep_dir_name(name)
-}
-
-/// 公开：从 URL 提取仓库名。
-pub fn repo_name_from_url(url: &str) -> Result<String, Box<dyn Error>> {
-    extract_repo_name(url)
 }
 
 /// 强制克隆到目标目录（目标必须不存在、为空目录，或已被调用方清掉）。
@@ -984,7 +974,7 @@ struct CloneOptions {
     expected_name: Option<String>,
 }
 
-fn validate_dep_dir_name(name: &str) -> Result<(), Box<dyn Error>> {
+pub fn validate_dep_dir_name(name: &str) -> Result<(), Box<dyn Error>> {
     if is_invalid_repo_name(name) {
         return Err(format!("invalid dependency directory name: {name:?}").into());
     }

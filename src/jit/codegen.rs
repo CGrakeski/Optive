@@ -21,7 +21,6 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
     types, AbiParam, Block as ClBlock, BlockArg, FuncRef, InstBuilder, MemFlagsData, SigRef, Value,
 };
-use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::{JITBuilder, JITModule};
@@ -196,7 +195,6 @@ pub fn compile_ir(ir: Arc<JitIr>) -> Result<CompiledFunction, String> {
             store_global_ref,
             resolve_call_ref,
             call_sig,
-            call_conv,
         );
         emitter.build().map_err(|e| format!("build: {e}"))?;
         let mut bcx = emitter.into_builder();
@@ -252,8 +250,6 @@ struct Emitter<'a, 'b> {
     store_global: FuncRef,
     resolve_call: FuncRef,
     call_sig: SigRef,
-    #[allow(dead_code)]
-    call_conv: CallConv,
     ctx_ptr: Value,
     my_idx: Value,
     /// `ctx.frames + my_idx * frame_stride` 的字节地址。
@@ -289,7 +285,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         store_global: FuncRef,
         resolve_call: FuncRef,
         call_sig: SigRef,
-        call_conv: CallConv,
     ) -> Self {
         Self {
             bcx,
@@ -303,7 +298,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             store_global,
             resolve_call,
             call_sig,
-            call_conv,
             ctx_ptr: Value::from_u32(0),
             my_idx: Value::from_u32(0),
             slots_base: Value::from_u32(0),
@@ -1419,9 +1413,4 @@ impl<'a, 'b> Emitter<'a, 'b> {
 #[cfg(test)]
 pub fn compile_for_test(ir: Arc<JitIr>) -> Result<CompiledFunction, String> {
     compile_ir(ir)
-}
-
-#[allow(dead_code)]
-fn _assert_debug_symbol() {
-    let _ = RuntimeSymbol::Add;
 }

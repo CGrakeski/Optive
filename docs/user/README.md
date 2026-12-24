@@ -5,11 +5,19 @@
 | 页面 | 内容 |
 | --- | --- |
 | [上手教程](tutorial.md) | 构建 CLI、运行脚本与 REPL、创建项目、格式化、检查和构建 |
+| [实战教程系列](tutorials/README.md) | 从语言基础到项目、并发与 Python 互操作的逐步练习，含预期输出、常见坑与检查点 |
 | [语言速览](syntax.md) | 值、变量、函数、类型、模块、异常、并发与常用标准库入口 |
 | [命令行手册](cli.md) | 常用命令、能力标志、环境变量与产物文件 |
 | [Python 双向互操作](python.md) | CPython 选择、后端构建、`Engine`、`Python.from` 与限制 |
 | [安全与能力边界](security.md) | 沙箱、网络/FFI/文件系统能力、依赖权限与第三方代码 |
 | [宏与高级特性](macros.md) | 装饰器、运行期宏、`const macro`、`quote`/`.bind` 与泛型 |
+
+## 推荐学习顺序
+
+- **先跑起来**：[上手教程](tutorial.md) 用最短路径完成构建与第一次运行；
+- **系统练习**：[实战教程系列](tutorials/README.md) 的 01 → 02 → 03 覆盖语言基础、数据建模、模块、项目与工具链；
+- **进阶主题**：需要并发时读[04 并发](tutorials/04-concurrency.md)，需要与 Python 互相调用时读[05 Python 互操作](tutorials/05-python-interop.md)；
+- **速查**：写代码时按需回到[语言速览](syntax.md)、[命令行手册](cli.md)、[安全与能力边界](security.md)和[宏与高级特性](macros.md)。
 
 ## 可运行示例
 

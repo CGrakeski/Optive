@@ -8,50 +8,18 @@
     clippy::dbg_macro
 )]
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-fn optive_bin() -> PathBuf {
-    let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("target")
-            .to_string_lossy()
-            .into_owned()
-    });
-    let mut p = PathBuf::from(target);
-    p.push("debug");
-    p.push(if cfg!(windows) {
-        "Optive.exe"
-    } else {
-        "Optive"
-    });
-    p
-}
-
 fn run_optive(args: &[&str], cwd: &std::path::Path) -> (i32, String, String) {
-    let bin = optive_bin();
-    assert!(
-        bin.is_file(),
-        "Optive binary missing at {}; run `cargo build --bin Optive` first",
-        bin.display()
-    );
     let home = cwd.join(".optive_home");
     let index = cwd.join(".optive_index");
     let _ = fs::create_dir_all(&home);
     let _ = fs::create_dir_all(&index);
-    let out = Command::new(&bin)
-        .args(args)
-        .current_dir(cwd)
-        .env("OPTIVE_HOME", &home)
-        .env("OPTIVE_INDEX", &index)
-        .output()
-        .expect("spawn Optive");
-    (
-        out.status.code().unwrap_or(1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-        String::from_utf8_lossy(&out.stderr).into_owned(),
-    )
+    common::cli::run_optive_with_index(args, cwd, &home, &index)
 }
 
 fn tmp_dir(label: &str) -> PathBuf {

@@ -16,7 +16,7 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 | `src/lsp/` | 语言服务器：诊断、补全、悬停、定义、引用、重命名、语义高亮与 code action |
 | `src/dap/` | DAP 调试适配器 |
 | `src/embed/` | 稳定窄范围 Rust embedding facade（`EngineBuilder` / `Engine`） |
-| `src/cli/` | CLI 子命令与辅助：项目管理、构建、依赖/锁、索引、格式化、测试、调试、缓存、定制包与 REPL |
+| `src/cli/` | CLI 子命令与辅助：`run_cmd`（run/up/脚本/Bundle 执行）、`package_cmd`（update/add/search/remove/cache/deps/change）、`build_cmd` 与 `build_options`（构建图与参数解析）、`status`（共享状态输出）、依赖/锁/索引、格式化、测试、调试、缓存、定制包与 REPL |
 | `src/custom/` | 定制包（`Custom.toml`）：消息键、布局、异常 gloss 与激活链 |
 | `src/rpc.rs`、`src/paths.rs`、`src/semver.rs`、`src/versions.rs` | JSON-RPC 读写、包/模块路径工具、版本约束解析、内部格式版本常量 |
 | `src/bin/` | 维护者工具二进制：API 参考生成、fuzz 种子生成、GC 基准/模式对照与性能分析负载 |
@@ -77,7 +77,7 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 - **semver 单一实现**：版本约束只在 `src/semver.rs`，CLI 与库都直接引用 `crate::semver`，不保留兼容壳模块；
 - **CLI 与库边界**：`src/lib.rs` 暴露解释器库供 embedding、Python crate 与集成测试使用；`src/cli/` 属于二进制侧，不进入 lib API；
 - **能力标志解析**集中在 `cli/caps.rs`，运行时检查集中在 `runtime/caps.rs`；
-- **REPL 与命令分发分离**：`main.rs` 负责入口/参数/子命令编排，`cli/repl.rs` 负责交互循环、补全着色、会话单元格与状态命令。
+- **命令分发与执行分离**：`main.rs` 只负责入口、全局参数/能力解析、子命令分发与帮助；项目执行在 `cli/run_cmd.rs`，包命令在 `cli/package_cmd.rs`，构建参数在 `cli/build_options.rs`，共享状态输出在 `cli/status.rs`，交互循环在 `cli/repl.rs`。
 
 ## 扩展点
 

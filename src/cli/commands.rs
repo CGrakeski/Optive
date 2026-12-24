@@ -29,15 +29,18 @@ pub fn parse_pack_spec(spec: &str) -> Result<(String, Option<String>), Box<dyn s
         if ver.is_empty() {
             return Err("version after `@` is empty (use `name` alone for latest tag)".into());
         }
-        git_ops::validate_dep_dir_name_pub(name)?;
+        git_ops::validate_dep_dir_name(name)?;
         Ok((name.to_string(), Some(ver.to_string())))
     } else {
-        git_ops::validate_dep_dir_name_pub(spec)?;
+        git_ops::validate_dep_dir_name(spec)?;
         Ok((spec.to_string(), None))
     }
 }
 
-pub fn cmd_add(project: &Project, opts: AddOptions) -> Result<String, Box<dyn std::error::Error>> {
+pub fn add_dependency(
+    project: &Project,
+    opts: AddOptions,
+) -> Result<String, Box<dyn std::error::Error>> {
     if opts.branch.is_some() && opts.tag.is_some() {
         return Err("--branch and --tag are mutually exclusive".into());
     }
@@ -46,7 +49,7 @@ pub fn cmd_add(project: &Project, opts: AddOptions) -> Result<String, Box<dyn st
         let url = opts.target;
         let name = match opts.name {
             Some(n) => {
-                git_ops::validate_dep_dir_name_pub(&n)?;
+                git_ops::validate_dep_dir_name(&n)?;
                 n
             }
             None => git_ops::repo_name_from_url(&url)?,
@@ -100,7 +103,10 @@ pub fn cmd_add(project: &Project, opts: AddOptions) -> Result<String, Box<dyn st
     Ok(format!("added {name} ({rev_desc})"))
 }
 
-pub fn cmd_remove(project: &Project, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+pub fn remove_dependency(
+    project: &Project,
+    name: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
     let removed = manifest::remove_dependency(&project.manifest_path, name)?;
     if !removed {
         return Err(format!("dependency `{name}` not found in Optive.toml").into());
@@ -116,7 +122,7 @@ pub fn cmd_remove(project: &Project, name: &str) -> Result<String, Box<dyn std::
     Ok(format!("removed {name}"))
 }
 
-pub fn cmd_change_track_latest(
+pub fn set_track_latest(
     project: &Project,
     value: bool,
 ) -> Result<String, Box<dyn std::error::Error>> {

@@ -1,6 +1,8 @@
 //! Shared helpers for integration tests.
 #![allow(dead_code)]
 
+pub mod cli;
+
 use optive::value::Value;
 use optive::{eval_bool, eval_num, eval_text, parse_program, run_source, tokenize, TokenKind};
 

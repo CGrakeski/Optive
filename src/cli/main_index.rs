@@ -65,12 +65,6 @@ pub fn resolve_index_url() -> Result<(String, IndexUrlSource), Box<dyn Error>> {
     Ok((DEFAULT_INDEX_URL.to_string(), IndexUrlSource::Default))
 }
 
-/// 当前索引远程 URL（忽略来源）。
-#[allow(dead_code)] // 公开 API；doctor 等走 `resolve_index_url`
-pub fn configured_index_url() -> Result<String, Box<dyn Error>> {
-    Ok(resolve_index_url()?.0)
-}
-
 /// 校验并写入 `index.url`（不触发同步）。
 pub fn set_index_url(url: &str) -> Result<(), Box<dyn Error>> {
     let url = url.trim();
@@ -145,15 +139,14 @@ mod tests {
         std::env::remove_var("OPTIVE_INDEX_URL");
 
         set_index_url("https://example.com/optindex.git").unwrap();
-        assert_eq!(
-            configured_index_url().unwrap(),
-            "https://example.com/optindex.git"
-        );
-        assert_eq!(resolve_index_url().unwrap().1, IndexUrlSource::File);
+        let (url, source) = resolve_index_url().unwrap();
+        assert_eq!(url, "https://example.com/optindex.git");
+        assert_eq!(source, IndexUrlSource::File);
 
         std::env::set_var("OPTIVE_INDEX_URL", "file:///tmp/other-index");
-        assert_eq!(configured_index_url().unwrap(), "file:///tmp/other-index");
-        assert_eq!(resolve_index_url().unwrap().1, IndexUrlSource::Env);
+        let (url, source) = resolve_index_url().unwrap();
+        assert_eq!(url, "file:///tmp/other-index");
+        assert_eq!(source, IndexUrlSource::Env);
 
         std::env::remove_var("OPTIVE_INDEX_URL");
         std::env::remove_var("OPTIVE_HOME");

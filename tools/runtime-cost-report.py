@@ -10,6 +10,16 @@ import subprocess
 import time
 
 
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def default_binary() -> Path:
+    target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+    if not target.is_absolute():
+        target = ROOT / target
+    return target / "release" / ("Optive.exe" if os.name == "nt" else "Optive")
+
+
 def percentile(values, quantile):
     values = sorted(values)
     position = (len(values) - 1) * quantile
@@ -40,7 +50,7 @@ def windows_peak_rss(process):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path("target/release/Optive.exe" if os.name == "nt" else "target/release/Optive"))
+    parser.add_argument("--binary", type=Path, default=default_binary())
     parser.add_argument("--samples", type=int, default=20)
     parser.add_argument("--output", type=Path, default=Path("target/runtime-cost.json"))
     args = parser.parse_args()

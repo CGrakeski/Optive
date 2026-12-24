@@ -13,9 +13,12 @@ def main():
     parser.add_argument("--python-package",type=Path,help="installed package directory to test instead of source python/")
     args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
-    executable=root / "target" / args.profile / ("Optive.exe" if os.name=="nt" else "Optive")
+    target=Path(os.environ.get("CARGO_TARGET_DIR", root / "target"))
+    if not target.is_absolute():
+        target=root / target
+    executable=target / args.profile / ("Optive.exe" if os.name=="nt" else "Optive")
     filename="_optive.dll" if os.name=="nt" else "lib_optive.dylib" if sys.platform=="darwin" else "lib_optive.so"
-    backend=root / "target" / args.profile / filename
+    backend=target / args.profile / filename
     env=dict(os.environ, OPTIVE_PYTHON=sys.executable, OPTIVE_PYTHON_BACKEND=str(backend), PYTHONPATH=str((args.python_package or root / "python").resolve()))
     subprocess.run([sys.executable,"-m","unittest","discover","-s","tests/python","-v"],cwd=root,env=env,check=True,timeout=180)
     source='let f = std.language.Python.from("functools")\nfunc add(a,b) { a+b }\nprint(f.reduce(add,[1,2,3],0))'
@@ -23,7 +26,7 @@ def main():
     assert result.stdout.strip()=="6", result
     # A real script discovers a user Python library beside it. Exercise saved
     # callbacks and foreign threads with the standalone CLI as the true host.
-    with tempfile.TemporaryDirectory(prefix="python-bridge-",dir=root / "target") as temporary:
+    with tempfile.TemporaryDirectory(prefix="python-bridge-",dir=target) as temporary:
         directory=Path(temporary)
         helper=(root / "tests/python/hooks.py").read_text(encoding="utf-8")
         helper+='\nimport gc\ndef bounce(callback, n):\n    gc.collect()\n    return callback(n)\n'

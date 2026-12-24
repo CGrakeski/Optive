@@ -1,6 +1,7 @@
 //! 命令行辅助（`run` / `new` / 清单 / 包管理）。
 
 pub mod build_cmd;
+mod build_options;
 pub mod cache;
 pub mod caps;
 pub mod check;
@@ -18,11 +19,14 @@ pub mod lock;
 pub mod main_index;
 pub mod manifest;
 pub mod new_project;
+pub mod package_cmd;
 pub mod publish;
 pub mod registry;
 pub mod repl;
 pub mod repl_highlight;
 pub mod repo_meta;
 pub mod resolve;
+pub mod run_cmd;
+pub mod status;
 pub mod store;
 pub mod test_cmd;

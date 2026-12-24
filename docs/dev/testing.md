@@ -42,7 +42,7 @@ cargo test --locked --test token_macro
 | Python 互操作 | `tests/vm_python.rs`、`tests/python/`、`tools/validate-python-bridge.py` | 需要匹配的 CPython 与后端，详见下文 |
 | Fuzz | `tests/fuzz_frontend.rs`、`tests/artifact_validation.rs`、`tools/fuzz/` | 固定种子冒烟 + 可选 nightly `cargo-fuzz` |
 
-测试公共辅助在 `tests/common/mod.rs`（`assert_num`、`assert_text`、固定 `workers=1` 的 `*_w1` 版本、能力断言等）。新增测试优先复用这些辅助，并在测试名或注释中说明回归的行为。
+测试公共辅助在 `tests/common/mod.rs`（`assert_num`、`assert_text`、固定 `workers=1` 的 `*_w1` 版本、能力断言等）。需要启动 CLI 子进程或搭建临时 Git 仓库时，使用 `tests/common/cli.rs` 的 `optive_bin()`（优先 Cargo 注入的 `CARGO_BIN_EXE_Optive`）、`run_optive*`、`git()`、`path_to_file_url()` 与 `scratch()`，不要在各测试文件中重复手写 `target/debug/Optive` 路径。新增测试优先复用这些辅助，并在测试名或注释中说明回归的行为。
 
 ## 专项检查
 

@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 use std::process;
 
 use optive::custom::{self, CliMsg, Diag};
-use optive::{run_source_in_vm, vm::Vm};
 
-use crate::cli::debug_cmd::inject_dep_map;
 use cli::color;
 use cli::main_index;
-use cli::repl::{repl, repl_with_project};
-use cli::resolve::EnsureResult;
+use cli::package_cmd;
+use cli::repl::repl;
+use cli::run_cmd;
 use optive::caps::Capabilities;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -68,7 +67,9 @@ fn main() {
             color::init(color::ColorChoice::Auto);
             init_custom(None);
             let script_args = raw_args.iter().skip(1).cloned().collect::<Vec<_>>();
-            if let Err(error) = cmd_run_bundle_bytes(&bundle, Capabilities::full(), &script_args) {
+            if let Err(error) =
+                run_cmd::cmd_run_bundle_bytes(&bundle, Capabilities::full(), &script_args)
+            {
                 color::eprint_error(error.to_string());
                 process::exit(1);
             }
@@ -131,21 +132,21 @@ fn main() {
                     }
                 };
                 // 允许多行：整段作为下一个参数（shell 引号内可含换行）。
-                if let Err(e) = run_inline_source(&args[2], caps) {
+                if let Err(e) = run_cmd::run_inline_source(&args[2], caps) {
                     color::eprint_error(e.to_string());
                     process::exit(1);
                 }
                 return;
             }
             "add" => {
-                if let Err(e) = cmd_add(&args[1..]) {
+                if let Err(e) = package_cmd::cmd_add(&args[2..]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
                 return;
             }
             "search" => {
-                if let Err(e) = cmd_search(&args[2..]) {
+                if let Err(e) = package_cmd::cmd_search(&args[2..]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
@@ -156,14 +157,14 @@ fn main() {
                     color::eprint_error("usage: Optive remove <name>");
                     process::exit(2);
                 }
-                if let Err(e) = cmd_remove(&args[2]) {
+                if let Err(e) = package_cmd::cmd_remove(&args[2]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
                 return;
             }
             "update" => {
-                if let Err(e) = cmd_update(&args[2..]) {
+                if let Err(e) = package_cmd::cmd_update(&args[2..]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
@@ -183,7 +184,7 @@ fn main() {
             "up" => {
                 let (caps, rest) = parse_caps_or_exit(&args);
                 let (path, script_args) = parse_project_path_and_script_args(&rest);
-                if let Err(e) = cmd_up(path.as_deref(), caps, &script_args) {
+                if let Err(e) = run_cmd::cmd_up(path.as_deref(), caps, &script_args) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
@@ -192,7 +193,7 @@ fn main() {
             "run" => {
                 let (caps, rest) = parse_caps_or_exit(&args);
                 let (path, script_args) = parse_project_path_and_script_args(&rest);
-                if let Err(e) = cmd_run(path.as_deref(), caps, &script_args) {
+                if let Err(e) = run_cmd::cmd_run(path.as_deref(), caps, &script_args) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
@@ -204,7 +205,7 @@ fn main() {
                     color::eprint_error("usage: Optive repl [path] [capability flags]");
                     process::exit(2);
                 }
-                if let Err(error) = cmd_repl_project(rest.first().map(Path::new), caps) {
+                if let Err(error) = run_cmd::cmd_repl_project(rest.first().map(Path::new), caps) {
                     color::eprint_error(format!("Error: {error}"));
                     process::exit(1);
                 }
@@ -240,14 +241,14 @@ fn main() {
                 return;
             }
             "cache" => {
-                if let Err(e) = cmd_cache(&args[2..]) {
+                if let Err(e) = package_cmd::cmd_cache(&args[2..]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
                 return;
             }
             "deps" => {
-                if let Err(e) = cmd_deps(&args[2..]) {
+                if let Err(e) = package_cmd::cmd_deps(&args[2..]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
@@ -258,7 +259,7 @@ fn main() {
                 return;
             }
             "change" => {
-                if let Err(e) = cmd_change(&args[2..]) {
+                if let Err(e) = package_cmd::cmd_change(&args[2..]) {
                     color::eprint_error(format!("Error: {e}"));
                     process::exit(1);
                 }
@@ -354,7 +355,7 @@ fn main() {
                     }
                     let script = &rest[0];
                     if script.ends_with(".tive") || Path::new(script).is_file() {
-                        run_script_file(script, caps);
+                        run_cmd::run_script_file(script, caps);
                         return;
                     }
                     color::eprint_error(format!("unknown command or file: {script}"));
@@ -363,7 +364,7 @@ fn main() {
                 }
                 if path.ends_with(".tive") || Path::new(path).is_file() {
                     let (caps, _rest) = parse_caps_from(&args[2..]);
-                    run_script_file(path, caps);
+                    run_cmd::run_script_file(path, caps);
                     return;
                 }
                 color::eprint_error(format!("unknown command or file: {path}"));
@@ -428,130 +429,6 @@ fn cmd_init() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn cmd_run(
-    path: Option<&Path>,
-    mut caps: Capabilities,
-    script_args: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(bundle_path) = path.filter(|candidate| optive::bundle::is_bundle_path(candidate)) {
-        return cmd_run_bundle(bundle_path, caps, script_args);
-    }
-    let project = cli::manifest::find_project(path)?;
-    print_project_header(&project);
-    let ensured = cli::deps::ensure_for_run(&project)?;
-    print_ensure_report(&ensured);
-    env::set_current_dir(&project.root)?;
-    caps.configure_project_fs(
-        &project.root,
-        ensured.dep_map.values().map(|binding| binding.path.clone()),
-    );
-    let entry = project.entry_path_with_caps(&caps)?;
-    let entry_display = entry
-        .strip_prefix(&project.root)
-        .unwrap_or(&entry)
-        .display()
-        .to_string();
-    color::status_line(&format!("Running {entry_display}"));
-    run_script_path_with_deps(
-        &entry,
-        &project.root,
-        &ensured,
-        caps,
-        Some(build_script_argv(&entry_display, script_args)),
-    )?;
-    Ok(())
-}
-
-fn cmd_repl_project(
-    path: Option<&Path>,
-    mut caps: Capabilities,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let project = cli::manifest::find_project(path)?;
-    print_project_header(&project);
-    let ensured = cli::deps::ensure_for_run(&project)?;
-    print_ensure_report(&ensured);
-    env::set_current_dir(&project.root)?;
-    caps.configure_project_fs(
-        &project.root,
-        ensured.dep_map.values().map(|binding| binding.path.clone()),
-    );
-    color::status_line("Starting project REPL");
-    repl_with_project(caps, Some((project.root, ensured)));
-    Ok(())
-}
-
-fn cmd_run_bundle(
-    path: &Path,
-    caps: Capabilities,
-    script_args: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    cmd_run_bundle_bytes(&bytes, caps, script_args)
-}
-
-fn cmd_run_bundle_bytes(
-    bytes: &[u8],
-    caps: Capabilities,
-    script_args: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let image = optive::bundle::BundleImage::decode(bytes)?;
-    image.validate()?;
-    let entry = image
-        .get(&image.entry_package, &image.entry_module)
-        .ok_or_else(|| {
-            format!(
-                "bundle entry {}:{} is missing",
-                image.entry_package, image.entry_module
-            )
-        })?;
-    let compiled = optive::bc_cache::decode_program(&entry.bytecode)
-        .map_err(|error| format!("bundle entry bytecode is unreadable: {error}"))?;
-    let entry_display = format!("bundle:{}:{}", image.entry_package, image.entry_module);
-    color::status_line(&format!("Running {entry_display}"));
-    let mut vm = Vm::new();
-    vm.install_caps(caps);
-    vm.argv_override = Some(build_script_argv(&entry_display, script_args));
-    vm.current_package_id = image.entry_package.clone();
-    vm.source_file = entry_display.clone();
-    vm.bundle = Some(std::sync::Arc::new(image));
-    vm.load_program(compiled)?;
-    vm.run().map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-fn cmd_up(
-    path: Option<&Path>,
-    mut caps: Capabilities,
-    script_args: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let project = cli::manifest::find_project(path)?;
-    print_project_header(&project);
-    color::status_line("Updating dependencies…");
-    let ensured = cli::deps::ensure_for_update(&project, None)?;
-    print_ensure_report(&ensured);
-    env::set_current_dir(&project.root)?;
-    caps.configure_project_fs(
-        &project.root,
-        ensured.dep_map.values().map(|binding| binding.path.clone()),
-    );
-    let entry = project.entry_path_with_caps(&caps)?;
-    let entry_display = entry
-        .strip_prefix(&project.root)
-        .unwrap_or(&entry)
-        .display()
-        .to_string();
-    color::status_line(&format!("Running {entry_display}"));
-    run_script_path_with_deps(
-        &entry,
-        &project.root,
-        &ensured,
-        caps,
-        Some(build_script_argv(&entry_display, script_args)),
-    )?;
-    Ok(())
-}
-
 /// 拆分 `run`/`up` 剩余参数：可选项目路径 + `--` 后的脚本参数。
 ///
 /// - `Optive run -- a b` → `path=None（cwd），script_args`=[a,b]
@@ -584,292 +461,6 @@ fn split_project_and_script_args(
             "too many arguments (expected project path or 'run -- <script args>'); got: {}",
             rest.join(" ")
         ))
-    }
-}
-
-fn build_script_argv(entry_display: &str, script_args: &[String]) -> Vec<String> {
-    let exe = env::args().next().unwrap_or_else(|| "Optive".to_string());
-    let mut argv = Vec::with_capacity(2 + script_args.len());
-    argv.push(exe);
-    argv.push(entry_display.to_string());
-    argv.extend(script_args.iter().cloned());
-    argv
-}
-
-fn cmd_update(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut dry_run = false;
-    let mut verbose = false;
-    let mut only: Option<String> = None;
-    for a in args {
-        match a.as_str() {
-            "--dry-run" => dry_run = true,
-            "-v" | "--verbose" => verbose = true,
-            s if !s.starts_with('-') => {
-                if only.is_some() {
-                    return Err("usage: Optive update [name] [--dry-run] [-v]".into());
-                }
-                only = Some(s.to_string());
-            }
-            other => return Err(format!("unknown update flag: {other}").into()),
-        }
-    }
-    let project = cli::manifest::find_project(None)?;
-    print_project_header(&project);
-    if dry_run {
-        let lines = cli::resolve::dry_run_summary(&project, verbose)?;
-        for line in lines {
-            println!("{line}");
-        }
-        return Ok(());
-    }
-    let ensured = cli::deps::ensure_for_update(&project, only.as_deref())?;
-    print_ensure_report(&ensured);
-    if ensured.wrote_lock {
-        color::status_line("Wrote Optive.lock");
-    }
-    Ok(())
-}
-
-fn cmd_add(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    // args[0] == "add"
-    let mut target = None;
-    let mut name = None;
-    let mut branch = None;
-    let mut tag = None;
-    let mut i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--name" => {
-                i += 1;
-                name = Some(args.get(i).ok_or("--name requires a value")?.clone());
-            }
-            "--branch" => {
-                i += 1;
-                branch = Some(args.get(i).ok_or("--branch requires a value")?.clone());
-            }
-            "--tag" => {
-                i += 1;
-                tag = Some(args.get(i).ok_or("--tag requires a value")?.clone());
-            }
-            s if !s.starts_with('-') => {
-                if target.is_some() {
-                    return Err(
-                        "usage: Optive add <git-url|pack[@version]> [--name N] [--branch B|--tag T]"
-                            .into(),
-                    );
-                }
-                target = Some(s.to_string());
-            }
-            other => return Err(format!("unknown add flag: {other}").into()),
-        }
-        i += 1;
-    }
-    let target = target
-        .ok_or("usage: Optive add <git-url|pack[@version]> [--name N] [--branch B|--tag T]")?;
-    let project = cli::manifest::find_project(None)?;
-    let msg = cli::commands::cmd_add(
-        &project,
-        cli::commands::AddOptions {
-            target,
-            name,
-            branch,
-            tag,
-        },
-    )?;
-    color::status_line(&msg);
-    Ok(())
-}
-
-fn cmd_search(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let query = args.first().map(String::as_str);
-    let hits = cli::registry::search_packs(query)?;
-    const SOFT_LIMIT: usize = 200;
-    if hits.is_empty() {
-        if let Some(q) = query {
-            println!("(no packs matching `{q}`)");
-        } else {
-            println!("(index is empty)");
-        }
-        return Ok(());
-    }
-    let show = hits.len().min(SOFT_LIMIT);
-    let name_width = hits[..show].iter().map(|(n, _)| n.len()).max().unwrap_or(0);
-    for (name, url) in hits.iter().take(show) {
-        println!("{name:<name_width$}  {url}");
-    }
-    if hits.len() > SOFT_LIMIT {
-        eprintln!(
-            "... {} more; narrow with a query (e.g. Optive search foo)",
-            hits.len() - SOFT_LIMIT
-        );
-    }
-    Ok(())
-}
-
-fn cmd_remove(name: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let project = cli::manifest::find_project(None)?;
-    let msg = cli::commands::cmd_remove(&project, name)?;
-    color::status_line(&msg);
-    Ok(())
-}
-
-fn cmd_cache(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    match args.first().map(String::as_str) {
-        Some("gc") => {
-            let dry = args.iter().any(|a| a == "--dry-run");
-            cli::doctor::cache_gc(dry)?;
-            Ok(())
-        }
-        _ => Err("usage: Optive cache gc [--dry-run]".into()),
-    }
-}
-
-fn cmd_deps(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    match args.first().map(String::as_str) {
-        None => cli::doctor::list_deps(false),
-        Some("-v" | "--verbose") if args.len() == 1 => cli::doctor::list_deps(true),
-        Some("list") => {
-            let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
-            cli::doctor::list_deps(verbose)
-        }
-        Some("doctor") => {
-            let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
-            let code = cli::doctor::doctor(verbose)?;
-            if code != 0 {
-                process::exit(code);
-            }
-            Ok(())
-        }
-        _ => Err("usage: Optive deps [-v] | Optive deps doctor [-v]".into()),
-    }
-}
-
-fn cmd_change(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let spec = args
-        .first()
-        .ok_or("usage: Optive change track_latest=true|false")?;
-    if let Some(rest) = spec.strip_prefix("track_latest=") {
-        let value = match rest {
-            "true" | "1" | "yes" => true,
-            "false" | "0" | "no" => false,
-            other => {
-                return Err(format!("invalid track_latest value: {other}").into());
-            }
-        };
-        let project = cli::manifest::find_project(None)?;
-        let msg = cli::commands::cmd_change_track_latest(&project, value)?;
-        color::status_line(&msg);
-        Ok(())
-    } else {
-        Err("usage: Optive change track_latest=true|false".into())
-    }
-}
-
-fn print_project_header(project: &cli::manifest::Project) {
-    let ver = cli::repo_meta::project_version_label(&project.root);
-    let headline = match ver {
-        Some(v) if v.starts_with("(unreleased)") => format!(
-            "Project {} {} ({})",
-            project.manifest.package.name,
-            v,
-            project.root.display()
-        ),
-        Some(v) => format!(
-            "Project {} {} ({})",
-            project.manifest.package.name,
-            v,
-            project.root.display()
-        ),
-        None => format!(
-            "Project {} ({})",
-            project.manifest.package.name,
-            project.root.display()
-        ),
-    };
-    color::status_line(&headline);
-    if let Some(desc) = &project.manifest.package.description {
-        if !desc.is_empty() {
-            color::status_line(desc);
-        }
-    }
-}
-
-fn print_ensure_report(ensured: &EnsureResult) {
-    if !ensured.report.installed.is_empty() {
-        color::status_line(&format!(
-            "Installed: {}",
-            ensured.report.installed.join(", ")
-        ));
-    }
-    if !ensured.report.reused.is_empty() {
-        color::status_line(&format!(
-            "Reused packs: {}",
-            ensured.report.reused.join(", ")
-        ));
-    }
-}
-
-fn run_script_path_with_deps(
-    path: &Path,
-    project_root: &Path,
-    ensured: &EnsureResult,
-    mut caps: Capabilities,
-    argv_override: Option<Vec<String>>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    caps.configure_project_fs(
-        project_root,
-        ensured.dep_map.values().map(|binding| binding.path.clone()),
-    );
-    let source = caps
-        .read_to_string("script entry", path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let file = path.to_string_lossy().to_string();
-    run_in_vm(&source, &file, caps, argv_override, false, |vm| {
-        inject_dep_map(vm, ensured, project_root);
-    })
-}
-
-fn run_script_file(path: &str, caps: Capabilities) {
-    if let Err(e) = run_script_path(Path::new(path), caps) {
-        color::eprint_error(e.to_string());
-        process::exit(1);
-    }
-}
-
-fn run_script_path(path: &Path, caps: Capabilities) -> Result<(), Box<dyn std::error::Error>> {
-    let source = caps
-        .read_to_string("script entry", path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let file = path.to_string_lossy().to_string();
-    run_in_vm(&source, &file, caps, None, false, |_| {})
-}
-
-fn run_inline_source(source: &str, caps: Capabilities) -> Result<(), Box<dyn std::error::Error>> {
-    run_in_vm(source, "<string>", caps, None, true, |_| {})
-}
-
-/// 公共 VM 执行入口：创建 VM、设置能力、运行源码。
-/// `print_result` 仅给 `-c`：脚本 / `run` 的 stdout 只应由 `print()` 写入。
-fn run_in_vm(
-    source: &str,
-    file: &str,
-    caps: Capabilities,
-    argv_override: Option<Vec<String>>,
-    print_result: bool,
-    setup: impl FnOnce(&mut Vm),
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut vm = Vm::new();
-    vm.install_caps(caps);
-    vm.argv_override = argv_override;
-    setup(&mut vm);
-    match run_source_in_vm(&mut vm, source, file) {
-        Ok(v) => {
-            if print_result && !matches!(v, optive::value::Value::None) {
-                println!("{}", v.display_string());
-            }
-            Ok(())
-        }
-        Err(e) => Err(e.to_string().into()),
     }
 }
 

@@ -42,9 +42,6 @@ use time::*;
 
 /// `format_num` / `format` 字段的默认小数精度。
 pub(crate) const DEFAULT_NUM_PRECISION: usize = 6;
-/// `to_list` / `to_set` / `cycle` 等物化路径的预分配提示（保留作文档锚点）。
-#[allow(dead_code)]
-const ITER_MATERIALIZE_INIT_CAP: usize = 64;
 
 pub fn build_std_module() -> Shared<ModuleObject> {
     let math = math::build_math_module();

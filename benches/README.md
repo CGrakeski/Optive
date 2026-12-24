@@ -60,11 +60,9 @@ OPTIVE_JIT=baseline cargo bench --bench optive -- <filter>
 OPTIVE_JIT=auto cargo bench --bench optive -- <filter>
 ```
 
-排查热点升级与编译/回退时可加 `OPTIVE_JIT_TRACE=1` 查看 stderr 上的 `jit_event=...` 日志（如 `jit_event=compile`、`jit_event=script_osr`）。`OPTIVE_METRICS=1` 仍可用于解释器 opcode/GC/call 采样。完整机制见 [`docs/dev/jit.md`](../docs/dev/jit.md)。
+排查热点升级与编译/回退时可加 `OPTIVE_JIT_TRACE=1` 查看 stderr 上的 `jit_event=...` 日志（如 `jit_event=compile`、`jit_event=script_osr`）。完整机制见 [`docs/dev/jit.md`](../docs/dev/jit.md)。
 
-```bash
-OPTIVE_METRICS=1 cargo run --release --bin Optive -- -c "loop (100000) { }"
-```
+指标采样 API 在 `src/runtime/metrics.rs`；当前 CLI 不会自动挂载 metrics，需要在嵌入或测试中调用 `metrics::attach` / `metrics::take_report`。
 # Language comparison
 
 `cargo bench --bench language_compare` measures precompiled Optive programs on a

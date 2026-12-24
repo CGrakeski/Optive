@@ -9,18 +9,36 @@ Optive 是一门动态、表达式优先的脚本语言，源文件使用 `.tive
 | 目标 | 从哪里开始 |
 | --- | --- |
 | 第一次运行 Optive | [上手教程](user/tutorial.md) |
+| 跟着练习，从零写出可测试的小项目 | [用户实战教程系列](user/tutorials/README.md) |
 | 查语法、数值、函数、类型与并发 | [语言速览](user/syntax.md) |
 | 查命令与能力参数 | [命令行手册](user/cli.md) |
 | 在 Optive 与 Python 间互操作 | [Python 双向互操作](user/python.md) |
 | 运行不受信任的脚本或依赖 | [安全与能力边界](user/security.md) |
 | 写宏、装饰器与 `quote` | [宏与高级特性](user/macros.md) |
-| 修改解释器、编译器或运行时 | [开发手册](dev/README.md) |
+| 第一次给 Optive 提 PR / 动手扩展功能 | [开发者实战教程系列](dev/tutorials/README.md) |
+| 修改解释器、编译器或运行时（速查） | [开发手册](dev/README.md) |
 | 了解目录职责与执行流程 | [总体架构](dev/architecture.md) |
 | 了解 JIT 与回退不变量 | [JIT 编译层](dev/jit.md) |
 | 选择测试、运行检查 | [测试指南](dev/testing.md) |
 | 提交改动前自查 | [贡献指南](dev/contributing.md) |
 | 查公开内建与标准库签名 | [API 签名表](dev/api-signatures.md) |
 | 了解 token 宏的设计契约 | [Token 宏设计参考](design-token-macros.md) |
+
+## 推荐阅读路径
+
+**使用者路线**
+
+1. [上手教程](user/tutorial.md)：先跑通构建、脚本、REPL、项目和构建产物；
+2. [用户实战教程系列](user/tutorials/README.md)：按 01 语言基础 → 02 数据建模与模块 → 03 项目与工具链的顺序练习；之后按需进入 04 并发、05 Python 互操作；
+3. 需要查细节时回到[语言速览](user/syntax.md)、[命令行手册](user/cli.md)、[Python 双向互操作](user/python.md)与[安全与能力边界](user/security.md)；
+4. 阅读并运行 `examples/` 中的完整项目（索引见仓库 `examples/README.md`）。
+
+**贡献者路线**
+
+1. [总体架构](dev/architecture.md)：先建立目录、执行链路与产物格式的地图；
+2. [开发者实战教程系列](dev/tutorials/README.md)：跟随一段脚本走完前端 → 编译 → VM，再动手练习扩展内建、定位故障、校验产物与 JIT；
+3. [测试指南](dev/testing.md)与[贡献指南](dev/contributing.md)：掌握定向测试、专项环境变量、提交前门禁与仓库卫生；
+4. 修改内建或标准库时同步查阅[API 签名表](dev/api-signatures.md)与 `src/api_registry.rs`。
 
 ## 构建文档站点
 

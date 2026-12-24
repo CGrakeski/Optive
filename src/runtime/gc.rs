@@ -834,9 +834,6 @@ pub fn ffi_leave() {
     });
 }
 
-/// 兼容旧名：本地非共享 tracker 已移除，保留类型别名文档用。
-pub type GcTracker = SharedGc;
-
 /// 将 `val` 及其子对象加入标记工作表。
 pub fn mark_value(val: &Value, marked: &mut FxHashSet<usize>, worklist: &mut Vec<Value>) {
     match val {

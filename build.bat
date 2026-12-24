@@ -8,7 +8,9 @@ cargo build --locked --release --bin Optive
 if errorlevel 1 exit /b %errorlevel%
 
 echo Build completed successfully. Checking the produced binary...
-"target\release\Optive.exe" --version
+set "OPTIVE_BIN=target\release\Optive.exe"
+if defined CARGO_TARGET_DIR set "OPTIVE_BIN=%CARGO_TARGET_DIR%\release\Optive.exe"
+"%OPTIVE_BIN%" --version
 if errorlevel 1 exit /b %errorlevel%
 
 echo Smoke check completed successfully.

@@ -118,6 +118,7 @@ greet("Optive")
 
 ## 下一步
 
-- 浏览[语言速览](syntax.md)与 `examples/`；
-- 需要 Python 互操作时阅读[Python 双向互操作](python.md)；
-- 想修改解释器或工具链时阅读[开发手册](../dev/README.md)。
+- 想系统练习：进入[实战教程系列](tutorials/README.md)，从[01 语言基础](tutorials/01-language-basics.md)开始逐步完成练习；
+- 速查语法与命令：[语言速览](syntax.md)、[命令行手册](cli.md)，以及 `examples/` 中的完整项目；
+- 需要 Python 互操作时阅读[Python 双向互操作](python.md)与[05 Python 互操作](tutorials/05-python-interop.md)；
+- 想修改解释器或工具链时阅读[开发手册](../dev/README.md)与[开发者实战教程](../dev/tutorials/README.md)。

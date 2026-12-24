@@ -115,7 +115,7 @@
 | `OPTIVE_JIT` | `off` / `baseline` / `auto`（默认 `auto`） |
 | `OPTIVE_JIT_THRESHOLD` / `OPTIVE_JIT_SAMPLE_THRESHOLD` | T1 入口调用阈值 / 循环采样阈值 |
 | `OPTIVE_JIT_TRACE` | 输出 JIT 编译、脚本 OSR 与回退事件到 stderr |
-| `OPTIVE_METRICS` | 输出解释器 opcode / GC / 调用采样 |
+| `OPTIVE_METRICS` | 指标开关约定；当前 CLI 不自动挂载，需嵌入/测试调用 `metrics::attach` 后生效 |
 | `OPTIVE_GC_MODE` | `concurrent`（默认，M:1/小堆自适应回退 STW）或 `stw`（强制完整 STW） |
 | `OPTIVE_PYTHON` / `OPTIVE_PYTHON_BACKEND` | 选择 CPython 与 Python 后端的显式路径 |
 
