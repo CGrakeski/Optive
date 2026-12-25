@@ -18,7 +18,9 @@ def main():
         target=root / target
     executable=target / args.profile / ("Optive.exe" if os.name=="nt" else "Optive")
     filename="_optive.dll" if os.name=="nt" else "lib_optive.dylib" if sys.platform=="darwin" else "lib_optive.so"
-    backend=target / args.profile / filename
+    backend=target / args.profile / "python" / "abi3" / filename
+    if not backend.is_file():
+        backend=target / args.profile / filename
     env=dict(os.environ, OPTIVE_PYTHON=sys.executable, OPTIVE_PYTHON_BACKEND=str(backend), PYTHONPATH=str((args.python_package or root / "python").resolve()))
     subprocess.run([sys.executable,"-m","unittest","discover","-s","tests/python","-v"],cwd=root,env=env,check=True,timeout=180)
     source='let f = std.language.Python.from("functools")\nfunc add(a,b) { a+b }\nprint(f.reduce(add,[1,2,3],0))'

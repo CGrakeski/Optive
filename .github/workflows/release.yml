@@ -84,23 +84,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Build CPython 3.12 backend
-        run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/cp312
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-      - name: Build CPython 3.13 backend
-        run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/cp313
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.14"
-      - name: Build CPython 3.14 backend
-        run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/cp314
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.15"
-      - name: Build CPython 3.15 backend
-        run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/cp315
+      - name: Build universal abi3 Python backend
+        run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/abi3
       - name: Package (unix)
         if: runner.os != 'Windows'
         run: |

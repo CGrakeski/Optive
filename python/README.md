@@ -1,6 +1,6 @@
 # Optive Python 包
 
-`optive` 让 CPython 主程序加载 Optive 模块、调用导出函数，并接收 Optive 对象代理。后端支持 CPython 3.12–3.15 的常规 GIL 构建；解释器次版本、CPU 架构和后端必须匹配。Python 与 Optive 的第三方依赖分别由各自的环境管理。
+`optive` 让 CPython 主程序加载 Optive 模块、调用导出函数，并接收 Optive 对象代理。后端支持 CPython 3.12–3.15 的常规 GIL 构建；wheel 使用 abi3 通用 ABI，可在受支持的 3.12–3.15 上使用，但操作系统与 CPU 架构仍需匹配。Python 与 Optive 的第三方依赖分别由各自的环境管理。
 
 ## 从源码构建 wheel
 
@@ -11,7 +11,7 @@ python -m pip install maturin
 python -m maturin build --locked --release --out target/wheels
 ```
 
-安装生成的、与当前 Python 和平台匹配的 `.whl` 文件。构建 wheel 无需先构建独立的 `Optive` CLI。
+安装生成的、与当前平台和 CPU 架构匹配的 `.whl` 文件（abi3 wheel 支持 CPython 3.12–3.15）。构建 wheel 无需先构建独立的 `Optive` CLI。
 
 ## 最小调用
 

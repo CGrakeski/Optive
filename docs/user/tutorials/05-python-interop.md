@@ -5,7 +5,7 @@ Optive 可以在两个方向上与 CPython 协作：
 1. **Optive 调 Python**：用 `std.language.Python.from(...)` 加载真实 CPython 模块，把 Optive 函数作为回调传给 Python，或用 `functools.reduce` 反过来调用 Optive；
 2. **Python 调 Optive**：在 Python 里 `import optive`，用 `optive.Engine` 加载 `.tive` 模块、求值源码、调用导出函数并传递对象代理。
 
-两条路都依赖一个**独立构建的本地 Python 后端**；单文件 release CLI 不包含它，普通 CLI 开箱调用会明确报错（如 `Python backend is not installed`）。本章先构建与验证它，再分别走通两个方向，最后说明权限限制与排错。
+两条路都依赖一个**独立构建的本地 Python 后端**；它使用 abi3 通用 ABI，一份动态库支持 CPython 3.12–3.15。`task build` / `task publish` 会自动构建并打包到 `python/abi3/`；单独的可执行文件开箱调用会明确报错（如 `Python backend is not installed`）。本章先构建与验证它，再分别走通两个方向，最后说明权限限制与排错。
 
 ## 本章目标
 
@@ -23,7 +23,7 @@ Optive 可以在两个方向上与 CPython 协作：
 - 已构建 Optive CLI：`./target/release/Optive.exe --version` 输出 `Optive 0.2.0`；
 - 本章命令默认在仓库根目录执行；Python 命令中的 `python` 指你选定的那个 CPython 解释器。
 
-> 默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；**只有首次跨界调用**才按需探测并加载 CPython 与匹配的后端。只执行 `cargo build` 不会构建后端，单文件 release 可执行文件也不附带后端；需要按本章构建后端或通过 `OPTIVE_PYTHON_BACKEND` 指定它。
+> 默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；**只有首次跨界调用**才按需探测并加载 CPython 与后端。只执行 `cargo build` 不会构建后端，单独的可执行文件也不附带后端；`task build` / `task publish` 会自动构建通用 abi3 后端，也可以按本章手动构建或通过 `OPTIVE_PYTHON_BACKEND` 指定它。
 
 ## 分步操作
 
@@ -38,7 +38,7 @@ python -c "import sysconfig; print('GIL disabled:', bool(sysconfig.get_config_va
 
 预期 `python --version` 显示 `Python 3.12.x` 到 `3.15.x` 之间的版本，后两行都是 `False`。自由线程（无 GIL）构建与 debug 构建目前不被支持，构建脚本会直接拒绝。
 
-后端构建脚本要求**用哪个 Python 运行 Optive，就用哪个 Python 构建后端**：
+后端使用 abi3 通用 ABI：用任意受支持的 CPython 3.12–3.15 构建一次，即可被 CPython 3.12–3.15 的运行时加载：
 
 ```powershell
 # debug 后端：配合 ./target/debug/Optive.exe（或 target/debug/Optive）
@@ -51,10 +51,10 @@ python tools/build-python-backend.py --release
 脚本会设置 `PYO3_PYTHON` 并构建 `optive-python` 动态库，然后复制到：
 
 ```text
-target/<profile>/python/cp3<minor>/<后端库文件>
+target/<profile>/python/abi3/<后端库文件>
 ```
 
-Windows 上库文件名是 `_optive.dll`；Linux 是 `lib_optive.so`，macOS 是 `lib_optive.dylib`。例如 CPython 3.13 + release CLI 对应 `target/release/python/cp313/`。脚本最后会打印实际复制的目标路径。
+Windows 上库文件名是 `_optive.dll`；Linux 是 `lib_optive.so`，macOS 是 `lib_optive.dylib`。release CLI 对应 `target/release/python/abi3/`。脚本最后会打印实际复制的目标路径。`task build` 会同时构建 release CLI 与这个后端，`task publish` 还会把它复制到 `dist/python/abi3/`。
 
 验证两个宿主、真实 Python 库与权限拒绝路径：
 
@@ -141,10 +141,10 @@ executable = ".venv/Scripts/python.exe"   # 可选；Linux/macOS 为 .venv/bin/p
 后端查找顺序：
 
 1. 环境变量 `OPTIVE_PYTHON_BACKEND` 指向的库文件；
-2. 可执行文件同目录下的 `python/cp3<minor>/<库文件>`；
+2. 可执行文件同目录下的 `python/abi3/<库文件>`；
 3. 可执行文件同目录下的 `<库文件>`。
 
-选中的解释器必须满足：CPython 3.12–3.15、常规 GIL、非 debug、带共享 `libpython`；后端必须与解释器的次版本和 CPU 架构匹配。
+选中的解释器必须满足：CPython 3.12–3.15、常规 GIL、非 debug、带共享 `libpython`；abi3 后端可跨次版本使用，但操作系统与 CPU 架构必须匹配。
 
 ### 第 4 步：跑通官方示例 `python_sales`
 
@@ -210,7 +210,7 @@ $wheel = (Get-ChildItem target/wheels/optive-*.whl | Select-Object -First 1).Ful
 python -m pip install --force-reinstall $wheel
 ```
 
-wheel 必须与当前 CPython 次版本、操作系统与 CPU 架构匹配。构建 wheel 不要求先构建独立的 `Optive` CLI。Linux / macOS 可把最后两条换成 shell 的 glob 展开写法。
+wheel 使用 abi3 通用 ABI，支持 CPython 3.12–3.15；操作系统与 CPU 架构仍需匹配。构建 wheel 不要求先构建独立的 `Optive` CLI。Linux / macOS 可把最后两条换成 shell 的 glob 展开写法。
 
 接下来创建两个文件。
 
@@ -317,14 +317,14 @@ Python 互操作属于**原生代码边界**。在 Optive 宿主里，`Python.fr
 
 | 现象 / 报错 | 原因 | 处理 |
 | --- | --- | --- |
-| `Python backend is not installed` | 没构建后端，或后端不在查找路径 | 用目标解释器运行 `python tools/build-python-backend.py`（release CLI 加 `--release`），或设置 `OPTIVE_PYTHON_BACKEND` 指向库文件 |
-| `Python backend targets 3.x, but the selected interpreter is 3.y` | 后端与解释器次版本不匹配 | 用当前解释器重建后端；检查 `--python`/`OPTIVE_PYTHON` 是否选错解释器 |
+| `Python backend is not installed` | 没构建后端，或后端不在查找路径 | 运行 `task build` 或 `python tools/build-python-backend.py --release`（debug CLI 不加 `--release`），或设置 `OPTIVE_PYTHON_BACKEND` 指向库文件 |
+| `Python backend requires CPython 3.12 or newer (up to 3.15), but the selected interpreter is 3.x` | 解释器不在支持范围内 | 改用 CPython 3.12–3.15；检查 `--python`/`OPTIVE_PYTHON` 是否选错解释器 |
 | `Python backend does not match this Optive build; rebuild it` | 后端 ABI 与 CLI 构建不匹配（例如混用 debug/release 或旧构建） | 用当前 CLI 的 profile 重建后端 |
 | `selected Python has no shared libpython` | 解释器不是带共享库的常规 CPython（或使用了不合适的发行版/虚拟环境） | 改用官方安装包或带共享库的常规 CPython 3.12–3.15 虚拟环境 |
 | `Python requires unrestricted native-code capabilities` | 当前能力集受限（沙箱、禁网等） | 去掉 `--sandbox`、`--no-network` 等限制；不要在不可信代码上开放 |
 | `Python import: native FFI disabled ...` | 使用了 `--no-ffi` 或沙箱禁用了 FFI | 去掉 `--no-ffi`；仅当代码可信时再考虑放宽 |
 | `ModuleNotFoundError: ...` / `AttributeError: ...`（来自 `Python.from`） | 模块/符号不存在，或自定义模块目录不在 `[python].paths` | 检查模块名、`paths` 与 Python 环境；在 Python 宿主里异常会保留原类型 |
-| wheel 安装或导入失败 | wheel 与当前 CPython 次版本、系统或架构不匹配 | 用当前解释器重新 `maturin build` 并安装；确认 `pip` 指向同一个 Python |
+| wheel 安装或导入失败 | wheel 与当前系统或架构不匹配，或使用了旧版按次版本构建的 wheel | 从当前源码重新 `maturin build` 并安装；确认 `pip` 指向目标 Python |
 | `ReferenceError`（调用已关闭引擎的代理） | 超出 `with optive.Engine()` 生命周期后继续使用导出对象 | 把代理的使用放进 `with` 块内，或不要提前 `close()` |
 | `optive.OptiveError`（Python 调用 Optive 时） | Optive 代码抛出了异常 | 读取 `error.optive_value.message` 与 `error.optive_traceback`；在 Optive 侧修复或捕获 |
 | 构建脚本报 `use CPython 3.12 through 3.15` / `use a regular, GIL-enabled CPython build` | 解释器版本不在范围，或为自由线程/debug 构建 | 换用受支持的常规 CPython |
@@ -343,8 +343,8 @@ Python 互操作属于**原生代码边界**。在 Optive 宿主里，`Python.fr
 
 ## 常见坑
 
-- **用 A 解释器构建后端、用 B 解释器运行 Optive**：次版本不一致会报错。构建后端与运行 `--python` 指定/默认查找到的解释器必须是同一个；
-- **release CLI 配 debug 后端**：后端查找按可执行文件同目录的 `python/cp3X/` 进行；`target/release/Optive.exe` 只会找 `target/release/python/...`，所以 release 组合要加 `--release` 构建后端；
+- **用 abi3 后端配合超出范围的解释器**：后端可跨 CPython 3.12–3.15 使用，但 3.11 及更早、3.16 及更新或自由线程构建仍会被拒绝；CPU 架构/操作系统也必须匹配；
+- **release CLI 配 debug 后端**：后端查找按可执行文件同目录的 `python/abi3/` 进行；`target/release/Optive.exe` 只会找 `target/release/python/...`，所以 release 组合要加 `--release` 构建后端；
 - **只构建了 wheel，没有构建 Optive 后端**：从 Python 启动只需要 wheel；从 Optive 启动需要后端。两者独立；
 - **`[python].paths` 写了相对路径但以为相对当前 shell 目录**：它相对项目根；`Optive run` 会把工作目录切到项目根；
 - **把 `none` 或 Optive 容器传给 Python 后期待自动变成 `list`/`dict`**：默认是代理；需要真正的 Python 容器时在 Optive 里用 `Python.to_python(value)` 显式拷贝（或反过来 `to_optive`）；

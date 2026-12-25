@@ -89,7 +89,7 @@ $optive = "target/debug/Optive.exe"   # Linux/macOS 为 target/debug/Optive
 
 ### Python 互操作
 
-需要常规、带共享库的 CPython 3.12–3.15：
+需要常规、带共享库的 CPython 3.12–3.15（任一受支持版本即可构建 abi3 通用后端）：
 
 ```powershell
 python tools/build-python-backend.py

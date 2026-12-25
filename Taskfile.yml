@@ -1,14 +1,26 @@
 version: '3'
 
 tasks:
+  python-backend:
+    desc: Build the universal abi3 Python backend (CPython 3.12+) into target/release/python/abi3
+    cmds:
+      - python tools/build-python-backend.py --release
+
+  build:
+    desc: Build the release CLI and the universal abi3 Python backend
+    cmds:
+      - cargo build --locked --release --bin Optive
+      - task: python-backend
+
   publish:
-    desc: Build the release CLI and docs, then commit them to the git repo in dist/
+    desc: Build CLI, docs and abi3 Python backend, then commit them to the git repo in dist/
+    deps: [build]
     vars:
       STAGE: target/publish
     cmds:
       - rm -rf {{.STAGE}} && mkdir -p {{.STAGE}}
-      - cargo build --locked --release --bin Optive
       - cmd: '{{if eq OS "windows"}}cp target/release/Optive.exe {{.STAGE}}/Optive.exe{{else}}cp target/release/Optive {{.STAGE}}/Optive{{end}}'
+      - mkdir -p {{.STAGE}}/python && cp -R target/release/python/abi3 {{.STAGE}}/python/abi3
       - mdbook build docs
       - cp -R target/book {{.STAGE}}/docs
       - cp README.md LICENSE {{.STAGE}}/

@@ -70,15 +70,8 @@ pyo3::create_exception!(_optive, OptiveError, pyo3::exceptions::PyException);
 static API: abi::Backend = abi::Backend {
     version: abi::ABI_VERSION,
     size: std::mem::size_of::<abi::Backend>(),
-    python_minor: if cfg!(Py_3_15) {
-        15
-    } else if cfg!(Py_3_14) {
-        14
-    } else if cfg!(Py_3_13) {
-        13
-    } else {
-        12
-    },
+    // abi3-py312：同一个动态库可在 CPython 3.12–3.15 上加载。
+    min_python_minor: 12,
     invoke: backend_invoke,
     retain,
     release,
@@ -832,6 +825,7 @@ impl Engine {
     }
 }
 
+#[cfg(not(Py_LIMITED_API))]
 unsafe fn initialize(args: *const abi::Wire, count: usize) -> Result<(), String> {
     unsafe {
         static INIT: Mutex<()> = Mutex::new(());
@@ -876,6 +870,41 @@ unsafe fn initialize(args: *const abi::Wire, count: usize) -> Result<(), String>
             return Err(error);
         }
         pyo3::ffi::PyEval_SaveThread();
+        Ok(())
+    }
+}
+
+/// Limited API 没有 `PyConfig`；用稳定的旧初始化入口并先设置程序名，
+/// 让 CPython 按运行时选择的解释器路径定位标准库。
+#[cfg(Py_LIMITED_API)]
+unsafe fn initialize(args: *const abi::Wire, count: usize) -> Result<(), String> {
+    unsafe {
+        static INIT: Mutex<()> = Mutex::new(());
+        let _guard = INIT
+            .lock()
+            .map_err(|_| "Python initialization lock poisoned")?;
+        if pyo3::ffi::Py_IsInitialized() != 0 {
+            return Ok(());
+        }
+        if count >= 3 {
+            let wire = *args.add(2);
+            let exe = std::str::from_utf8(wire.bytes()).map_err(|e| e.to_string())?;
+            if !exe.is_empty() {
+                #[cfg(windows)]
+                let wide: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+                #[cfg(not(windows))]
+                let wide: Vec<u32> = exe
+                    .chars()
+                    .map(|c| c as u32)
+                    .chain(std::iter::once(0))
+                    .collect();
+                // CPython 在解释器生命周期内持有 program name 指针。
+                let leaked = Box::leak(wide.into_boxed_slice());
+                #[allow(deprecated)]
+                pyo3::ffi::Py_SetProgramName(leaked.as_ptr() as *const _);
+            }
+        }
+        pyo3::Python::initialize();
         Ok(())
     }
 }
@@ -1466,9 +1495,7 @@ fn collect_joint(py: Python<'_>) -> PyResult<usize> {
     // Finalize before breaking any edges, then rebuild to respect resurrection.
     for (id, node) in &first.nodes {
         if !live.contains(id) {
-            unsafe {
-                pyo3::ffi::PyObject_CallFinalizer(node.object.as_ptr());
-            }
+            call_finalizer(py, &node.object);
         }
     }
     drop(first);
@@ -1568,6 +1595,57 @@ fn collect(py: Python<'_>) -> PyResult<usize> {
     drain_releases();
     Ok(count)
 }
+
+type FinalizerFn = unsafe extern "C" fn(*mut pyo3::ffi::PyObject);
+
+/// `PyObject_CallFinalizer` 不在 Limited API 中，但 CPython 运行时本体始终导出它。
+/// 通过当前进程已加载的 libpython 解析符号；abi3 后端因此无需链接非稳定 ABI。
+fn object_finalizer() -> Option<FinalizerFn> {
+    static SYMBOL: OnceLock<Option<FinalizerFn>> = OnceLock::new();
+    *SYMBOL.get_or_init(|| {
+        #[cfg(unix)]
+        {
+            let library = libloading::os::unix::Library::this();
+            let symbol = unsafe { library.get::<FinalizerFn>(b"PyObject_CallFinalizer\0") }.ok()?;
+            let function = *symbol;
+            std::mem::forget(library);
+            Some(function)
+        }
+        #[cfg(windows)]
+        {
+            let version = unsafe { std::ffi::CStr::from_ptr(pyo3::ffi::Py_GetVersion()) }
+                .to_str()
+                .ok()?;
+            let mut parts = version.split('.');
+            parts.next()?;
+            let minor = parts.next()?.parse::<u32>().ok()?;
+            let name = format!("python3{minor}.dll");
+            let library = libloading::os::windows::Library::open_already_loaded(&name).ok()?;
+            let symbol = unsafe { library.get::<FinalizerFn>(b"PyObject_CallFinalizer\0") }.ok()?;
+            let function = *symbol;
+            std::mem::forget(library);
+            Some(function)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            None
+        }
+    })
+}
+
+fn call_finalizer(py: Python<'_>, object: &Py<PyAny>) {
+    if let Some(finalizer) = object_finalizer() {
+        unsafe {
+            finalizer(object.as_ptr());
+        }
+        return;
+    }
+    // 极少数无导出符号的嵌入环境：退化为 Python 层 `__del__` 调用。
+    let bound = object.bind(py);
+    if bound.hasattr("__del__").unwrap_or(false) {
+        let _ = bound.call_method0("__del__");
+    }
+}
 #[pyfunction]
 fn _gc_callback(py: Python<'_>, phase: &str, _info: &Bound<'_, PyAny>) {
     if phase == "stop" {
@@ -1576,7 +1654,8 @@ fn _gc_callback(py: Python<'_>, phase: &str, _info: &Bound<'_, PyAny>) {
 }
 
 fn populate_module(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
-    if unsafe { pyo3::ffi::PyInterpreterState_Get() != pyo3::ffi::PyInterpreterState_Main() } {
+    // 主解释器 ID 恒为 0；避免使用 Limited API 不提供的 PyInterpreterState_Main。
+    if unsafe { pyo3::ffi::PyInterpreterState_GetID(pyo3::ffi::PyInterpreterState_Get()) != 0 } {
         return Err(PyRuntimeError::new_err(
             "Optive does not support Python subinterpreters",
         ));

@@ -2,7 +2,7 @@
 //! All borrowed slices last through a call. Results must be freed by their owner.
 use std::ffi::c_void;
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 pub const NONE: u32 = 0;
 pub const BOOL: u32 = 1;
 pub const INT: u32 = 2;
@@ -115,7 +115,8 @@ unsafe impl Sync for Host {}
 pub struct Backend {
     pub version: u32,
     pub size: usize,
-    pub python_minor: u32,
+    /// Minimum CPython minor supported by this (abi3) backend.
+    pub min_python_minor: u32,
     pub invoke: Invoke,
     pub retain: unsafe extern "C" fn(u64),
     pub release: unsafe extern "C" fn(u64),

@@ -1,32 +1,32 @@
 # Python 双向互操作
 
-> **单文件 release CLI 不包含 Python 后端。** 无论通过何种渠道获得独立的 `Optive` 可执行文件，开箱调用 Python 互操作都会失败并给出明确错误（通常是 `Python backend is not installed`）。要使用 Python 互操作，需要从源码构建，用同一个目标 CPython 解释器运行 `python tools/build-python-backend.py`（release CLI 加 `--release`）生成并加载 `optive-python` 后端，或用 `OPTIVE_PYTHON_BACKEND` 显式指定已构建的后端路径。普通 Optive 脚本不调用 Python 时无需这些步骤。
+> **单独的 `Optive` 可执行文件不内嵌 Python 后端。** `optive-python` 是独立的 Rust 动态库，使用 **abi3 通用 ABI**：一份后端即可在 CPython **3.12–3.15** 上加载。`task build` / `task publish` 会自动编译后端并放到 `python/abi3/`；发布目录 `dist` 已包含它。若只拿到单文件可执行文件，首次调用会报 `Python backend is not installed`，可用 `python tools/build-python-backend.py --release` 构建，或用 `OPTIVE_PYTHON_BACKEND` 显式指定库路径。
 
 Optive 支持两个方向的调用：
 
 1. **Optive 调 Python**：通过 `std.language.Python.from(module[, symbol])` 加载真实 CPython 模块；
 2. **Python 调 Optive**：通过 Python 包 `optive` 的 `Engine` 加载 `.tive` 模块、调用导出函数、求值源码并传递对象代理。
 
-默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；只有首次跨界调用才按需探测并加载 CPython 与匹配的独立后端。后端不在单文件 release CLI 内，必须按[构建与验证后端](#构建与验证后端)单独构建，或通过 `OPTIVE_PYTHON_BACKEND` 指向它。
+默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；只有首次跨界调用才按需探测并加载 CPython 与独立后端。后端不在单独的可执行文件内，必须按[构建与验证后端](#构建与验证后端)单独构建，或通过 `OPTIVE_PYTHON_BACKEND` 指向它。
 
 ## 环境要求
 
-- CPython **3.12–3.15**，常规 GIL 构建，非 debug 构建，并带共享 `libpython`；
-- 解释器次版本、CPU 架构与后端必须匹配（例如 CPython 3.13 对应 `python/cp313/`）；
+- 运行时解释器与后端要求 CPython **3.12–3.15**，常规 GIL 构建，非 debug 构建，并带共享 `libpython`；
+- 后端使用 `abi3-py312` 通用 ABI，一份 `python/abi3/` 动态库可被任意 CPython 3.12–3.15 加载；CPU 架构与操作系统仍需与后端匹配；
 - Python 互操作要求宿主具有完整的原生能力：禁网、禁环境变量、禁进程或禁 FFI 的沙箱模式会拒绝 Python 导入；
 - 解释器查找顺序：`OPTIVE_PYTHON` / `--python PATH` → `Optive.toml` 的 `[python].executable`（相对路径基于项目根）→ 项目 `.venv` → `VIRTUAL_ENV` → `python` / `python3`；
-- 后端查找：`OPTIVE_PYTHON_BACKEND` → 可执行文件旁 `python/cp3X/` → 可执行文件同目录。找不到或不匹配时会给出构建提示。
+- 后端查找：`OPTIVE_PYTHON_BACKEND` → 可执行文件旁 `python/abi3/` → 可执行文件同目录。找不到或不匹配时会给出构建提示。
 
 ## 构建与验证后端
 
-在仓库根目录，用**同一个**目标 Python 解释器执行：
+在仓库根目录，用任意受支持的 CPython 3.12–3.15 执行（PyO3 的 abi3 配置确保产出的是一份通用后端）：
 
 ```powershell
 python tools/build-python-backend.py          # debug
 python tools/build-python-backend.py --release
 ```
 
-脚本设置 `PYO3_PYTHON`，构建 `optive-python` 动态库并复制到 `target/<profile>/python/cp3X/`。验证脚本会同时检查两个宿主、真实 Python 库与权限拒绝路径：
+脚本设置 `PYO3_PYTHON`，构建 `optive-python` 动态库并复制到 `target/<profile>/python/abi3/`。`task build` / `task publish` 会自动完成同样的 release 后端构建。验证脚本会同时检查两个宿主、真实 Python 库与权限拒绝路径：
 
 ```powershell
 cargo build --locked --bin Optive
@@ -103,10 +103,10 @@ with optive.Engine() as engine:
 
 | 现象 | 处理 |
 | --- | --- |
-| `Python backend is not installed` | 单文件 release CLI 不包含后端；从源码用目标解释器运行 `tools/build-python-backend.py`（release CLI 加 `--release`），或设置 `OPTIVE_PYTHON_BACKEND` 指向已构建的后端库 |
-| `Python backend targets 3.x, but the selected interpreter is 3.y` | 后端与解释器次版本不匹配；用当前解释器重建后端 |
+| `Python backend is not installed` | 单独的可执行文件不包含后端；运行 `task build` 或 `python tools/build-python-backend.py --release`（release CLI 加 `--release`），或设置 `OPTIVE_PYTHON_BACKEND` 指向已构建的后端库 |
+| `Python backend requires CPython 3.12 or newer (up to 3.15), but the selected interpreter is 3.x` | 解释器不在后端支持范围内；改用 CPython 3.12–3.15 |
 | `selected Python has no shared libpython` | 安装带共享库的常规 CPython 发行版，或改用官方安装包/可用的虚拟环境 |
 | `Python requires unrestricted native-code capabilities` | 去掉 `--sandbox`、`--no-ffi` 等限制，或在可信代码中显式允许 |
-| wheel 导入失败 | 确认 wheel 的 CPython 次版本、系统与架构与当前解释器一致 |
+| wheel 导入失败 | 确认 wheel 与当前进程的系统、架构匹配；abi3 wheel 支持 CPython 3.12–3.15，旧版按次版本构建的 wheel 需重装匹配版本 |
 
 更多背景见仓库根目录 README 与 `python/README.md`。

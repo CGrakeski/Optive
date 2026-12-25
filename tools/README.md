@@ -6,7 +6,7 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| [`build-python-backend.py`](build-python-backend.py) | 使用当前 CPython（3.12–3.15，常规 GIL 构建）构建匹配的按需后端，安装到 `target/<profile>/python/cp3X/` |
+| [`build-python-backend.py`](build-python-backend.py) | 使用任意受支持的 CPython（3.12–3.15，常规 GIL 构建）构建 abi3 通用后端，安装到 `target/<profile>/python/abi3/`；一份后端支持 CPython 3.12–3.15 |
 | [`validate-python-bridge.py`](validate-python-bridge.py) | 验证双方宿主、实际 Python 库与权限拒绝路径；支持 `--profile debug` 或 `release` |
 | [`build-android.ps1`](build-android.ps1) | 交叉编译 `aarch64-linux-android`；需要 Android NDK、cargo-ndk 与对应 rustup target（该目标不链接 `libffi`） |
 | [`gen-tm-keywords.py`](gen-tm-keywords.py) | 从 `src/frontend/token.rs` 的 `KEYWORDS` 重写 TextMate 关键字 |

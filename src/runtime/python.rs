@@ -305,7 +305,7 @@ fn prepare_python(base: &Path) -> Result<()> {
         .or_else(|| project.is_file().then_some(project))
         .or_else(|| std::env::var_os("VIRTUAL_ENV").map(|p| PathBuf::from(p).join(venv_relative)))
         .unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "python" } else { "python3" }));
-    let probe = "import sys,sysconfig,json,pathlib; libs=[sysconfig.get_config_var('LDLIBRARY'),sysconfig.get_config_var('INSTSONAME'),'Python']; dirs=[pathlib.Path(sys.base_prefix),pathlib.Path(sysconfig.get_config_var('LIBDIR') or sys.base_prefix),pathlib.Path(sys.base_prefix)/'lib']; print(json.dumps({'implementation':sys.implementation.name,'executable':sys.executable,'minor':sys.version_info.minor,'major':sys.version_info.major,'gil':bool(sysconfig.get_config_var('Py_GIL_DISABLED')),'debug':bool(sysconfig.get_config_var('Py_DEBUG')),'library':str(next((d/lib for d in dirs for lib in libs if lib and (d/lib).is_file()),''))}))";
+    let probe = "import sys,sysconfig,json,pathlib; libs=[sysconfig.get_config_var('LDLIBRARY'),sysconfig.get_config_var('INSTSONAME'),'Python','python3%d.dll' % sys.version_info.minor]; dirs=[pathlib.Path(sys.base_prefix),pathlib.Path(sysconfig.get_config_var('LIBDIR') or sys.base_prefix),pathlib.Path(sys.base_prefix)/'lib']; print(json.dumps({'implementation':sys.implementation.name,'executable':sys.executable,'minor':sys.version_info.minor,'major':sys.version_info.major,'gil':bool(sysconfig.get_config_var('Py_GIL_DISABLED')),'debug':bool(sysconfig.get_config_var('Py_DEBUG')),'library':str(next((d/lib for d in dirs for lib in libs if lib and (d/lib).is_file()),''))}))";
     let output = std::process::Command::new(&executable)
         .args(["-I", "-c", probe])
         .output()
@@ -354,6 +354,22 @@ fn prepare_python(base: &Path) -> Result<()> {
     #[cfg(not(any(unix, windows)))]
     let loaded = unsafe { libloading::Library::new(library) };
     let loaded = loaded.map_err(|e| RuntimeError::io_err(format!("cannot load {library}: {e}")))?;
+    #[cfg(windows)]
+    {
+        // abi3 后端在 Windows 上链接稳定 ABI 转发库 python3.dll。必须先从
+        // 已选解释器目录加载它，避免 Windows 在 PATH 中误用其它 Python 版本。
+        let forwarder = Path::new(library).with_file_name("python3.dll");
+        let forwarder_library = unsafe {
+            libloading::os::windows::Library::load_with_flags(&forwarder, 0x100 | 0x1000)
+        }
+        .map_err(|e| {
+            RuntimeError::io_err(format!(
+                "cannot load Python stable ABI library {}: {e}",
+                forwarder.display()
+            ))
+        })?;
+        std::mem::forget(forwarder_library);
+    }
     std::mem::forget(loaded); // CPython extension objects can outlive every engine.
     let _ = PYTHON_MINOR.set(minor as u32);
     let _ = PYTHON_EXECUTABLE.set(info["executable"].as_str().unwrap_or_default().into());
@@ -394,6 +410,7 @@ fn load_backend_at(base: &Path) -> Result<&'static abi::Backend> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
+        candidates.push(dir.join("python").join("abi3").join(filename));
         candidates.push(
             dir.join("python")
                 .join(format!("cp3{}", PYTHON_MINOR.get().copied().unwrap_or(13)))
@@ -402,7 +419,7 @@ fn load_backend_at(base: &Path) -> Result<&'static abi::Backend> {
         candidates.push(dir.join(filename));
     }
     let path = candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| RuntimeError::io_err(
-        "Python backend is not installed; build `cargo build -p optive-python` or set OPTIVE_PYTHON_BACKEND"))?;
+        "Python backend is not installed; run `python tools/build-python-backend.py --release` or set OPTIVE_PYTHON_BACKEND"))?;
     let library = unsafe { libloading::Library::new(&path) }.map_err(|e| {
         RuntimeError::io_err(format!(
             "cannot load Python backend {}: {e}",
@@ -422,11 +439,11 @@ fn load_backend_at(base: &Path) -> Result<&'static abi::Backend> {
             "Python backend does not match this Optive build; rebuild it",
         ));
     }
-    if PYTHON_MINOR.get().copied() != Some(api.python_minor) {
+    let selected_minor = PYTHON_MINOR.get().copied().unwrap_or(0);
+    if selected_minor < api.min_python_minor || selected_minor > 15 {
         return Err(RuntimeError::io_err(format!(
-            "Python backend targets 3.{}, but the selected interpreter is 3.{}; rebuild with PYO3_PYTHON",
-            api.python_minor,
-            PYTHON_MINOR.get().copied().unwrap_or(0)
+            "Python backend requires CPython 3.{} or newer (up to 3.15), but the selected interpreter is 3.{}; rebuild with PYO3_PYTHON",
+            api.min_python_minor, selected_minor
         )));
     }
     let loaded = Loaded {

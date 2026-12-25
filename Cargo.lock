@@ -2780,6 +2780,7 @@ dependencies = [
 name = "optive-python"
 version = "0.2.0"
 dependencies = [
+ "libloading",
  "optive",
  "optive-python-abi",
  "pyo3",

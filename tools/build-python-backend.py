@@ -1,4 +1,4 @@
-"""Build a backend for this CPython and install it next to the selected Optive profile."""
+"""Build the abi3 backend (CPython 3.12+) next to the selected Optive profile."""
 import argparse
 import os
 from pathlib import Path
@@ -28,7 +28,7 @@ def main():
         target = root / target
     profile = target / ("release" if args.release else "debug")
     filename = "_optive.dll" if os.name == "nt" else "lib_optive.dylib" if sys.platform == "darwin" else "lib_optive.so"
-    destination = args.output or profile / "python" / f"cp3{sys.version_info.minor}"
+    destination = args.output or profile / "python" / "abi3"
     destination.mkdir(parents=True, exist_ok=True)
     result = destination / filename
     shutil.copy2(profile / filename, result)

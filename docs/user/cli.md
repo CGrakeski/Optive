@@ -89,7 +89,7 @@
 | `Optive custom ...` | 管理定制包（界面文案、异常 gloss、帮助文本等） |
 | `--python PATH` / `OPTIVE_PYTHON` | 为 Python 互操作选择 CPython 解释器 |
 
-Python 互操作还需要单独构建的 `optive-python` 后端；单文件 release CLI 不包含该后端，普通 CLI 首次调用会报 `Python backend is not installed`。构建方式、`OPTIVE_PYTHON_BACKEND` 与排错见[Python 双向互操作](python.md)。
+Python 互操作还需要单独构建的 `optive-python` 后端；它使用 abi3 通用 ABI，一份后端支持 CPython 3.12–3.15。`task build` / `task publish` 会自动构建并放入 `python/abi3/`；单独的可执行文件首次调用会报 `Python backend is not installed`。构建方式、`OPTIVE_PYTHON_BACKEND` 与排错见[Python 双向互操作](python.md)。
 
 使用 `OPTIVE_CUSTOM=a,b` 可覆盖激活的定制包链。定制包格式见 `examples/custom/zh-CN/Custom.toml`。
 
