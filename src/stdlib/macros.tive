@@ -91,10 +91,10 @@ export macro ignore(tokens) {
 
 export macro time_it(tokens) {
     let x = std.tokens.parse(tokens)
-    quote with(t0, t1, dt, v) {
+    quote(t0, t1, dt, v) with(x) {
         {
             let t0 = std.time.monotonic()
-            let v = eval(x)
+            let v = do { x }
             let t1 = std.time.monotonic()
             let dt = t1 - t0
             print("[time_it]", dt, "s")

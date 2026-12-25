@@ -5,7 +5,7 @@ Optive 可以在两个方向上与 CPython 协作：
 1. **Optive 调 Python**：用 `std.language.Python.from(...)` 加载真实 CPython 模块，把 Optive 函数作为回调传给 Python，或用 `functools.reduce` 反过来调用 Optive；
 2. **Python 调 Optive**：在 Python 里 `import optive`，用 `optive.Engine` 加载 `.tive` 模块、求值源码、调用导出函数并传递对象代理。
 
-两条路都依赖一个**独立构建的本地 Python 后端**。本章先构建与验证它，再分别走通两个方向，最后说明权限限制与排错。
+两条路都依赖一个**独立构建的本地 Python 后端**；单文件 release CLI 不包含它，普通 CLI 开箱调用会明确报错（如 `Python backend is not installed`）。本章先构建与验证它，再分别走通两个方向，最后说明权限限制与排错。
 
 ## 本章目标
 
@@ -23,7 +23,7 @@ Optive 可以在两个方向上与 CPython 协作：
 - 已构建 Optive CLI：`./target/release/Optive.exe --version` 输出 `Optive 0.2.0`；
 - 本章命令默认在仓库根目录执行；Python 命令中的 `python` 指你选定的那个 CPython 解释器。
 
-> 默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；**只有首次跨界调用**才按需探测并加载 CPython 与匹配的后端。只执行 `cargo build` 不会构建后端。
+> 默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；**只有首次跨界调用**才按需探测并加载 CPython 与匹配的后端。只执行 `cargo build` 不会构建后端，单文件 release 可执行文件也不附带后端；需要按本章构建后端或通过 `OPTIVE_PYTHON_BACKEND` 指定它。
 
 ## 分步操作
 

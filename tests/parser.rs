@@ -700,3 +700,21 @@ fn parse_hex_literal() {
     parse_ok("let x = 0x10");
     parse_ok("print(0b1010)");
 }
+
+#[test]
+fn parse_brace_assignment_is_statement_block() {
+    let program = parse_program("var flag = 0\n{ flag = 123 }\nprint(flag)").unwrap();
+    assert!(
+        matches!(program.stmts[1].stmt, optive::ast::Stmt::Block(_)),
+        "leading brace with top-level assignment must parse as a statement block"
+    );
+    parse_ok("{ obj.x = 1 }");
+    parse_ok("{ xs[i] = 1 }");
+}
+
+#[test]
+fn parse_brace_literals_unchanged() {
+    parse_ok("let d = {}");
+    parse_ok("let d = { a: 1, b: 2 }");
+    parse_ok("let s = { 1, 2, 3 }");
+}

@@ -36,8 +36,17 @@ print(add(answer, count))
 类型系统是动态语言上的渐进增强：
 
 - `:` 是软注解，`::` 是强约束；
-- `func twice[T: Multiplyable](x: T) -> T { x * 2 }` 声明带约束的泛型函数，调用时可显式写 `twice[num](5)`；
+- 协议先用 `protocol` 声明所需成员（方法要求以空块 `{ }` 结尾），再用 `[T: Protocol]` 约束泛型函数；约束在调用点检查，调用时可显式指定类型实参，例如 `twice[num](5)`；
 - `isinstance(value, Type)` 在运行时检查类型；`type` 与 `convert(Type, value)` 可用于动态类型场景。
+
+```tive
+protocol Multiplyable {
+    func __mul__(self, other) { }
+}
+
+func twice[T: Multiplyable](x: T) -> T { x * 2 }
+print(twice[num](5))   // 10
+```
 
 ```tive
 struct Point {
@@ -114,7 +123,16 @@ print(await task)      // 42
 - 宏调用使用花括号：`assert_eq{1 + 1, 2}`；宏接收未求值的 token 串并返回 AST；
 - `const macro` 在编译期展开；
 - 装饰器写在 `func` / `do` 声明前，例如 `memoize func square(x) { x * x }`；
-- pipeline 使用 `|` 在编译期展开为临时绑定与右侧表达式。
+- pipeline 使用 `|>`：左侧值求值一次并绑定到右侧的 `_` 占位符；`|` 是整数的位或与 `match` 的模式或，不是 pipeline。
+
+```tive
+func double(n) { return n * 2 }
+func inc(n) { return n + 1 }
+
+print(5 |> double(_))             // 10
+print(3 |> inc(_) |> double(_))   // 8
+print(6 | 3)                      // 7：`|` 是位或
+```
 
 完整示例见 `examples/token-macros.tive` 与[宏与高级特性](macros.md)。
 
@@ -134,6 +152,14 @@ print(await task)      // 42
 | 测试、调试、断言宏 | `std.test`、`std.debug`、`std.macros` |
 | 外部语言互操作 | `std.language.Python`、`std.language.C` |
 | 元编程 | `std.tokens`、`std.decos`、`std.typing` |
+
+## 速查与常见误区
+
+- 没有 `+=`、`-=` 等复合赋值：写 `count = count + 1`；语句以换行或块分隔，**没有分号**（`;` 会报词法错误）。
+- `^` 是整数的按位异或，不是乘方；乘方用 `**`（`2 ** 10` 为 `1024`）。`//` 与 `/* ... */` 是注释，不是整除。
+- `len(x)` 与 `std.text.trim` 等 `std.text.*` 是函数；列表常用方法 `.append()` / `.extend()` / `.pop()`，字典常用 `.get()` / `.set()` / `.keys()` / `.values()` / `.items()`。
+- `std.os.args()` 的前两项是解释器/可执行文件路径与入口标识（脚本路径、`-c` 的 `<string>` 或 `bundle:<包>:<模块>`），脚本参数从下标 `2` 开始，常用 `let args = std.os.args()[2:]`。
+- `--sandbox=DIR` 不改变进程工作目录：脚本里的相对路径仍按 cwd 解析，只有落在沙箱目录内的路径才被允许。例如 `Optive --sandbox=./work app.tive` 中写文件应使用 `work/out.txt`（或沙箱内绝对路径），写 `out.txt` 会因落到 cwd 而被拒绝。
 
 ## 进一步阅读
 

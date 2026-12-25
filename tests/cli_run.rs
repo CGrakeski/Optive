@@ -2305,6 +2305,30 @@ fn top_level_help_includes_global_flags_and_all_commands() {
 }
 
 #[test]
+fn build_help_explains_bundle_and_exe_artifacts() {
+    let root = tempfile_project("help_build_artifacts");
+    let (code, stdout, stderr) = run_optive(&["build", "--help"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    for needle in [
+        "--bundle",
+        "--exe",
+        "app.tivb",
+        "does not keep app.tivb",
+        "--bundle --exe",
+    ] {
+        assert!(
+            stdout.contains(needle),
+            "build --help missing {needle:?}:\n{stdout}"
+        );
+    }
+    let (_, via_help, _) = run_optive(&["help", "build"], &root);
+    assert_eq!(
+        via_help, stdout,
+        "`help build` and `build --help` must match"
+    );
+}
+
+#[test]
 fn runtime_subcommand_help_includes_python_and_shared_capabilities() {
     let root = tempfile_project("help_runtime_caps");
     let flags = [

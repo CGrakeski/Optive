@@ -51,6 +51,26 @@ let value = or_else{none, 42}
 
 标准宏来自 `src/stdlib/macros.tive`，当前包括 `dbg`、`assert`、`assert_eq`、`assert_ne`、`todo`、`unimplemented`、`unreachable`、`or_else`、`ignore`、`time_it`、`when`、`unless`、`identity`、`stringify`。使用前需要从 `std.macros` 导入。
 
+`time_it` 接受表达式、单条语句、多行语句块（换行分隔）或空输入：它执行大括号内的代码并返回结果。表达式或单条语句返回其求值结果，多语句块返回最后一条表达式语句的值，空输入 `time_it{}` 返回 `none`；若输入本身是函数值（如 `do() { 40 + 2 }`），则直接返回该函数而不立即调用它。计时使用 `std.time.monotonic()`，并通过标准输出打印一行 `[time_it] <耗时> s`（`<耗时>` 是运行时数值的正常显示，不承诺固定小数位；空输入也会打印耗时）。例如：
+
+```tive
+use std.macros.{ time_it }
+
+let answer = time_it{ 40 + 2 }    // 打印 [time_it] ... s，返回 42
+print(answer)                     // 42
+
+print(time_it{                    // 多语句块：打印耗时，返回最后表达式的值 42
+    let a = 1
+    a + 41
+})
+
+let f = time_it{ do() { 40 + 2 } } // 输入是函数值：返回函数，不立即调用
+print(f())                         // 42
+
+let empty = time_it{}              // 空输入：打印耗时，返回 none
+print(empty)                       // none
+```
+
 ### 声明宏
 
 宏声明的参数恰好 1 个，是调用点的 token 串；宏体的返回值必须是 AST：
@@ -136,11 +156,26 @@ unless{x > 0} { print("x 非正数") }
 
 ## Pipeline
 
-pipeline 使用 `|` 在 codegen 中展开为临时绑定和右侧表达式。它不是独立的 VM 类型。写 pipeline 时仍要确认右侧表达式需要的参数形状。
+pipeline 使用 `|>`：左侧表达式求值一次并绑定到临时变量，右侧表达式中的 `_` 占位符替换为该临时变量；它在编译期展开，不是独立的 VM 类型。
+
+```tive
+func double(n) { return n * 2 }
+func inc(n) { return n + 1 }
+
+print(5 |> double(_))             // 10
+print(3 |> inc(_) |> double(_))   // 8
+print(6 | 3)                      // 7：`|` 是位或，不是 pipeline
+```
+
+`|` 是整数的按位或（`6 | 3` 为 `7`），也是 `match` 的模式或（如 `case (1) | (2)`）；pipeline 必须写 `|>`。
 
 ## 泛型、协议和运行时类型
 
 ```tive
+protocol Multiplyable {
+    func __mul__(self, other) { }
+}
+
 func identity[T](x: T) -> T {
     x
 }
@@ -149,10 +184,11 @@ func twice[T: Multiplyable](x: T) -> T {
     x * 2
 }
 
-identity(42)
-twice[num](5)
+print(identity(42))    // 42
+print(twice[num](5))   // 10
 ```
 
+协议必须先用 `protocol` 声明再作为约束使用，方法要求以空块 `{ }` 结尾；约束在调用点检查。
 `isinstance(value, Type)` 做运行时类型判断；`::` 是强约束，`:` 是软注解。类型系统目前是动态语言上的渐进增强，而不是要求所有值在编译时完全确定类型。
 
 ## 为什么宏使用花括号

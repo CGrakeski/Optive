@@ -159,7 +159,7 @@ fn p2_std_functional_map() {
         r"
 use std.functional.{ map }
 use std.iter.{ to_list }
-to_list(map(do(x) { return x * 2 }, std.math.range(3)))
+to_list(map(std.math.range(3), do(x) { return x * 2 }))
 ",
         "[0, 2, 4]",
     );
@@ -330,7 +330,7 @@ fn complete_lazy_map_does_not_precompute() {
     assert_num(
         r"
 use std.functional.{ map }
-let it = map(do(x) { return x * 10 }, std.math.range(1000000))
+let it = map(std.math.range(1000000), do(x) { return x * 10 })
 next(it)
 ",
         "0",

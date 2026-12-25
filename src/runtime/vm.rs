@@ -205,6 +205,8 @@ enum HotFlow {
     Fail = 3,
     /// 已切换 `hot_ops`（如轻量 `Call`），外层须 `continue 'outer` 刷新切片。
     Switched = 4,
+    /// 一次性脚本的循环回跳点：可尝试从当前循环头进入 native OSR。
+    ScriptOsr = 5,
 }
 
 /// `run_interpreter` 出口：正常值、任务已挂起、或调试器请求暂停。

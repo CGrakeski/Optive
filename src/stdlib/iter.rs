@@ -143,12 +143,19 @@ pub(super) fn iter_next(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 pub(super) fn iter_fold(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if args.len() != 3 {
         return Err(crate::error::RuntimeError::type_err(
-            "fold requires 3 arguments (fn, init, iter)",
+            "fold requires 3 arguments (iterable, initial, callable)",
         ));
     }
-    let func = expect_function("fold", args, 0)?;
+    let func = expect_callback_last(
+        "fold",
+        args,
+        2,
+        0,
+        "fold(iterable, initial, callable)",
+        "fold(callable, initial, iterable)",
+    )?;
     let mut acc = args[1].clone();
-    let state = value_to_iterator_rc(vm, &args[2])?;
+    let state = value_to_iterator_rc(vm, &args[0])?;
     while let Some(item) = vm.advance_iterator(&state)? {
         acc = vm.call_user_function(func.clone(), vec![acc, item])?;
     }
@@ -257,8 +264,15 @@ pub(super) fn value_to_iterator_rc(vm: &mut Vm, v: &Value) -> Result<Shared<Iter
 
 pub(super) fn func_map(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     super::expect_arity("map", args, 2)?;
-    let func = expect_function("map", args, 0)?;
-    let source = value_to_iterator_rc(vm, &args[1])?;
+    let func = expect_callback_last(
+        "map",
+        args,
+        1,
+        0,
+        "map(iterable, callable)",
+        "map(callable, iterable)",
+    )?;
+    let source = value_to_iterator_rc(vm, &args[0])?;
     Ok(Value::Iterator(Shared::new(IteratorState {
         kind: IteratorKind::Map { func, source },
     })))
@@ -266,11 +280,47 @@ pub(super) fn func_map(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
 pub(super) fn func_filter(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     super::expect_arity("filter", args, 2)?;
-    let pred = expect_function("filter", args, 0)?;
-    let source = value_to_iterator_rc(vm, &args[1])?;
+    let pred = expect_callback_last(
+        "filter",
+        args,
+        1,
+        0,
+        "filter(iterable, callable)",
+        "filter(callable, iterable)",
+    )?;
+    let source = value_to_iterator_rc(vm, &args[0])?;
     Ok(Value::Iterator(Shared::new(IteratorState {
         kind: IteratorKind::Filter { func: pred, source },
     })))
+}
+
+/// 统一“数据在前、回调在后”的参数契约。
+///
+/// 回调位置不是函数、但数据位置是函数时，几乎可以确定调用方仍在使用旧的
+/// callable-first 顺序；此时明确报 TypeError 并提示新的参数顺序。
+fn expect_callback_last(
+    name: &str,
+    args: &[Value],
+    callable_idx: usize,
+    data_idx: usize,
+    expected: &str,
+    old_order: &str,
+) -> Result<std::sync::Arc<crate::opcode::FunctionObject>> {
+    match args.get(callable_idx) {
+        Some(Value::Function(func)) => Ok(func.clone()),
+        _ => {
+            if matches!(args.get(data_idx), Some(Value::Function(_))) {
+                return Err(crate::error::RuntimeError::type_err(format!(
+                    "{name} argument order is wrong: expected {expected} (data first, callable last); old {old_order} order is no longer supported"
+                )));
+            }
+            expect_function(name, args, callable_idx).map_err(|_| {
+                crate::error::RuntimeError::type_err(format!(
+                    "{name}: callable must be a function; expected {expected} (data first, callable last)"
+                ))
+            })
+        }
+    }
 }
 
 pub(super) fn func_zip(vm: &mut Vm, args: &[Value]) -> Result<Value> {

@@ -422,6 +422,14 @@ impl Value {
     }
 
     pub fn eq(&self, other: &Self) -> Result<bool> {
+        self.eq_depth(other, 0)
+    }
+
+    fn eq_depth(&self, other: &Self, depth: usize) -> Result<bool> {
+        const MAX_EQ_DEPTH: usize = 64;
+        if depth > MAX_EQ_DEPTH {
+            return Ok(false);
+        }
         match (self, other) {
             (Self::None, Self::None) => Ok(true),
             (Self::None, _) | (_, Self::None) => Ok(false),
@@ -433,20 +441,31 @@ impl Value {
             (Self::TypeRef(a), Self::TypeRef(b)) => Ok(a == b),
             (Self::TypeRef(a), Self::Text(b)) | (Self::Text(b), Self::TypeRef(a)) => Ok(a == b),
             (Self::List(a), Self::List(b)) => {
+                if Shared::ptr_eq(a, b) {
+                    return Ok(true);
+                }
                 let aa = a.borrow();
                 let bb = b.borrow();
                 if aa.len() != bb.len() {
                     return Ok(false);
                 }
                 for (x, y) in aa.iter().zip(bb.iter()) {
-                    if !x.eq(y)? {
+                    if !x.eq_depth(y, depth + 1)? {
                         return Ok(false);
                     }
                 }
                 Ok(true)
             }
-            (Self::Frozen(a), Self::Frozen(b)) => frozen_values_equal(a, b),
+            (Self::Frozen(a), Self::Frozen(b)) => {
+                if Arc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                frozen_values_equal(a, b, depth)
+            }
             (Self::Dict(a), Self::Dict(b)) => {
+                if Shared::ptr_eq(a, b) {
+                    return Ok(true);
+                }
                 let aa = a.borrow();
                 let bb = b.borrow();
                 if aa.len() != bb.len() {
@@ -454,13 +473,16 @@ impl Value {
                 }
                 for (k, va) in aa.iter() {
                     match bb.get(k) {
-                        Some(vb) if va.eq(vb)? => {}
+                        Some(vb) if va.eq_depth(vb, depth + 1)? => {}
                         _ => return Ok(false),
                     }
                 }
                 Ok(true)
             }
             (Self::Set(a), Self::Set(b)) => {
+                if Shared::ptr_eq(a, b) {
+                    return Ok(true);
+                }
                 let aa = a.borrow();
                 let bb = b.borrow();
                 if aa.len() != bb.len() {
@@ -470,18 +492,29 @@ impl Value {
                 Ok(ok)
             }
             (Self::Tuple(a), Self::Tuple(b)) => {
+                if Arc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
                 if a.len() != b.len() {
                     return Ok(false);
                 }
                 for (x, y) in a.iter().zip(b.iter()) {
-                    if !x.eq(y)? {
+                    if !x.eq_depth(y, depth + 1)? {
                         return Ok(false);
                     }
                 }
                 Ok(true)
             }
             (Self::Bytes(a), Self::Bytes(b)) => Ok(a.as_ref() == b.as_ref()),
-            (Self::Struct(a), Self::Struct(b)) => Ok(Arc::ptr_eq(a, b)),
+            (Self::Struct(a), Self::Struct(b)) => {
+                if Arc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                if !is_variant_case_def(&a.def) || !is_variant_case_def(&b.def) {
+                    return Ok(false);
+                }
+                case_structs_equal(a, b, depth)
+            }
             (Self::Iterator(a), Self::Iterator(b)) => Ok(Shared::ptr_eq(a, b)),
             (Self::RuntimeAst(a), Self::RuntimeAst(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::Token(a), Self::Token(b)) => Ok(a.as_ref() == b.as_ref()),
@@ -502,7 +535,7 @@ impl Value {
             (Self::EnumMember(m), Self::Num(n)) | (Self::Num(n), Self::EnumMember(m)) => {
                 Ok(crate::enum_variant::enum_member_numeric_value(m).eq_num(n))
             }
-            (Self::Variant(a), Self::Variant(b)) => Ok(Arc::ptr_eq(a, b)),
+            (Self::Variant(a), Self::Variant(b)) => variant_values_equal(a, b, depth),
             (Self::Layout(a), Self::Layout(b)) => Ok(Arc::ptr_eq(a, b) || a.strategy == b.strategy),
             (Self::Builtin(a), Self::Builtin(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::Function(a), Self::Function(b)) => Ok(Arc::ptr_eq(a, b)),
@@ -514,6 +547,75 @@ impl Value {
             ))),
         }
     }
+}
+
+fn variant_values_equal(
+    a: &Arc<VariantInstance>,
+    b: &Arc<VariantInstance>,
+    depth: usize,
+) -> Result<bool> {
+    if Arc::ptr_eq(a, b) {
+        return Ok(true);
+    }
+    if !Arc::ptr_eq(&a.def, &b.def) || a.case_idx != b.case_idx {
+        return Ok(false);
+    }
+    if a.generic_args.len() != b.generic_args.len() {
+        return Ok(false);
+    }
+    for (left, right) in a.generic_args.iter().zip(b.generic_args.iter()) {
+        if !left.eq_depth(right, depth + 1)? {
+            return Ok(false);
+        }
+    }
+    variant_payload_equal(&a.payload, &b.payload, depth + 1)
+}
+
+/// variant payload 顶层的内部 case struct 是字段包，需要结构比较；字段内部出现的
+/// 普通 struct 仍交给普通 `Value::eq`（默认身份相等），不会被强行结构比较。
+fn variant_payload_equal(left: &Value, right: &Value, depth: usize) -> Result<bool> {
+    match (left, right) {
+        (Value::Struct(a), Value::Struct(b)) => {
+            if Arc::ptr_eq(a, b) {
+                return Ok(true);
+            }
+            if !is_variant_case_def(&a.def) || !is_variant_case_def(&b.def) {
+                return Ok(false);
+            }
+            case_structs_equal(a, b, depth)
+        }
+        (Value::Struct(_), _) | (_, Value::Struct(_)) => Ok(false),
+        _ => left.eq_depth(right, depth + 1),
+    }
+}
+
+fn case_structs_equal(
+    left: &Arc<StructInstance>,
+    right: &Arc<StructInstance>,
+    depth: usize,
+) -> Result<bool> {
+    if !Arc::ptr_eq(&left.def, &right.def) {
+        return Ok(false);
+    }
+    if left.generic_args.len() != right.generic_args.len() {
+        return Ok(false);
+    }
+    for (x, y) in left.generic_args.iter().zip(right.generic_args.iter()) {
+        if !x.eq_depth(y, depth + 1)? {
+            return Ok(false);
+        }
+    }
+    let left_slots = left.slots.borrow();
+    let right_slots = right.slots.borrow();
+    if left_slots.len() != right_slots.len() {
+        return Ok(false);
+    }
+    for (x, y) in left_slots.iter().zip(right_slots.iter()) {
+        if !x.eq_depth(y, depth + 1)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// `is` / `is not` 的同一性比较。
@@ -559,14 +661,14 @@ pub fn values_identical(a: &Value, b: &Value) -> bool {
     }
 }
 
-fn frozen_values_equal(a: &FrozenValue, b: &FrozenValue) -> Result<bool> {
+fn frozen_values_equal(a: &FrozenValue, b: &FrozenValue, depth: usize) -> Result<bool> {
     match (a, b) {
         (FrozenValue::List(a), FrozenValue::List(b)) => {
             if a.len() != b.len() {
                 return Ok(false);
             }
             for (left, right) in a.iter().zip(b.iter()) {
-                if !left.eq(right)? {
+                if !left.eq_depth(right, depth + 1)? {
                     return Ok(false);
                 }
             }
@@ -580,7 +682,7 @@ fn frozen_values_equal(a: &FrozenValue, b: &FrozenValue) -> Result<bool> {
                 let Some((_, right)) = b.iter().find(|(candidate, _)| candidate == key) else {
                     return Ok(false);
                 };
-                if !left.eq(right)? {
+                if !left.eq_depth(right, depth + 1)? {
                     return Ok(false);
                 }
             }

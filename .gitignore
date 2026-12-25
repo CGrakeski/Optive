@@ -1,5 +1,8 @@
 target/
 
+# Local release package produced by `task publish`
+/dist/
+
 __pycache__/
 *.py[cod]
 # Generated fuzz corpora and native compiler products.

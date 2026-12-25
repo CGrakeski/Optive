@@ -110,11 +110,11 @@ try {
 }
 
 #[test]
-fn std_re_match_and_sub() {
+fn std_re_search_and_sub() {
     assert_bool(
         r#"
-use std.re.{ match as re_match }
-m = re_match("\\d+", "abc123")
+use std.re.{ search as re_search }
+m = re_search("\\d+", "abc123")
 m != none
 "#,
         true,

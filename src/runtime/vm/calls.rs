@@ -878,7 +878,211 @@ impl Vm {
         if let Some(r) = self.try_call_magic(a, "__eq__", vec![b.clone()]) {
             return self.magic_to_bool(r);
         }
+        if matches!((a, b), (Value::Variant(_), Value::Variant(_))) {
+            return self.dispatch_variant_eq(a, b, 0);
+        }
+        if let (Value::Struct(left), Value::Struct(right)) = (a, b)
+            && (crate::value::is_variant_case_def(&left.def)
+                || crate::value::is_variant_case_def(&right.def))
+        {
+            return self.dispatch_case_struct_eq(left, right, 0);
+        }
         a.eq(b)
+    }
+
+    fn dispatch_case_struct_eq(
+        &mut self,
+        left: &std::sync::Arc<crate::value::StructInstance>,
+        right: &std::sync::Arc<crate::value::StructInstance>,
+        depth: usize,
+    ) -> Result<bool> {
+        const MAX_VARIANT_EQ_DEPTH: usize = 64;
+        if depth > MAX_VARIANT_EQ_DEPTH {
+            return Ok(false);
+        }
+        if std::sync::Arc::ptr_eq(left, right) {
+            return Ok(true);
+        }
+        if !crate::value::is_variant_case_def(&left.def)
+            || !crate::value::is_variant_case_def(&right.def)
+            || !std::sync::Arc::ptr_eq(&left.def, &right.def)
+        {
+            return Ok(false);
+        }
+        if left.generic_args.len() != right.generic_args.len() {
+            return Ok(false);
+        }
+        for (x, y) in left.generic_args.iter().zip(right.generic_args.iter()) {
+            if !self.dispatch_structural_eq(x, y, depth + 1)? {
+                return Ok(false);
+            }
+        }
+        let left_slots = left.slots.borrow().clone();
+        let right_slots = right.slots.borrow().clone();
+        if left_slots.len() != right_slots.len() {
+            return Ok(false);
+        }
+        for (x, y) in left_slots.iter().zip(right_slots.iter()) {
+            if !self.dispatch_structural_eq(x, y, depth + 1)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn dispatch_variant_eq(&mut self, a: &Value, b: &Value, depth: usize) -> Result<bool> {
+        const MAX_VARIANT_EQ_DEPTH: usize = 64;
+        if depth > MAX_VARIANT_EQ_DEPTH {
+            return Ok(false);
+        }
+        let (Value::Variant(left), Value::Variant(right)) = (a, b) else {
+            return self.dispatch_structural_eq(a, b, depth);
+        };
+        if std::sync::Arc::ptr_eq(left, right) {
+            return Ok(true);
+        }
+        if !std::sync::Arc::ptr_eq(&left.def, &right.def) || left.case_idx != right.case_idx {
+            return Ok(false);
+        }
+        if left.generic_args.len() != right.generic_args.len() {
+            return Ok(false);
+        }
+        for (x, y) in left.generic_args.iter().zip(right.generic_args.iter()) {
+            if !self.dispatch_structural_eq(x, y, depth + 1)? {
+                return Ok(false);
+            }
+        }
+        self.dispatch_variant_payload_eq(&left.payload, &right.payload, depth + 1)
+    }
+
+    fn dispatch_variant_payload_eq(
+        &mut self,
+        left: &Value,
+        right: &Value,
+        depth: usize,
+    ) -> Result<bool> {
+        match (left, right) {
+            (Value::Struct(a), Value::Struct(b)) => {
+                if std::sync::Arc::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                if !crate::value::is_variant_case_def(&a.def)
+                    || !crate::value::is_variant_case_def(&b.def)
+                    || !std::sync::Arc::ptr_eq(&a.def, &b.def)
+                {
+                    return Ok(false);
+                }
+                if a.generic_args.len() != b.generic_args.len() {
+                    return Ok(false);
+                }
+                for (x, y) in a.generic_args.iter().zip(b.generic_args.iter()) {
+                    if !self.dispatch_structural_eq(x, y, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                let left_slots = a.slots.borrow().clone();
+                let right_slots = b.slots.borrow().clone();
+                if left_slots.len() != right_slots.len() {
+                    return Ok(false);
+                }
+                for (x, y) in left_slots.iter().zip(right_slots.iter()) {
+                    if !self.dispatch_structural_eq(x, y, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Value::Struct(_), _) | (_, Value::Struct(_)) => Ok(false),
+            _ => self.dispatch_structural_eq(left, right, depth + 1),
+        }
+    }
+
+    /// variant payload 内部的递归比较：容器保持结构比较，普通 struct 仍走默认身份
+    /// 相等或用户 `__eq__` 重载，不会把 struct 强行改成结构相等。
+    fn dispatch_structural_eq(&mut self, a: &Value, b: &Value, depth: usize) -> Result<bool> {
+        const MAX_VARIANT_EQ_DEPTH: usize = 64;
+        if depth > MAX_VARIANT_EQ_DEPTH {
+            return Ok(false);
+        }
+        match (a, b) {
+            (Value::Variant(_), Value::Variant(_)) => self.dispatch_variant_eq(a, b, depth),
+            (Value::Struct(x), Value::Struct(y)) => {
+                if std::sync::Arc::ptr_eq(x, y) {
+                    return Ok(true);
+                }
+                if crate::value::is_variant_case_def(&x.def)
+                    || crate::value::is_variant_case_def(&y.def)
+                {
+                    return self.dispatch_case_struct_eq(x, y, depth);
+                }
+                if self.struct_has_method(a, "__eq__") {
+                    self.dispatch_eq(a, b)
+                } else {
+                    Ok(false)
+                }
+            }
+            (Value::List(x), Value::List(y)) => {
+                if Shared::ptr_eq(x, y) {
+                    return Ok(true);
+                }
+                let left = x.borrow().clone();
+                let right = y.borrow().clone();
+                if left.len() != right.len() {
+                    return Ok(false);
+                }
+                for (item_left, item_right) in left.iter().zip(right.iter()) {
+                    if !self.dispatch_structural_eq(item_left, item_right, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Value::Tuple(x), Value::Tuple(y)) => {
+                if std::sync::Arc::ptr_eq(x, y) {
+                    return Ok(true);
+                }
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                for (item_left, item_right) in x.iter().zip(y.iter()) {
+                    if !self.dispatch_structural_eq(item_left, item_right, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Value::Dict(x), Value::Dict(y)) => {
+                if Shared::ptr_eq(x, y) {
+                    return Ok(true);
+                }
+                let left = x.borrow().clone();
+                let right = y.borrow().clone();
+                if left.len() != right.len() {
+                    return Ok(false);
+                }
+                for (key, value_left) in left.iter() {
+                    match right.get(key) {
+                        Some(value_right)
+                            if self.dispatch_structural_eq(
+                                value_left,
+                                value_right,
+                                depth + 1,
+                            )? => {}
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            (Value::Set(x), Value::Set(y)) => {
+                if Shared::ptr_eq(x, y) {
+                    return Ok(true);
+                }
+                let left = x.borrow();
+                let right = y.borrow();
+                Ok(left.len() == right.len() && left.iter().all(|key| right.contains(key)))
+            }
+            _ => a.eq(b),
+        }
     }
 
     #[inline(never)]

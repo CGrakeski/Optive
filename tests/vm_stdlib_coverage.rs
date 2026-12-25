@@ -172,7 +172,7 @@ fn iter_materializers_filter_zip_and_next_default() {
     assert_text(
         r#"
 use std.iter.{ filter, zip, to_list, to_set, iter, next }
-let evens = to_list(filter(do(x) { x % 2 == 0 }, [1, 2, 3, 4]))
+let evens = to_list(filter([1, 2, 3, 4], do(x) { x % 2 == 0 }))
 let pairs = to_list(zip([1, 2], ["a", "b", "c"]))
 let unique = to_set([1, 1, 2])
 let cursor = iter([])

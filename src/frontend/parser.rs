@@ -330,6 +330,11 @@ impl Parser {
                 {
                     saw_collection_marker = true;
                 }
+                // 顶层赋值（`flag = ...` / `obj.x = ...` / `xs[i] = ...`）是语句
+                // 而不是字典条目；不得把它归类成字面量块。
+                TokenKind::Assign if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 => {
+                    return false;
+                }
                 TokenKind::Newline
                     if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 =>
                 {

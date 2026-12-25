@@ -15,7 +15,7 @@ pub(super) fn build_re_module() -> Shared<ModuleObject> {
         "re",
         &[
             ("compile", builtin(re_compile)),
-            ("match", builtin(re_match)),
+            ("search", builtin(re_search)),
             ("findall", builtin(re_findall)),
             ("sub", builtin(re_sub)),
             ("split", builtin(re_split)),
@@ -25,7 +25,7 @@ pub(super) fn build_re_module() -> Shared<ModuleObject> {
 
 /// 正则 pattern → 编译结果缓存。
 ///
-/// 同一 pattern 在循环里反复用于 `match`/`findall`/`sub`/`split` 时，
+/// 同一 pattern 在循环里反复用于 `search`/`findall`/`sub`/`split` 时，
 /// 避免每次都重新编译。容量到上限后整体清空（简单、有界）。
 fn cached_regex(pattern: &str) -> Result<Arc<regex::Regex>> {
     const CACHE_LIMIT: usize = 128;
@@ -62,8 +62,8 @@ fn re_compile(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         name: "Pattern".into(),
         exports: exports(&[
             (
-                "match",
-                Value::builtin("match", move |vm, a| re_match_impl(vm, &re_m, a)),
+                "search",
+                Value::builtin("search", move |vm, a| re_search_impl(vm, &re_m, a)),
             ),
             (
                 "findall",
@@ -111,16 +111,16 @@ fn re_compile(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     })))
 }
 
-fn re_match(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    expect_arity("match", args, 2)?;
-    let pat = expect_text("match", args, 0)?;
-    let text = expect_text("match", args, 1)?;
+fn re_search(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    expect_arity("search", args, 2)?;
+    let pat = expect_text("search", args, 0)?;
+    let text = expect_text("search", args, 1)?;
     let re = cached_regex(&pat)?;
-    re_match_impl(vm, &re, &[Value::Text(text)])
+    re_search_impl(vm, &re, &[Value::Text(text)])
 }
 
-fn re_match_impl(_vm: &mut Vm, re: &regex::Regex, args: &[Value]) -> Result<Value> {
-    let text = expect_text("match", args, 0)?;
+fn re_search_impl(_vm: &mut Vm, re: &regex::Regex, args: &[Value]) -> Result<Value> {
+    let text = expect_text("search", args, 0)?;
     let m = re.find(&text);
     Ok(match m {
         Some(mat) => {

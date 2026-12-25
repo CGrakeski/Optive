@@ -1,0 +1,41 @@
+version: '3'
+
+tasks:
+  publish:
+    desc: Build the release CLI and docs, then commit them to the git repo in dist/
+    vars:
+      STAGE: target/publish
+    cmds:
+      - rm -rf {{.STAGE}} && mkdir -p {{.STAGE}}
+      - cargo build --locked --release --bin Optive
+      - cmd: '{{if eq OS "windows"}}cp target/release/Optive.exe {{.STAGE}}/Optive.exe{{else}}cp target/release/Optive {{.STAGE}}/Optive{{end}}'
+      - mdbook build docs
+      - cp -R target/book {{.STAGE}}/docs
+      - cp README.md LICENSE {{.STAGE}}/
+      - printf '* -text\n' > {{.STAGE}}/.gitattributes
+      - cmd: '{{if eq OS "windows"}}{{.STAGE}}/Optive.exe --version{{else}}{{.STAGE}}/Optive --version{{end}}'
+      - |
+        set -e
+        if [ ! -d dist/.git ]; then
+          mkdir -p dist
+          git -C dist init -b main
+        fi
+        # 发布产物按字节保存，禁止 Windows 全局 autocrlf 改写换行。
+        git -C dist config core.autocrlf false
+        # dist 只存放发布产物与 .git；清除旧产物但保留 .git。
+        for entry in dist/*; do
+          if [ -e "$entry" ] || [ -L "$entry" ]; then
+            rm -rf "$entry"
+          fi
+        done
+        cp -R {{.STAGE}}/. dist/
+        if ! git -C dist config user.name >/dev/null 2>&1; then
+          git -C dist config user.name "Optive Publisher"
+        fi
+        if ! git -C dist config user.email >/dev/null 2>&1; then
+          git -C dist config user.email "optive-publish@localhost"
+        fi
+        git -C dist add -A
+        version=$({{if eq OS "windows"}}{{.STAGE}}/Optive.exe{{else}}{{.STAGE}}/Optive{{end}} --version)
+        git -C dist commit --allow-empty -m "publish ${version}"
+        git -C dist log -1 --oneline

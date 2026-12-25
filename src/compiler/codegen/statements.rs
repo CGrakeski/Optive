@@ -19,6 +19,11 @@ impl Generator {
             } => {
                 let immutable = *is_const || !*is_var;
                 if self.current_func.is_some() && self.local_slots.is_some() {
+                    if self.block_depth > 0
+                        && let Some(set) = self.block_shadows.last_mut()
+                    {
+                        set.insert(name.clone());
+                    }
                     let slot = self.ensure_local_slot(name);
                     if let Some(init) = init {
                         self.gen_expr(init)?;
@@ -444,13 +449,19 @@ impl Generator {
                 ));
             }
             Stmt::Block(stmts) => {
-                self.codegen.emit(Instruction::EnterScope);
-                self.block_depth += 1;
-                self.block_shadows.push(HashSet::new());
-                self.gen_block(stmts, top_level)?;
-                self.block_shadows.pop();
-                self.block_depth -= 1;
-                self.codegen.emit(Instruction::LeaveScope);
+                // 没有任何声明的块不需要新的词法帧；多压一层空帧会让对捕获
+                // 局部（Cell）的赋值落进新帧，无法回写调用方/外层作用域。
+                if Self::block_has_declarations(stmts) {
+                    self.codegen.emit(Instruction::EnterScope);
+                    self.block_depth += 1;
+                    self.block_shadows.push(HashSet::new());
+                    self.gen_block(stmts, top_level)?;
+                    self.block_shadows.pop();
+                    self.block_depth -= 1;
+                    self.codegen.emit(Instruction::LeaveScope);
+                } else {
+                    self.gen_block(stmts, top_level)?;
+                }
             }
             Stmt::StructDecl {
                 visibility,
@@ -1026,6 +1037,151 @@ impl Generator {
         Ok(())
     }
 
+    fn const_int_literal(expr: &Expr) -> Option<i64> {
+        match &expr.kind {
+            ExprKind::Number(raw) => raw.parse::<i64>().ok(),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } => {
+                if let ExprKind::Number(raw) = &operand.kind {
+                    raw.parse::<i64>().ok()?.checked_neg()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// 识别可安全走整数直译循环的 `range(...)` 调用。
+    /// 3 参形态只接受非零整数字面量步长，避免绕过 `range` 的 step=0 报错。
+    fn std_range_call(&self, expr: &Expr) -> Option<(Vec<Expr>, i64)> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        if args.is_empty()
+            || args.len() > 3
+            || args
+                .iter()
+                .any(|a| a.name.is_some() || a.is_splat || a.is_kwsplat)
+        {
+            return None;
+        }
+        let is_range = match &callee.kind {
+            ExprKind::Member { object, field } if field == "range" => {
+                matches!(
+                    &object.kind,
+                    ExprKind::Member { object: root, field: mid }
+                        if mid == "math"
+                            && matches!(&root.kind, ExprKind::Var(name) if name == "std")
+                )
+            }
+            ExprKind::Var(name) => {
+                self.std_range_aliases.contains(name)
+                    && !self
+                        .local_slots
+                        .as_ref()
+                        .is_some_and(|slots| slots.contains_key(name))
+                    && !self.block_shadows.iter().any(|s| s.contains(name))
+                    && !self.captured_names.contains(name)
+            }
+            _ => false,
+        };
+        if !is_range {
+            return None;
+        }
+        let step = match args.len() {
+            1 | 2 => 1,
+            3 => {
+                let step = Self::const_int_literal(&args[2].value)?;
+                if step == 0 {
+                    return None;
+                }
+                step
+            }
+            _ => return None,
+        };
+        let values = args.iter().map(|a| a.value.clone()).collect();
+        Some((values, step))
+    }
+
+    /// 整数 range 的直接循环：隐藏计数器 + 局部槽保存循环变量，不创建迭代器。
+    /// 循环体修改循环变量不影响下一次迭代（每次从计数器重新绑定）。
+    fn gen_for_range_direct(
+        &mut self,
+        label: Option<&str>,
+        name: &str,
+        args: &[Expr],
+        step: i64,
+        body: &Block,
+        else_block: Option<&Block>,
+    ) -> Result<()> {
+        let counter_name = self.codegen.fresh_temp("__range_counter");
+        let stop_name = self.codegen.fresh_temp("__range_stop");
+        let counter_slot = self.ensure_local_slot(&counter_name);
+        let stop_slot = self.ensure_local_slot(&stop_name);
+        if args.len() == 1 {
+            self.codegen.emit(Instruction::PushSmall(0));
+            self.codegen.emit(Instruction::StoreFast(counter_slot));
+            self.gen_expr(&args[0])?;
+        } else {
+            self.gen_expr(&args[0])?;
+            self.codegen.emit(Instruction::StoreFast(counter_slot));
+            self.gen_expr(&args[1])?;
+        }
+        self.codegen.emit(Instruction::StoreFast(stop_slot));
+        let bind_name = name != "_";
+        let header = self.codegen.fresh_label();
+        let continue_cleanup = self.codegen.fresh_label();
+        let break_cleanup = self.codegen.fresh_label();
+        let done = self.codegen.fresh_label();
+        let end = self.codegen.fresh_label();
+        if bind_name {
+            self.codegen.emit(Instruction::LoadFast(counter_slot));
+            self.emit_bind_name(name);
+        }
+        self.codegen.mark_label(header);
+        self.codegen.emit(Instruction::LoadFast(counter_slot));
+        self.codegen.emit(Instruction::LoadFast(stop_slot));
+        self.codegen.emit(if step > 0 {
+            Instruction::Lt
+        } else {
+            Instruction::Gt
+        });
+        self.codegen.emit(Instruction::GotoIfNot(done));
+        if bind_name {
+            self.codegen.emit(Instruction::LoadFast(counter_slot));
+            self.emit_bind_name(name);
+        }
+        self.push_loop_context(break_cleanup, continue_cleanup, label, false, false);
+        self.gen_block(body, false)?;
+        self.pop_loop_context();
+        if self.current_func.is_none()
+            && let Some(slots) = self.local_slots.as_mut()
+        {
+            slots.remove(name);
+        }
+        self.codegen.mark_label(continue_cleanup);
+        self.codegen.emit(Instruction::LoadFast(counter_slot));
+        self.codegen.emit(Instruction::PushSmall(step));
+        self.codegen.emit(Instruction::Add);
+        self.codegen.emit(Instruction::StoreFast(counter_slot));
+        self.codegen.emit(Instruction::Goto(header));
+        self.codegen.mark_label(break_cleanup);
+        self.codegen.emit(Instruction::Goto(end));
+        self.codegen.mark_label(done);
+        if let Some(else_block) = else_block {
+            self.gen_block(else_block, false)?;
+        }
+        self.codegen.mark_label(end);
+        if let Some(slots) = self.local_slots.as_mut() {
+            slots.remove(&counter_name);
+            slots.remove(&stop_name);
+        }
+        Ok(())
+    }
+
     fn gen_for(
         &mut self,
         label: Option<&str>,
@@ -1036,7 +1192,52 @@ impl Generator {
         if items.is_empty() {
             return Err(RuntimeError::type_err("for requires at least one iterator"));
         }
+        let runtime_scope = self.current_func.is_none();
+        let fast_binding = if runtime_scope
+            && items.len() == 1
+            && items[0].pattern.is_none()
+            && items[0].name != "_"
+            && self
+                .local_slots
+                .as_ref()
+                .is_none_or(|slots| !slots.contains_key(&items[0].name))
+            && !self
+                .block_shadows
+                .iter()
+                .any(|shadows| shadows.contains(&items[0].name))
+            && !self.escaped_block_names.contains(&items[0].name)
+        {
+            Some(items[0].name.clone())
+        } else {
+            None
+        };
+        let fast_local_scope = fast_binding.is_some() && !Self::block_has_declarations(body);
+        let simple_fast_binding = items.len() == 1
+            && items[0].pattern.is_none()
+            && (items[0].name == "_" || self.script_fast_slot(&items[0].name).is_some());
+        // 顶层 for 若循环体不声明任何局部，作用域可以包住整个循环而非每轮进出；
+        // 这样既保留循环变量的词法作用域，又去掉每轮 EnterScope/LeaveScope 成本。
+        let hoisted_scope = runtime_scope
+            && !fast_local_scope
+            && simple_fast_binding
+            && !Self::block_has_declarations(body);
+        let per_iteration_scope = runtime_scope && !fast_local_scope && !hoisted_scope;
+        if fast_local_scope && let Some(name) = fast_binding.as_ref() {
+            let _ = self.ensure_local_slot(name);
+        }
+        if items.len() == 1
+            && items[0].pattern.is_none()
+            && (self.current_func.is_some() || fast_local_scope)
+            && let Some((args, step)) = self.std_range_call(&items[0].iterable)
+        {
+            return self.gen_for_range_direct(label, &items[0].name, &args, step, body, else_block);
+        }
         self.gen_for_iter_setup(items)?;
+        if hoisted_scope {
+            self.codegen.emit(Instruction::EnterScope);
+            self.block_depth += 1;
+            self.block_shadows.push(HashSet::new());
+        }
         let start = self.codegen.fresh_label();
         let continue_cleanup = self.codegen.fresh_label();
         let break_cleanup = self.codegen.fresh_label();
@@ -1048,8 +1249,7 @@ impl Generator {
         // A loop body is a fresh lexical scope on every iteration. Besides making
         // the iterator binding local, this lets immutable declarations in the body
         // be initialized again on the next iteration without becoming globals.
-        let runtime_scope = self.current_func.is_none();
-        if runtime_scope {
+        if per_iteration_scope {
             self.codegen.emit(Instruction::EnterScope);
             self.block_depth += 1;
             self.block_shadows.push(HashSet::new());
@@ -1058,12 +1258,18 @@ impl Generator {
         self.push_loop_context(break_cleanup, continue_cleanup, label, false, true);
         self.gen_block(body, false)?;
         self.pop_loop_context();
-        if runtime_scope {
+        if fast_local_scope
+            && let Some(name) = fast_binding.as_ref()
+            && let Some(slots) = self.local_slots.as_mut()
+        {
+            slots.remove(name);
+        }
+        if per_iteration_scope {
             self.block_shadows.pop();
             self.block_depth -= 1;
         }
         self.codegen.mark_label(continue_cleanup);
-        if runtime_scope {
+        if per_iteration_scope {
             self.codegen.emit(Instruction::LeaveScope);
         }
         self.codegen.emit(Instruction::Goto(start));
@@ -1075,6 +1281,11 @@ impl Generator {
         self.codegen.emit(Instruction::Goto(end));
         self.codegen.mark_label(exhausted);
         self.codegen.emit(Instruction::IterEnd);
+        if hoisted_scope {
+            self.codegen.emit(Instruction::LeaveScope);
+            self.block_shadows.pop();
+            self.block_depth -= 1;
+        }
         if let Some(else_block) = else_block {
             self.gen_block(else_block, false)?;
         }

@@ -1278,6 +1278,9 @@ fn bind_pattern(
                     ));
                 }
             };
+            // ValueKey 快照含只读定义的 Arc；VariantKey 的 Eq/Hash 只按定义身份与值内容，
+            // 不依赖定义内部可变状态，作为集合键安全。
+            #[allow(clippy::mutable_key_type)]
             let mut used = HashSet::new();
             for entry in entries {
                 let key = ValueKey::Text(entry.key.clone());

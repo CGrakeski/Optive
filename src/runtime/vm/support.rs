@@ -1175,6 +1175,7 @@ pub(super) fn value_key_to_display(k: &ValueKey) -> String {
         ValueKey::NumInt(n) => n.to_string(),
         ValueKey::NumRat(n, d) => format!("{n}/{d}"),
         ValueKey::Text(s) => s.clone(),
+        ValueKey::Variant(key) => crate::value::variant_key_to_value(key).display_string(),
     }
 }
 

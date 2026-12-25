@@ -1,11 +1,13 @@
 # Python 双向互操作
 
+> **单文件 release CLI 不包含 Python 后端。** 无论通过何种渠道获得独立的 `Optive` 可执行文件，开箱调用 Python 互操作都会失败并给出明确错误（通常是 `Python backend is not installed`）。要使用 Python 互操作，需要从源码构建，用同一个目标 CPython 解释器运行 `python tools/build-python-backend.py`（release CLI 加 `--release`）生成并加载 `optive-python` 后端，或用 `OPTIVE_PYTHON_BACKEND` 显式指定已构建的后端路径。普通 Optive 脚本不调用 Python 时无需这些步骤。
+
 Optive 支持两个方向的调用：
 
 1. **Optive 调 Python**：通过 `std.language.Python.from(module[, symbol])` 加载真实 CPython 模块；
 2. **Python 调 Optive**：通过 Python 包 `optive` 的 `Engine` 加载 `.tive` 模块、调用导出函数、求值源码并传递对象代理。
 
-默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；只有首次跨界调用才按需探测并加载 CPython 与匹配的独立后端。
+默认构建启用 `python` feature，但普通 Optive 脚本不会链接或启动 Python；只有首次跨界调用才按需探测并加载 CPython 与匹配的独立后端。后端不在单文件 release CLI 内，必须按[构建与验证后端](#构建与验证后端)单独构建，或通过 `OPTIVE_PYTHON_BACKEND` 指向它。
 
 ## 环境要求
 
@@ -101,7 +103,7 @@ with optive.Engine() as engine:
 
 | 现象 | 处理 |
 | --- | --- |
-| `Python backend is not installed` | 用目标解释器运行 `tools/build-python-backend.py`，或设置 `OPTIVE_PYTHON_BACKEND` |
+| `Python backend is not installed` | 单文件 release CLI 不包含后端；从源码用目标解释器运行 `tools/build-python-backend.py`（release CLI 加 `--release`），或设置 `OPTIVE_PYTHON_BACKEND` 指向已构建的后端库 |
 | `Python backend targets 3.x, but the selected interpreter is 3.y` | 后端与解释器次版本不匹配；用当前解释器重建后端 |
 | `selected Python has no shared libpython` | 安装带共享库的常规 CPython 发行版，或改用官方安装包/可用的虚拟环境 |
 | `Python requires unrestricted native-code capabilities` | 去掉 `--sandbox`、`--no-ffi` 等限制，或在可信代码中显式允许 |

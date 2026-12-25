@@ -231,8 +231,9 @@ Build the project and emit cached module artifacts.
 Options:
   --explain              Explain incremental build decisions
   --clean                Remove previous build artifacts before building
-  --bundle               Also emit .optive/build/app.tivb
-  --exe                  Also emit a standalone executable (.optive/build/app[.exe])
+  --bundle               Also emit the Bundle .optive/build/app.tivb
+  --exe                  Also emit a standalone executable (.optive/build/app[.exe]);
+                         a lone --exe does not keep app.tivb (use --bundle --exe for both)
   --target TARGET        Cross-compile the standalone runner (requires --exe)
   --output PATH          Copy the standalone executable to PATH (requires --exe)
   --all-modules          Build every module, not only entry-reachable modules

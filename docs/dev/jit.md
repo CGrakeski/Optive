@@ -28,7 +28,8 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 - **调用点进入 native**：解释器在轻量调用 / 自调用等热点路径优先进入已编译函数；
 - **回退不变量**：凡 T1 未覆盖或运行时守卫失败的路径，都通过 `DeoptPoint` 回到解释器继续执行，不改变语言语义；
 - **连续回退停用**：原生入口连续回退达到阈值后转入 `Deoptimized`，避免每次调用都白付「进入 native + 物化回退帧」；成功原生返回会清零连续计数；
-- **脚本 OSR**：顶层简单脚本在循环采样变热后，于**下一次** `run()` 入口编译脚本函数并进入 native，避免单次 `run()` 为 OSR 编译付费；重新装载程序会使旧 OSR 产物失效。
+- **脚本 OSR**：顶层简单脚本在循环采样变热后，在下一个 `H_GOTO` 回跳点（循环头）直接从当前解释器状态（循环头 PC 与操作数栈深）编译整个脚本为 `<script-osr>` 并进入 native；支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环。首次 `run()` 内即可完成编译和进入（`compiled >= 1`、`enters >= 1`）；不进入循环的单次短脚本不会触发编译；编译后的脚本在后续 `run()` 可复用已编译入口（从入口 `pc=0` 时）。`load_program`/重新装载会使旧 OSR 产物失效。
+- **OSR 回退**：native 在循环正常结束后的冷指令（如 `NewVar`、`CallGlobal`）回退时，允许后续新的顶层热循环再次触发 OSR；若在循环体内部回退，则保持 `attempted`，避免同一循环反复编译。单线程且无其它就绪任务时，JIT safepoint 不再因 `should_timeslice_preempt` 直接回退，串行 native 循环可正常执行。
 
 初始 native scratch 预留 64 帧；更深的调用栈由宿主扩容并经解释器重入。阈值、回退与 OSR 细节见 `src/jit/mod.rs`、`src/jit/lower.rs`、`src/runtime/vm.rs` 中的 `JitFunctionState` / `DeoptPoint`。
 
@@ -43,6 +44,10 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 | `src/jit/runtime.rs` | JIT 运行期 helper、调用目标与宿主交互 |
 | `src/jit/values.rs` | JIT 值表示、调用目标与内联值判定 |
 
+## 直接 `range` 循环
+
+`for (x in range(...))` 在顶层或函数中，当可被代码生成识别为 `std.math.range(...)`（或通过 `use std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器。三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错）；其他 `for` 仍使用通用迭代器协议。
+
 ## 诊断与验证
 
 ```powershell
@@ -55,6 +60,8 @@ $env:OPTIVE_JIT_TRACE = "1"
 cargo run --locked --release --bin Optive -- -c "loop (100000) { }"
 ```
 
+`OPTIVE_JIT_TRACE=1` 时脚本 OSR 会输出 `jit_event=script_osr status=compiled`、`jit_event=script_enter ...`；回退时输出 `jit_event=bail name=<script-osr> ...`。形状不支持或被保守拒绝时输出 `jit_event=script_osr status=skip|unsupported ...`。日志仅供诊断，格式不是稳定协议。
+
 指标采样实现位于 `src/runtime/metrics.rs`（opcode / 调用 / GC 慢路径采样）。当前 CLI 不会自动挂载 metrics；嵌入或测试需要调用 `metrics::attach(&mut vm)`，执行后用 `metrics::take_report(&vm)` 读取报告。`OPTIVE_METRICS` 只是 `metrics::env_enabled()` 的读取约定，单独在 CLI 前设置不会产生报告。
 
 Criterion 基准默认在 JIT 下运行；对照时显式设置 `OPTIVE_JIT=off` 或 `baseline`：
@@ -66,7 +73,7 @@ OPTIVE_JIT=off cargo bench --bench optive -- fib
 
 回归测试：
 
-- `tests/jit_hotness.rs`：热点阈值、OSR 推迟到下一次 `run()`、重载失效、回退计数等；
+- `tests/jit_hotness.rs`：热点阈值、脚本 OSR 在单次 `run()` 的循环头编译并进入 native（`script_osr_compiles_in_single_run_at_loop_header`）、重载失效、回退计数等；
 - `tests/jit_differential.rs`：在 JIT 与解释器模式下比较结果与回退行为；
 - `tests/bench_regression.rs`：宽松墙钟上限，捕捉灾难性性能回退而非微抖动；
 - `tests/fast_integer_stores.rs`、`tests/fused_integer_ops.rs` 等运行时优化回归。
@@ -77,6 +84,6 @@ OPTIVE_JIT=off cargo bench --bench optive -- fib
 
 1. **语义一致**：任何 JIT 快路径都必须与解释器结果、错误类型和副作用顺序一致；不能内联的值或异常路径交给解释器；
 2. **回退有界**：可回退不等于无限重试 native；连续回退会停用该函数的 native 入口；
-3. **编译成本可控**：单次 `run()` 不承担脚本 OSR 编译成本；模块重载使旧 OSR 失效；
+3. **编译成本可控**：首次 `run()` 只在脚本真正进入热循环时于循环头按需编译一次，不进入循环的短脚本不编译；循环正常结束后的冷回退允许后续新热循环再次 OSR，循环体内回退不反复编译；模块重载使旧 OSR 失效；
 4. **可诊断**：`OPTIVE_JIT_TRACE` 与统计用于定位编译、回退和 OSR，不应依赖日志格式做程序输入；
 5. **默认安全**：`OPTIVE_JIT=off` 必须始终可作为语义对照与故障排查的稳定回退。

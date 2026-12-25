@@ -188,6 +188,70 @@ impl Generator {
         Ok(())
     }
 
+    /// 块内（含嵌套控制流）是否出现任何绑定声明；仅用于判断是否值得为
+    /// `Stmt::Block` 建立新的 VM 词法帧。保守递归，避免改变 `if`/`match`
+    /// 分支中声明的可见范围。
+    pub(super) fn block_has_declarations(block: &Block) -> bool {
+        block.iter().any(|located| match &located.stmt {
+            Stmt::VarDecl { .. }
+            | Stmt::DestructDecl { .. }
+            | Stmt::FuncDecl { .. }
+            | Stmt::ProtocolDecl { .. }
+            | Stmt::StructDecl { .. }
+            | Stmt::EnumDecl { .. }
+            | Stmt::VariantDecl { .. }
+            | Stmt::MacroDecl { .. }
+            | Stmt::FriendFuncDecl { .. } => true,
+            Stmt::Block(body) | Stmt::While { body, .. } | Stmt::Loop { body, .. } => {
+                Self::block_has_declarations(body)
+            }
+            Stmt::For {
+                body, else_block, ..
+            } => {
+                Self::block_has_declarations(body)
+                    || else_block
+                        .as_ref()
+                        .is_some_and(Self::block_has_declarations)
+            }
+            Stmt::If {
+                then_block,
+                elifs,
+                else_block,
+                ..
+            } => {
+                Self::block_has_declarations(then_block)
+                    || elifs.iter().any(|(_, b)| Self::block_has_declarations(b))
+                    || else_block
+                        .as_ref()
+                        .is_some_and(Self::block_has_declarations)
+            }
+            Stmt::With { body, .. } => Self::block_has_declarations(body),
+            Stmt::Defer(body) => Self::block_has_declarations(body),
+            Stmt::Try {
+                body,
+                catches,
+                else_block,
+            } => {
+                Self::block_has_declarations(body)
+                    || catches
+                        .iter()
+                        .any(|c| Self::block_has_declarations(&c.body))
+                    || else_block
+                        .as_ref()
+                        .is_some_and(Self::block_has_declarations)
+            }
+            Stmt::Match {
+                cases, else_block, ..
+            } => {
+                cases.iter().any(|c| Self::block_has_declarations(&c.body))
+                    || else_block
+                        .as_ref()
+                        .is_some_and(Self::block_has_declarations)
+            }
+            _ => false,
+        })
+    }
+
     fn gen_block_range(
         &mut self,
         block: &Block,

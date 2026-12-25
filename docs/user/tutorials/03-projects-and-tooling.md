@@ -215,17 +215,20 @@ assert_eq(greet.greeting("Optive"), "Hello, Optive!")
 ./target/release/Optive.exe run tool_demo
 ```
 
-然后构建三种形态：
+然后构建不同形态：
 
 ```powershell
 # 1) 仅模块构建：字节码、模块接口、依赖图与状态清单
 ./target/release/Optive.exe build tool_demo
 
-# 2) 追加 Bundle 容器 app.tivb
+# 2) 额外产出 Bundle 容器 app.tivb
 ./target/release/Optive.exe build tool_demo --bundle
 
-# 3) 构建自包含可执行程序（先清掉 .optive/build 再构建）
+# 3) 额外产出独立可执行文件（先清掉 .optive/build，因此不会保留 app.tivb）
 ./target/release/Optive.exe build tool_demo --exe --clean
+
+# 4) 需要同时保留 app.tivb 与独立可执行文件时，同时传 --bundle --exe
+./target/release/Optive.exe build tool_demo --bundle --exe
 ```
 
 `build` 的常用选项：
@@ -234,13 +237,15 @@ assert_eq(greet.greeting("Optive"), "Hello, Optive!")
 | --- | --- |
 | `--explain` | 输出构建过程说明 |
 | `--clean` | 先删除 `.optive/build` 再构建 |
-| `--bundle` | 产出 `.tivb` 容器（位于 `.optive/build/app.tivb`） |
-| `--exe` | 产出平台自包含可执行程序（Windows 为 `app.exe`，其他平台为 `app`） |
+| `--bundle` | 额外产出 `.tivb` 容器（位于 `.optive/build/app.tivb`） |
+| `--exe` | 额外产出平台自包含可执行程序（Windows 为 `app.exe`，其他平台为 `app`）；单独使用不保留 `app.tivb` |
 | `--output PATH` | 把独立可执行文件复制到 PATH（目录或文件名）；只能与 `--exe` 同用 |
 | `--target TARGET` | 传给 Cargo 的目标三元组或自定义 target JSON；只能与 `--exe` 同用，目标工具链需已安装 |
 | `--all-modules` | 构建所有模块（默认从入口可达的模块） |
 | `--jobs N` | 并行构建任务数 |
 | `--emit bytecode\|interface\|all` | 只输出字节码/接口或全部；`--bundle`/`--exe` 需要字节码，不能用 `--emit interface` |
+
+`--bundle` 与 `--exe` 互不隐含：单独 `--bundle` 只额外保留 `app.tivb`，单独 `--exe` 只额外产出独立可执行程序，**不保留** `app.tivb`；需要同时得到 `app.tivb` 和独立可执行文件时，请显式同时传 `--bundle --exe`（与 `--clean` 同用时也一样）。上面第 4 步执行后，`.optive/build/` 同时包含两种产物，下面的运行示例都可直接执行。
 
 构建成功后打印形如：
 
@@ -253,8 +258,8 @@ Built <N> module(s), reused <M>; output <项目>/.optive/build
 - `modules/` 与 `interfaces/`：模块字节码与规范化接口；
 - `graph.json`：模块依赖图与接口摘要；
 - `state.json`：本次构建的产物清单；
-- `app.tivb`：使用 `--bundle` 时生成的 Bundle 容器；
-- `app.exe`（Windows）/ `app`（Unix）：使用 `--exe` 时生成的自包含可执行程序。
+- `app.tivb`：使用 `--bundle` 时额外生成的 Bundle 容器（单独 `--exe` 不生成）；
+- `app.exe`（Windows）/ `app`（Unix）：使用 `--exe` 时额外生成的自包含可执行程序。
 
 运行 Bundle 与独立可执行：
 
@@ -470,7 +475,7 @@ Hello, Optive!
 Built 2 module(s), reused 0; output <你的绝对路径>/tool_demo/.optive/build
 ```
 
-并生成 `tool_demo/.optive/build/app.exe`（Linux / macOS 为 `app`）。
+并生成 `tool_demo/.optive/build/app.exe`（Linux / macOS 为 `app`）；该命令不会保留 `app.tivb`，需要 Bundle 时另加 `--bundle` 或使用 `--bundle --exe`。
 
 ## 常见坑
 
@@ -485,6 +490,7 @@ Built 2 module(s), reused 0; output <你的绝对路径>/tool_demo/.optive/build
 | 没写测试文件，`Optive test` 说 `no tests found` | 测试只从 `tests/**/*.tive` 发现 | 把测试放到项目的 `tests/` 下；每个文件是一个测试 |
 | 测试里相对路径读文件失败 | `Optive test` 会把工作目录切到项目根 | 按项目根写路径，或用 `std.test.tmp_dir()` / 绝对路径 |
 | `--output` 或 `--target` 报错 | 它们只对独立可执行构建有意义 | 与 `--exe` 一起用 |
+| `build --exe` 后找不到 `app.tivb` | 单独 `--exe` 只额外产出独立可执行文件，不保留 Bundle | 需要两者时使用 `build --bundle --exe` |
 | `--bundle --emit interface` 报错 | Bundle 需要字节码 | 用 `--emit all` 或 `--emit bytecode`，或不指定 `--emit` |
 | `build --target` 失败 | 目标工具链/linker 未安装，或跨平台 Runner 构建找不到仓库清单 | 先安装目标工具链；必要时设置 `OPTIVE_RUNNER_MANIFEST_DIR` 指向 Optive 源码根 |
 | `build` 报 `uncacheable program shape: generic functions are not supported` | 当前 0.2.0 的字节码构建器不支持包含泛型函数的模块（`src/compiler/bc_cache.rs`） | 练习构建时使用不含泛型的项目（如本章的 `tool_demo`），或先把泛型函数改写成普通函数；`run`/`check`/`test` 不受此限制 |
@@ -494,7 +500,7 @@ Built 2 module(s), reused 0; output <你的绝对路径>/tool_demo/.optive/build
 
 ## 检查点或练习
 
-1. **从零走一遍**：删除 `tool_demo` 后重新执行 `Optive new tool_demo`，把 `src/main.tive` 改成第 4 步的版本，再依次运行 `fmt`、`check`、`test`、`build --bundle`、`build --exe --clean`，确认每一关的输出与“预期输出”一致。
+1. **从零走一遍**：删除 `tool_demo` 后重新执行 `Optive new tool_demo`，把 `src/main.tive` 改成第 4 步的版本，再依次运行 `fmt`、`check`、`test`、`build --bundle`、`build --exe --clean`、`build --bundle --exe`，确认每一关的输出与“预期输出”一致，并确认最后一步同时保留 `app.tivb` 与独立可执行文件。
 2. **触发并修复一个检查警告**：在 `tool_demo/src/main.tive` 顶部临时加一行 `use std.math.{ sin }`（不使用 `sin`），运行 `Optive check tool_demo --deny-warnings`，观察 `W1001` 与退出码 1；删除该行后恢复为 0。
 3. **使用 `--filter` 与 `--jobs`**：再添加一个 `tool_demo/tests/extra_test.tive`，分别运行 `Optive test tool_demo --filter greet` 与 `Optive test tool_demo --jobs 2`，比较测试数量。
 4. **用调试器查看参数**：对 `tool_demo/src/greet.tive` 设置 `break greeting`，用 `continue` 停在函数入口，执行 `p name`，确认输出 `Optive`。

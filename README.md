@@ -4,7 +4,9 @@
 
 Optive 是一门动态、表达式优先的脚本语言，使用 `.tive` 作为源文件扩展名，解释器与工具链以 Rust 实现。当前版本为 **0.2.0**。
 
-语言提供渐进式类型、精确数值（整数任意精度、除法保留有理数）、支持继承的 `struct`、`enum` / `variant`、宏、模块与 Git/索引包依赖；并发使用 `go` / `await`，标准库覆盖文本、文件、网络、HTTP、SQLite，以及 C FFI 和 Python 双向互操作。`struct` 承担类的角色，函数无需 `async` 声明即可进入任务。
+语言提供渐进式类型、精确数值（整数任意精度、除法保留有理数）、支持继承的 `struct`、`enum` / `variant`、宏、模块与 Git/索引包依赖；并发使用 `go` / `await`，标准库覆盖文本、文件、网络、HTTP、SQLite，以及 C FFI 和 Python 双向互操作（Python 需单独构建后端，见下文）。`struct` 承担类的角色，函数无需 `async` 声明即可进入任务。
+
+> **Python 互操作不是开箱即用的。** 发布用的单文件 `Optive` release 可执行文件**不包含** Python 后端（`optive-python`）；普通 CLI 首次调用 `Python.from(...)` 会明确报错（如 `Python backend is not installed`）。需要使用 Python 互操作时，需从源码构建，用同一目标 CPython 解释器运行 `python tools/build-python-backend.py --release` 生成后端，并通过默认查找路径或 `OPTIVE_PYTHON_BACKEND` 加载；详见[Python 双向互操作](docs/user/python.md)。
 
 执行层由字节码解释器与 **T1 baseline JIT**（Cranelift）组成：`main` 默认 `OPTIVE_JIT=auto`，热函数与顶层简单循环在达到阈值后编译为 native，遇到未覆盖或无法内联的路径时回退解释器；`OPTIVE_JIT=off` 可强制纯解释执行，语义保持一致。
 
@@ -47,12 +49,13 @@ Optive check [path]
 Optive test [path]
 ```
 
-构建 Bundle 或平台可执行文件：
+构建 Bundle 或平台可执行文件（`--bundle` 额外保留 `.optive/build/app.tivb`，`--exe` 额外产出独立可执行文件；需要两者时同时传 `--bundle --exe`，单独 `--exe` 不保留 `app.tivb`）：
 
 ```powershell
 Optive build
 Optive build --bundle
 Optive build --exe
+Optive build --bundle --exe
 ```
 
 运行用户代码的命令支持 `--sandbox`、`--no-network`、`--no-ffi`、`--allow-ffi`、`--allow-path` 等能力选项；依赖默认受限，可通过 `--allow-dep-*` 或 `--trust-deps` 放开。完整参数以 `Optive --help` 为准，集中说明见[命令行手册](docs/user/cli.md)与[安全与能力边界](docs/user/security.md)。
@@ -74,7 +77,7 @@ Optive build --exe
 
 ## 与 Python 集成
 
-Optive 可以调用 Python 模块，Python 也可以通过 `optive.Engine` 加载 `.tive` 模块：
+Optive 的 Python 互操作依赖单独构建的 `optive-python` 后端：**单文件 release CLI 不包含该后端，普通 CLI 开箱调用 Python 会得到明确错误，而不是零配置可用。** Optive 可以调用 Python 模块，Python 也可以通过 `optive.Engine` 加载 `.tive` 模块：
 
 ```tive
 use std.language.{ Python }
@@ -82,7 +85,7 @@ let math = Python.from("math")
 print(math.sqrt(81))
 ```
 
-默认构建启用 Python 入口，但普通脚本无需安装 Python；首次跨界调用才加载 CPython 与匹配的独立后端。只执行 `cargo build` 不会构建后端。源码用户先选定常规、带共享库的 CPython 3.12–3.15，再用同一个解释器运行：
+默认构建启用 Python 入口，但普通脚本无需安装 Python；首次跨界调用才加载 CPython 与匹配的独立后端。只执行 `cargo build` 不会构建后端，单文件 release 可执行文件也不附带后端。源码用户先选定常规、带共享库的 CPython 3.12–3.15，再用同一个解释器运行 `tools/build-python-backend.py --release` 构建后端；也可以用 `OPTIVE_PYTHON_BACKEND` 指向已构建的后端库：
 
 ```powershell
 python tools/build-python-backend.py --release

@@ -265,6 +265,7 @@ impl Generator {
             block_shadows: Vec::new(),
             block_declared: HashSet::new(),
             escaped_block_names: HashSet::new(),
+            std_range_aliases: self.std_range_aliases.clone(),
             const_context: self.const_context.clone(),
         };
         for p in params {
@@ -550,6 +551,7 @@ impl Generator {
             block_shadows: Vec::new(),
             block_declared: HashSet::new(),
             escaped_block_names: HashSet::new(),
+            std_range_aliases: self.std_range_aliases.clone(),
             const_context: self.const_context.clone(),
         };
         sub.gen_block(body, true)?;

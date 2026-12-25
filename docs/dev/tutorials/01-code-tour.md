@@ -232,10 +232,11 @@ VM 的构造在 `Vm::new` / `with_workers` / `with_workers_gc`：`builtins::inst
 **执行** `Vm::run`：
 
 1. `fail_if_host_cancelled()`；
-2. 脚本 OSR：如果上一轮运行采样变热且 `pc == 0` 且尚未编译，调用 `maybe_compile_script()`（详见第 04 章）；
-3. 若满足条件，`try_jit_script_call()` 尝试从入口进入 native；
-4. 否则 `run_interpreter(None)` 进入解释循环；`step` 取当前指令、`pc += 1`，`decode_step_action` 把 `Instruction` 转成 `StepAction`，再由 `run_step_action` 执行；
-5. 脚本结束得到 `InterpreterResult::Value(Some(v))`，`run` 返回该值；`None` 时取栈顶。
+2. 脚本入口 OSR：如果 `script_jit_hot` 为真、`pc == 0` 且尚未编译，调用 `maybe_compile_script()`（详见第 04 章）；
+3. 若入口匹配且已编译，`try_jit_script_call()` 尝试从 `pc=0` 进入 native；
+4. 否则 `run_interpreter(None)` 进入解释循环；顶层循环采样变热后，`H_GOTO` 回跳点（循环头）返回 `HotFlow::ScriptOsr`，由 `try_script_osr_at_loop_header()` 以当前循环头 PC 和操作数栈深调用 `maybe_compile_script_at()` 编译 `<script-osr>`，再用 `try_jit_script_call_at()` 直接从当前解释器状态进入 native（首次 `run()` 内即可完成编译并进入）；
+5. 解释循环中 `step` 取当前指令、`pc += 1`，`decode_step_action` 把 `Instruction` 转成 `StepAction`，再由 `run_step_action` 执行；
+6. 脚本结束得到 `InterpreterResult::Value(Some(v))`，`run` 返回该值；`None` 时取栈顶。
 
 示例中几个关键 `StepAction`：
 

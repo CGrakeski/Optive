@@ -251,10 +251,10 @@ acc
     }
 }
 
-/// 安全点回退：长循环在 JIT 内执行到预算耗尽时从循环头回退解释器，
-/// 由解释器继续完成剩余迭代；结果必须与纯解释器一致，且确实发生过回退。
+/// 安全点：单线程主纤程没有其它就绪任务时，长 native 循环执行到预算耗尽后
+/// 继续留在 native（不无意义地回退解释器）；结果必须与纯解释器一致。
 #[test]
-fn safepoint_bail_from_long_native_loop_matches_interpreter() {
+fn safepoint_long_native_loop_without_ready_tasks_matches_interpreter() {
     let source = r#"
 func sum_loop(n) {
     var i = 0
@@ -273,7 +273,8 @@ sum_loop(100000) + sum_loop(100000)
         let (result, stats) = eval_in_mode_with_stats(source, mode);
         assert_eq!(result, off, "mode {mode:?} diverged");
         assert!(stats.compiled >= 1, "mode {mode:?}: {stats:?}");
-        assert!(stats.bails >= 1, "mode {mode:?}: {stats:?}");
+        assert!(stats.safepoints >= 1, "mode {mode:?}: {stats:?}");
+        assert_eq!(stats.bails, 0, "mode {mode:?}: {stats:?}");
     }
 }
 

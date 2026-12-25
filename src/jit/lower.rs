@@ -103,7 +103,16 @@ pub(crate) fn opcode_name(ins: &Instruction) -> String {
 
 /// 检查函数是否可以 lowering 为 M1 JIT IR。
 pub fn check_eligibility(func: &FunctionObject) -> Result<(), Unsupported> {
-    let analysis = analyze_function(func)?;
+    check_eligibility_at(func, func.entry_pc, 0)
+}
+
+/// 以指定入口 PC 与入口操作数栈深度检查可编译性（用于一次性脚本的循环头 OSR）。
+pub fn check_eligibility_at(
+    func: &FunctionObject,
+    entry_pc: usize,
+    entry_depth: u32,
+) -> Result<(), Unsupported> {
+    let analysis = analyze_function_at(func, entry_pc, entry_depth)?;
     let code = &func.body;
     for (pc, ins) in code.iter().enumerate() {
         if analysis.reachable[pc]
@@ -270,10 +279,13 @@ struct Analysis {
     max_stack: u32,
 }
 
-fn analyze_function(func: &FunctionObject) -> Result<Analysis, Unsupported> {
+fn analyze_function_at(
+    func: &FunctionObject,
+    entry: usize,
+    entry_depth: u32,
+) -> Result<Analysis, Unsupported> {
     let code = &func.body;
     let n = code.len();
-    let entry = func.entry_pc;
     let mut analysis = Analysis {
         depth_at: vec![None; n],
         reachable: vec![false; n],
@@ -282,7 +294,7 @@ fn analyze_function(func: &FunctionObject) -> Result<Analysis, Unsupported> {
     if n == 0 || entry >= n {
         return Ok(analysis);
     }
-    let mut work: Vec<(usize, u32)> = vec![(entry, 0)];
+    let mut work: Vec<(usize, u32)> = vec![(entry, entry_depth)];
     while let Some((pc, depth)) = work.pop() {
         if pc >= n {
             continue;
@@ -364,21 +376,31 @@ fn analyze_function(func: &FunctionObject) -> Result<Analysis, Unsupported> {
 
 /// 把函数字节码 lowering 为 [`JitIr`]；失败时返回首个不支持点。
 pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
-    check_eligibility(func)?;
+    lower_function_at(func, func.entry_pc, 0, false)
+}
+
+/// 从指定入口 PC 与入口栈深 lowering（不给普通函数入口使用）。
+pub fn lower_function_at(
+    func: &FunctionObject,
+    entry: usize,
+    entry_depth: u32,
+    seed_locals: bool,
+) -> Result<JitIr, Unsupported> {
+    check_eligibility_at(func, entry, entry_depth)?;
     let code = func.body.clone();
-    let analysis = analyze_function(func)?;
-    if code.is_empty() || func.entry_pc >= code.len() {
+    let analysis = analyze_function_at(func, entry, entry_depth)?;
+    if code.is_empty() || entry >= code.len() {
         return Err(Unsupported {
-            pc: func.entry_pc,
+            pc: entry,
             opcode: "empty-body".into(),
             kind: UnsupportedKind::ControlFlow,
         });
     }
 
     // 1. 划分基本块：入口、跳转目标、跳转/终结指令之后都是 leader。
-    let mut leaders: Vec<usize> = vec![func.entry_pc];
+    let mut leaders: Vec<usize> = vec![entry];
     let mut is_leader = vec![false; code.len()];
-    is_leader[func.entry_pc] = true;
+    is_leader[entry] = true;
     let mark_leader = |pc: usize, leaders: &mut Vec<usize>, is_leader: &mut [bool]| {
         if pc < code.len() && analysis.reachable[pc] && !is_leader[pc] {
             is_leader[pc] = true;
@@ -411,9 +433,9 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
     let mut block_of_pc: HashMap<usize, BlockId> = HashMap::new();
     let mut block_starts: Vec<usize> = Vec::new();
     let mut queue: VecDeque<usize> = VecDeque::new();
-    block_of_pc.insert(func.entry_pc, BlockId(0));
-    block_starts.push(func.entry_pc);
-    queue.push_back(func.entry_pc);
+    block_of_pc.insert(entry, BlockId(0));
+    block_starts.push(entry);
+    queue.push_back(entry);
     while let Some(start) = queue.pop_front() {
         let (succs, _) = scan_block(&code, start);
         for succ in succs {
@@ -484,7 +506,7 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
     let mut ir = JitIr {
         name: func.name.clone(),
         code_len: code.len(),
-        entry_pc: func.entry_pc,
+        entry_pc: entry,
         param_count: func.params.len(),
         frame_slots,
         stack_slots: max_stack,
@@ -496,6 +518,16 @@ pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
         deopts: std::mem::take(&mut lower.deopts),
     };
     ir.init_slots = compute_init_slots(&ir);
+    if seed_locals || entry_depth > 0 {
+        // 循环头 OSR 的局部槽由宿主从解释器快照预填；入口操作数栈槽同样预填，
+        // 序言不能把它们清零。普通入口（entry=0, seed_locals=false）保持原逻辑。
+        ir.init_slots.retain(|slot| {
+            let local_seeded = seed_locals && *slot < frame_slots;
+            let entry_stack_seeded =
+                *slot >= frame_slots && *slot < frame_slots.saturating_add(entry_depth);
+            !local_seeded && !entry_stack_seeded
+        });
+    }
     optimize_value_kinds(&mut ir);
     ir.validate().map_err(|message| Unsupported {
         pc: 0,

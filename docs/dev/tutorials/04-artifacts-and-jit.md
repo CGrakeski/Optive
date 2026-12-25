@@ -152,6 +152,8 @@ examples/standalone_hello/.optive/build/app.exe Alice
 
 Linux/macOS 运行 `.optive/build/app`。`--exe` 会要求本次 `--emit` 包含 bytecode（默认 `all` 满足；显式 `--emit interface` 会报错 “--bundle/--exe requires bytecode; use --emit bytecode or --emit all”）。
 
+`--bundle` 与 `--exe` 互不隐含：`--bundle` 额外写出 `.optive/build/app.tivb`，`--exe` 额外写出独立可执行文件；单独 `--exe` **不保留** `app.tivb`（与 `--clean` 同用时尤其明显）。需要同时得到两种产物时，请同时传 `--bundle --exe`。
+
 ### 第 6 步：`Optive build` 的完整路径
 
 入口在 `src/cli/build_cmd.rs::cmd_build`；选项解析在 `src/cli/build_options.rs`（`parse_options`、`BuildOptions`、`TargetSpec`、`Emit`）。流程：
@@ -161,7 +163,7 @@ Linux/macOS 运行 `.optive/build/app`。`--exe` 会要求本次 `--emit` 包含
 3. **staging 准备**：`live = <root>/.optive/build`；清理遗留的 `build.staging-*`/`build.prev-*`；`--clean` 时删除 `live`；新建 `build.staging-<pid>/{modules,interfaces}`；
 4. **收集模块**：项目根与每个不同 package id 的依赖根为起点，递归收集 `.tive` 文件（跳过 `.git`、`.optive`、`target`），解析为 `ModuleNode`；`resolve_dependencies` 解析模块间依赖；未指定 `--all-modules` 时只保留从入口可达的模块；`topological_order` 校验无环，`ready_waves` 生成并行波次；
 5. **按波次构建**：`build_wave` 在 `--jobs > 1` 且波次内多于一个模块时用 `std::thread::scope` 并行调用 `build_one`；`build_one` 计算导出、`source_digest`、`interface_digest`、`build_digest`，按第 3 步规则判断是否命中，否则调用 `compile_with_const_imports` 并（按需）`bc_cache::encode_program`；
-6. **写产物**：每个模块写 `modules/<object_id>.tivc`（若写 bytecode）与 `interfaces/<object_id>.tivi`（若写 interface）；写 `graph.json`（格式 1，含 compiler 版本与每个模块的接口摘要/依赖）；若 `--bundle` 写 `app.tivb`；若 `--exe` 写 `app(.exe)`；最后写 `state.json`（`BuildState { format: 1, artifacts }`）；
+6. **写产物**：每个模块写 `modules/<object_id>.tivc`（若写 bytecode）与 `interfaces/<object_id>.tivi`（若写 interface）；写 `graph.json`（格式 1，含 compiler 版本与每个模块的接口摘要/依赖）；若 `--bundle` 写 `app.tivb`；若 `--exe` 写 `app(.exe)`（单独 `--exe` 不写 `app.tivb`；两者都要时传 `--bundle --exe`）；最后写 `state.json`（`BuildState { format: 1, artifacts }`）；
 7. **原子提交**：`commit_build(&live, &staging)` 把旧 `live` 改名为 `build.prev-<pid>`，再把 staging 改名为 `live`，成功后删除备份；失败时清理 staging 并尝试恢复旧目录；最后打印 `Built N module(s), reused M; output <live>`（`--explain` 额外打印每模块 `BUILD`/`HIT`）。
 
 常用命令（在项目根目录，或把项目路径作为第一个位置参数）：
@@ -173,12 +175,15 @@ Optive build
 # 只生成模块接口（不生成字节码，也不能与 --bundle/--exe 同用）
 Optive build --emit interface
 
-# 生成 Bundle 并运行
+# 生成 Bundle 并运行（单独 --exe 不保留 app.tivb）
 Optive build --bundle
 Optive run .optive/build/app.tivb
 
-# 生成独立可执行（当前平台）
+# 生成独立可执行（当前平台；不保留 app.tivb）
 Optive build --exe --clean
+
+# 同时保留 Bundle 与独立可执行
+Optive build --bundle --exe
 
 # 增量构建解释与构建所有模块
 Optive build --explain
@@ -247,8 +252,11 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 - `is_natively_lowered` 覆盖常量、栈操作、返回、标签/跳转/`LoopCountdown`、`LoadFast`/`StoreFast`/若干融合快路径、算术/位/比较/逻辑运算、`CallSelf`、`CallGlobal`、`LoadGlobal`/`StoreGlobal`；其它可达指令（容器/结构体、部分调用形状等）在出现位置生成冷回退点（`Terminator::Bailout`），由解释器继续；
 - lowering 先做 CFG 可达性与栈深分析（汇合点栈深必须一致），循环头插入 `Safepoint`；所有守卫/helper/自调用失败都有对应字节码 PC 的 `DeoptPoint { pc, stack }`，回退时影子帧槽位与操作数栈快照即完整状态；
 - `JitIr` 的约定：vreg 只持有内联 `u64` 值（整数/布尔/none），JIT 帧内没有堆引用，因此 GC 不扫描 JIT 帧；跨块值通过溢出槽传递。
+- **直接 `range` 循环（代码生成）**：`for (x in range(...))` 在顶层或函数中，当 callee 可识别为 `std.math.range(...)`（或通过 `use std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器；三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错），其他 `for` 仍走通用迭代器协议。
 
-**脚本 OSR**：顶层简单脚本在循环采样变热后登记意图；`Vm::run` 只在入口（`pc == 0`）且 `script_jit_hot` 为真、尚未编译时调用 `maybe_compile_script()`，把当前脚本字节码复制为 `<script-osr>` 函数并 `compile_function`。因此**单次 `run()` 不会为 OSR 付编译成本**；复用 VM 的第二次 `run()` 才可能编译并进入 native；`load_program` 会使旧 OSR 产物失效（`script_jit = None` 等）。
+**脚本 OSR**：顶层简单脚本在循环采样变热后，不再等待下一次 `run()`；在下一个 `H_GOTO` 回跳点（循环头），`try_script_osr_at_loop_header()` 以当前循环头 PC 和操作数栈深调用 `maybe_compile_script_at(entry_pc, entry_depth)`，把脚本字节码复制为入口在循环头的 `<script-osr>` 函数并编译，随后 `try_jit_script_call_at()` 直接从当前解释器状态进入 native。支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环；首次 `run()` 内即可完成编译和进入（`compiled >= 1`、`enters >= 1`）。不进入循环的单次短脚本不会触发 OSR 编译；编译后的脚本在后续 `run()` 可复用已编译入口（从入口 `pc=0` 时）。`load_program` 会使旧 OSR 产物失效（`script_jit = None` 等）。
+
+**OSR 回退与复用**：native 在循环正常结束后的冷指令（如 `NewVar`、`CallGlobal`）回退时，`script_jit`、`script_jit_attempted`、`script_jit_hot` 被重置，后续新的顶层热循环可再次触发 OSR；若回退发生在循环体内部（`pc` 未越过回边），则保持 `attempted`，避免同一循环反复编译/回退。单线程且无其它就绪任务时，JIT safepoint 不再因 `should_timeslice_preempt` 直接回退，修正了串行 native 循环立即 bail 的问题。
 
 **进入与回退**：`call_value_ex` 对 `Value::Function` 在非调试、无关键字参数时先尝试 `try_jit_heavy_call`；轻量调用点也会优先进入已编译函数。`Compiled` 状态才 `enterable()`；`Deoptimized` 保留 `compiled` 元数据供回退物化但不再接受新调用。覆盖率激活（`coverage::attach`）时测试 `coverage_active_disables_native_entry` 要求 `stats.enters == 0`，即调试/覆盖率路径不进入 native。
 
@@ -258,7 +266,7 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 # 解释器参考结果与 Baseline/Auto 差分
 cargo test --locked --test jit_differential
 
-# 热点升级、OSR 推迟、回退停用与重载失效
+# 热点升级、循环头 OSR、回退停用与重载失效
 cargo test --locked --test jit_hotness
 
 # 观察事件（stderr；格式不是稳定协议）
@@ -268,6 +276,8 @@ Remove-Item Env:OPTIVE_JIT_TRACE
 ```
 
 （`jit_differential.rs` 在 `OPTIVE_JIT_TRACE` 存在时启用 `JitConfig.trace`；对 CLI 也可以设置同名变量后运行包含热点循环的 `.tive` 脚本。）
+
+脚本 OSR 相关事件包括 `jit_event=script_hot`、`jit_event=script_osr status=compiled`（或 `skip`/`unsupported reason=...`）、`jit_event=script_enter ...`，以及回退时的 `jit_event=bail name=<script-osr> ...`。
 
 `tests/jit_differential.rs` 在 `JitConfig { tier1_threshold: 8, loop_sample_threshold: 4, .. }` 下比较 `Off`、`Baseline`、`Auto` 的结果与错误：覆盖数值/循环/调用、精确大整数与有理数、异常/try、字符串/容器/闭包/生成器、结构体/方法、`conformance/*.tive`、溢出守卫回退、自递归帧链回退、控制流合并、安全点回退、全局读写 helper、`CallGlobal` IC、全局重绑定失效、M:N 并行 worker 结果、LoadGlobal IC 命中/失效、内联取模/除法快路径、一元与位运算边界等。修改 lowering/codegen 后至少跑它和 `jit_hotness`，并保持 `OPTIVE_JIT=off` 为稳定回退。
 
@@ -327,9 +337,9 @@ cargo run --locked --bin Optive -- build examples/standalone_hello --exe --clean
 
 - `artifact_validation` 的截断/变异用例全部不 panic，并且非法输入返回错误；
 - `semantic_differential` 中 `internal_format_identifiers_remain_one` 断言五个格式常量仍为 `1`；`module_build_and_bundle_preserve_initialization_and_exact_values` 比较普通运行、缓存运行与 Bundle 运行的 stdout 完全一致；
-- `jit_hotness` 覆盖热点升级、`Unsupported`、覆盖率禁用 native、脚本 OSR 推迟到下一次 `run()`、连续 8 次回退后 `Deoptimized`、成功返回清零连续计数、`load_program` 使 OSR 失效；
+- `jit_hotness` 覆盖热点升级、`Unsupported`、覆盖率禁用 native、脚本 OSR 在单次 `run()` 的循环头编译并进入 native（`script_osr_compiles_in_single_run_at_loop_header`）、连续 8 次回退后 `Deoptimized`、成功返回清零连续计数、`load_program` 使 OSR 失效；
 - `jit_differential` 中 `Off`/`Baseline`/`Auto` 对同一输入返回相同结果或相同错误文本，且 `jit_enters_native_code_and_bails_equivalently` 确认确实进入 native 并发生预期回退；
-- 构建后 `.optive/build/` 中存在 `modules/`、`interfaces/`、`graph.json`、`state.json`；使用 `--bundle` 时存在 `app.tivb`；使用 `--exe` 时存在 `app` 或 `app.exe`（取决于 runner 扩展名）。
+- 构建后 `.optive/build/` 中存在 `modules/`、`interfaces/`、`graph.json`、`state.json`；使用 `--bundle` 时存在 `app.tivb`；使用 `--exe` 时存在 `app` 或 `app.exe`（取决于 runner 扩展名）。单独 `--exe` 不保留 `app.tivb`；同时传 `--bundle --exe` 时两者都存在。
 
 完整门禁见[贡献指南](../contributing.md)与[测试指南](../testing.md)；`--ignored` 慢测试、并发 GC、Python 互操作与 fuzz 属于专项检查，不在默认 `cargo test` 中全部运行。
 
@@ -341,9 +351,10 @@ cargo run --locked --bin Optive -- build examples/standalone_hello --exe --clean
 - **改了字节码/接口/Bundle 编码却只改一边**：`encode`、`decode`、`validate`、`fuzz-corpus` 种子、`artifact_validation` 与 `semantic_differential` 都要同步；解码器必须对畸形输入返回错误而不是 panic。
 - **以为 Bundle `decode` 成功就安全可运行**：容器校验和只保证字节未被意外损坏；语义校验在 `BundleImage::validate`，入口字节码还要再经 `bc_cache::decode_program` 与 `Vm::load_program` 的 `validate_program`。
 - **在 `--exe` 里忘记 runner 语义**：不带 `--target` 时 runner 是当前 `Optive` 可执行文件；`--target` 会调用 `cargo build --release --bin Optive --target ...`，需要目标工具链与 `OPTIVE_RUNNER_MANIFEST_DIR`（或仓库 manifest 目录）可用；`--output` 只复制最终独立可执行产物。
+- **以为单独 `--exe` 会保留 `app.tivb`**：`--exe` 只额外产出独立可执行文件，不保留 Bundle；需要两者时显式传 `--bundle --exe`。
 - **把 JIT 日志格式当 API**：`OPTIVE_JIT_TRACE` 输出仅供诊断；测试应断言 `JitStats`、`JitFunctionState` 与差分结果。
 - **只跑 `Auto` 不看 `Off`**：JIT 改动必须与解释器结果、错误类型和副作用顺序一致；默认对照是 `OPTIVE_JIT=off`，不是只和旧版本对比。
-- **在单次 `run()` 上期待脚本 OSR**：当前设计是“本轮采样变热、下一次 `run()` 入口编译”，单次运行 `compiled == 0` 是预期行为（见 `script_osr_defers_compilation_to_next_run_entry`）。
+- **以为 OSR 只在第二次 `run()` 才发生，或以为单次短脚本也会编译**：首次 `run()` 中脚本采样变热后会在循环头按需编译一次并进入 native（见 `script_osr_compiles_in_single_run_at_loop_header`）；不进入循环的短脚本不会编译 OSR；编译后的脚本在后续 `run()` 从入口 `pc=0` 时可复用已编译入口。
 - **用不同机器的基准数字证明优化**：同一机器、同一 profile、明确 JIT/worker 配置、多次测量取中位数，并报告相对变化；不要把 `benches/README.md` 的历史绝对耗时当成本机基线。
 
 ## 练习

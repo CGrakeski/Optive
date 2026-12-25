@@ -9,7 +9,7 @@ Optive 是通用脚本语言，**默认以当前用户身份完整运行本地�
 - 当前用户可访问的文件系统；
 - 环境变量、子进程、标准输入输出；
 - 网络（`std.http`、`std.net` 等）；
-- C FFI（`extern`、`C.frompath`）与 Python 互操作；
+- C FFI（`extern`、`C.frompath`）与 Python 互操作（后者需另行构建 Python 后端，见[Python 双向互操作](python.md)）；
 - 模块导入与包加载。
 
 依赖代码（Git 或索引包）默认不继承宿主的网络、环境变量、进程与 FFI 权限。需要时由宿主显式放开，见下文。
@@ -37,6 +37,7 @@ Optive --sandbox=./third_party_app --allow-path ./data --no-network run ./third_
 说明：
 
 - `--sandbox` 的默认目录是当前工作目录；`Optive run <path>` 会切换 / 配置项目文件系统范围，依赖安装目录单独放行；
+- `--sandbox=DIR` 不会改变进程工作目录：脚本中的相对路径仍按 cwd 解析，只有落在 `DIR` 内的路径才被允许。例如 `--sandbox=./work` 时，写文件应使用 `work/out.txt`（或沙箱内绝对路径）；写 `out.txt` 会因路径在沙箱外而被拒绝；
 - `--allow-path` 只扩大文件访问范围，不会重新打开网络或 FFI；
 - `--no-network` 与 `--no-ffi` 可独立于 `--sandbox` 使用；
 - **FFI 与 Python 互操作属于原生代码边界**。允许它们后，原生库可以绕过解释器自身的文件系统、网络或进程限制；不要对不可信代码同时开放 FFI/Python 与敏感宿主资源；

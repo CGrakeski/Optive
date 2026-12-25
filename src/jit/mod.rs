@@ -371,7 +371,17 @@ impl JitFunction {
 pub fn compile_function(
     func: &crate::opcode::FunctionObject,
 ) -> Result<Arc<CompiledFunction>, Unsupported> {
-    let ir = lower::lower_function(func)?;
+    compile_function_at(func, func.entry_pc, 0, false)
+}
+
+/// 从指定入口 PC 与入口操作数栈深度编译（用于循环头 OSR）。
+pub fn compile_function_at(
+    func: &crate::opcode::FunctionObject,
+    entry_pc: usize,
+    entry_depth: u32,
+    seed_locals: bool,
+) -> Result<Arc<CompiledFunction>, Unsupported> {
+    let ir = lower::lower_function_at(func, entry_pc, entry_depth, seed_locals)?;
     let ir = Arc::new(ir);
     match codegen::compile_ir(Arc::clone(&ir)) {
         Ok(compiled) => Ok(Arc::new(compiled)),

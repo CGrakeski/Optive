@@ -34,13 +34,15 @@
 | --- | --- |
 | `--explain` | 输出构建过程说明 |
 | `--clean` | 清理后再构建 |
-| `--bundle` | 产出 `.tivb` 容器 |
-| `--exe` | 产出平台自包含可执行程序 |
+| `--bundle` | 额外产出 `.optive/build/app.tivb` Bundle 容器 |
+| `--exe` | 额外产出平台自包含可执行程序（`.optive/build/app` 或 `app.exe`）；单独使用不保留 `app.tivb` |
 | `--target TARGET` | 传给 Cargo 的目标三元组或自定义 target JSON |
 | `--output PATH` | 指定输出路径 |
 | `--all-modules` | 构建所有模块（默认从入口可达模块） |
 | `--jobs N` / `--jobs=N` | 并行构建任务数 |
 | `--emit bytecode\|interface\|all` | 输出 `.tivc` 字节码或 `.tivi` 模块接口等中间产物 |
+
+`--bundle` 与 `--exe` 互不隐含：单独 `--bundle` 只额外保留 `app.tivb`；单独 `--exe` 只额外产出独立可执行文件，**不保留** `app.tivb`；需要同时得到两者时请同时传 `--bundle --exe`。`--target` 与 `--output` 只能与 `--exe` 同用。
 
 ## 依赖与包索引
 
@@ -76,6 +78,8 @@
 
 默认情况下本地脚本拥有本机文件系统、进程、网络与模块导入能力；依赖代码则默认受限。运行第三方代码时建议至少使用 `--sandbox`，更多说明见[安全与能力边界](security.md)。
 
+`--sandbox=DIR` 不改变进程工作目录：脚本中的相对路径仍按 cwd 解析，只有位于 `DIR` 内的路径才可访问。例如 `--sandbox=./work` 时，写文件应使用 `work/out.txt`，而不是 `out.txt`。
+
 ## 工具与编辑器集成
 
 | 命令 | 作用 |
@@ -84,6 +88,8 @@
 | `Optive dap` | 调试适配器（stdio DAP）：断点、单步、变量、纤程等 |
 | `Optive custom ...` | 管理定制包（界面文案、异常 gloss、帮助文本等） |
 | `--python PATH` / `OPTIVE_PYTHON` | 为 Python 互操作选择 CPython 解释器 |
+
+Python 互操作还需要单独构建的 `optive-python` 后端；单文件 release CLI 不包含该后端，普通 CLI 首次调用会报 `Python backend is not installed`。构建方式、`OPTIVE_PYTHON_BACKEND` 与排错见[Python 双向互操作](python.md)。
 
 使用 `OPTIVE_CUSTOM=a,b` 可覆盖激活的定制包链。定制包格式见 `examples/custom/zh-CN/Custom.toml`。
 

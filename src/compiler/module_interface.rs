@@ -582,6 +582,7 @@ fn canonical_key(key: &ValueKey) -> (u8, String) {
         ValueKey::NumInt(value) => (1, value.to_string()),
         ValueKey::NumRat(n, d) => (1, format!("{n}/{d}")),
         ValueKey::Text(value) => (2, value.clone()),
+        ValueKey::Variant(_) => (3, crate::value::value_key_to_value(key).display_string()),
     }
 }
 

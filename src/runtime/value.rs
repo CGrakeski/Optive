@@ -2,6 +2,7 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use crate::Result;
@@ -17,7 +18,7 @@ mod objects;
 mod ops;
 
 pub(crate) use hash::args_join_space_in_vm;
-pub use hash::{args_join_space, expect_i64, hash_value, value_key_to_value};
+pub use hash::{args_join_space, expect_i64, hash_value, value_key_to_value, variant_key_to_value};
 pub use iter::{value_to_iterable, value_to_iterator_shared};
 pub use num::number_literal;
 pub(crate) use num::{int_value, neg_num, valid_number_body};
@@ -398,7 +399,7 @@ pub struct TypeSpecData {
     pub args: Vec<Value>,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub enum ValueKey {
     Bool(bool),
     NumInt(BigInt),
@@ -406,6 +407,209 @@ pub enum ValueKey {
     /// 值收敛成整数，因此 `1/3` 与 `2/6`、`1` 与 `1/1` 会映射到同一个 key。
     NumRat(BigInt, BigInt),
     Text(String),
+    /// 结构化 variant 键：定位于同一 variant 定义、case、泛型参数与可哈希 payload 快照。
+    Variant(Arc<VariantKey>),
+}
+
+/// `ValueKey::Variant` 的不可变快照，避免之后修改 case 字段破坏字典/集合键。
+#[derive(Clone)]
+pub struct VariantKey {
+    pub(super) kind: VariantKeyKind,
+}
+
+#[derive(Clone)]
+pub(super) enum VariantKeyKind {
+    /// 语言中 `Variant.Case(...)` 直接产生的内部 case 结构体值。
+    CaseStruct {
+        def: Arc<StructDef>,
+        generic_args: Vec<VariantFieldKey>,
+        fields: Vec<VariantFieldKey>,
+    },
+    /// 外层 `Variant(case_value)` 包装（`Value::Variant`）。
+    Wrapped {
+        inst_name: String,
+        def: Arc<VariantDef>,
+        case_idx: usize,
+        generic_args: Vec<VariantFieldKey>,
+        payload: VariantPayloadKey,
+    },
+}
+
+#[derive(Clone)]
+pub(super) enum VariantPayloadKey {
+    /// variant 自身的内部 case 结构体：结构上按字段比较，不是普通 struct 身份。
+    Case {
+        case_def: Arc<StructDef>,
+        generic_args: Vec<VariantFieldKey>,
+        fields: Vec<VariantFieldKey>,
+    },
+    /// 由 Rust 侧 `wrap_variant` 构造的非 case-struct payload（语言内构造器始终走 Case）。
+    Value(VariantFieldKey),
+}
+
+/// 可作为 variant payload 的不可变哈希键。覆盖 `hash_value` 支持的标量、字节、
+/// 元组与嵌套 variant；列表/字典/集合/普通 struct/函数等不会进入此类型。
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum VariantFieldKey {
+    None,
+    Bool(bool),
+    NumInt(BigInt),
+    NumRat(BigInt, BigInt),
+    Text(String),
+    Bytes(Arc<Vec<u8>>),
+    Tuple(Arc<[VariantFieldKey]>),
+    Variant(Arc<VariantKey>),
+    TypeRef(String),
+    TypeSpec(String, Arc<[VariantFieldKey]>),
+}
+
+impl PartialEq for VariantKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.kind, &other.kind) {
+            (
+                VariantKeyKind::CaseStruct {
+                    def: left,
+                    generic_args: left_args,
+                    fields: left_fields,
+                },
+                VariantKeyKind::CaseStruct {
+                    def: right,
+                    generic_args: right_args,
+                    fields: right_fields,
+                },
+            ) => Arc::ptr_eq(left, right) && left_args == right_args && left_fields == right_fields,
+            (
+                VariantKeyKind::Wrapped {
+                    def: left,
+                    case_idx: left_case,
+                    generic_args: left_args,
+                    payload: left_payload,
+                    ..
+                },
+                VariantKeyKind::Wrapped {
+                    def: right,
+                    case_idx: right_case,
+                    generic_args: right_args,
+                    payload: right_payload,
+                    ..
+                },
+            ) => {
+                Arc::ptr_eq(left, right)
+                    && left_case == right_case
+                    && left_args == right_args
+                    && left_payload == right_payload
+            }
+            _ => false,
+        }
+    }
+}
+
+impl Eq for VariantKey {}
+
+impl Hash for VariantKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // 身份比较用 Arc 指针，但哈希用定义名：相等键必同名，且保持确定性。
+        match &self.kind {
+            VariantKeyKind::CaseStruct {
+                def,
+                generic_args,
+                fields,
+            } => {
+                0u8.hash(state);
+                def.name.hash(state);
+                generic_args.hash(state);
+                fields.hash(state);
+            }
+            VariantKeyKind::Wrapped {
+                def,
+                case_idx,
+                generic_args,
+                payload,
+                ..
+            } => {
+                1u8.hash(state);
+                def.name.hash(state);
+                case_idx.hash(state);
+                generic_args.hash(state);
+                payload.hash(state);
+            }
+        }
+    }
+}
+
+impl PartialEq for VariantPayloadKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Case {
+                    case_def: left,
+                    generic_args: left_args,
+                    fields: left_fields,
+                },
+                Self::Case {
+                    case_def: right,
+                    generic_args: right_args,
+                    fields: right_fields,
+                },
+            ) => Arc::ptr_eq(left, right) && left_args == right_args && left_fields == right_fields,
+            (Self::Value(left), Self::Value(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for VariantPayloadKey {}
+
+impl Hash for VariantPayloadKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Case {
+                case_def,
+                generic_args,
+                fields,
+            } => {
+                0u8.hash(state);
+                case_def.name.hash(state);
+                generic_args.hash(state);
+                fields.hash(state);
+            }
+            Self::Value(value) => {
+                1u8.hash(state);
+                value.hash(state);
+            }
+        }
+    }
+}
+
+impl PartialEq for ValueKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Bool(left), Self::Bool(right)) => left == right,
+            (Self::NumInt(left), Self::NumInt(right)) => left == right,
+            (Self::NumRat(ln, ld), Self::NumRat(rn, rd)) => ln == rn && ld == rd,
+            (Self::Text(left), Self::Text(right)) => left == right,
+            (Self::Variant(left), Self::Variant(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for ValueKey {}
+
+impl Hash for ValueKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Bool(value) => value.hash(state),
+            Self::NumInt(value) => value.hash(state),
+            Self::NumRat(numer, denom) => {
+                numer.hash(state);
+                denom.hash(state);
+            }
+            Self::Text(value) => value.hash(state),
+            Self::Variant(value) => value.hash(state),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -483,6 +687,12 @@ pub struct StructInstance {
     pub def: Arc<StructDef>,
     pub slots: SyncCell<Vec<Value>>,
     pub generic_args: Vec<Value>,
+}
+
+/// variant case 的内部结构体名由 `Variant\u{1f}Case` 组成；普通用户 struct 不含该分隔符。
+#[must_use]
+pub(crate) fn is_variant_case_def(def: &StructDef) -> bool {
+    def.name.contains('\u{1f}')
 }
 
 #[cfg(test)]

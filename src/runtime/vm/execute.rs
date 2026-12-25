@@ -105,6 +105,12 @@ impl Vm {
                         }
                         continue 'outer;
                     }
+                    HotFlow::ScriptOsr => {
+                        if let Some(result) = self.try_script_osr_at_loop_header() {
+                            return result.map(|value| InterpreterResult::Value(Some(value)));
+                        }
+                        continue 'outer;
+                    }
                     HotFlow::Cold => {
                         if let Err(e) = self.step() {
                             if self.handle_or_promote_error(&e)? {
@@ -1305,43 +1311,72 @@ impl Vm {
                 self.iterators.push(ActiveIter { state: rc });
             }
             StepAction::IterNext => {
-                let state = self
+                let active = self
                     .iterators
                     .last()
-                    .ok_or_else(|| RuntimeError::msg("no iterator"))?
-                    .state
-                    .clone();
-                match self.advance_iterator(&state) {
-                    Ok(Some(val)) => {
-                        // Channel.recv 等在任务内阻塞：挂起并重试 IterNext，勿把哨兵 none 当元素。
-                        if self.block_suspend {
-                            self.block_suspend = false;
-                            if self.pc > 0 {
-                                self.pc -= 1;
-                            }
-                            self.pending_suspend = true;
-                            return Ok(());
+                    .ok_or_else(|| RuntimeError::msg("no iterator"))?;
+                // Integer range 是 for 循环最常见的形态；直接推进共享游标，
+                // 省去每轮的 Arc clone 与完整的迭代器协议分发。
+                let range_next = {
+                    let mut borrowed = active.state.borrow_mut();
+                    if let IteratorKind::Range {
+                        current,
+                        stop,
+                        step,
+                    } = &mut borrowed.kind
+                    {
+                        if (*step > 0 && *current >= *stop) || (*step < 0 && *current <= *stop) {
+                            Some(None)
+                        } else {
+                            let value = *current;
+                            *current = current.checked_add(*step).unwrap_or(*stop);
+                            Some(Some(value))
                         }
-                        self.push_value(val);
-                        self.push_bool(true);
+                    } else {
+                        None
                     }
-                    Ok(None) => {
-                        if self.block_suspend {
-                            self.block_suspend = false;
-                            if self.pc > 0 {
-                                self.pc -= 1;
-                            }
-                            self.pending_suspend = true;
-                            return Ok(());
-                        }
+                };
+                if let Some(next) = range_next {
+                    if let Some(value) = next {
+                        self.push_value(Value::Num(Num::Small(value)));
+                        self.push_bool(true);
+                    } else {
                         self.push_bool(false);
                     }
-                    Err(e) => {
-                        if e.kind() == crate::error::ExceptionKind::StopIteration {
-                            self.push_bool(false);
-                            return Ok(());
+                } else {
+                    let state = active.state.clone();
+                    match self.advance_iterator(&state) {
+                        Ok(Some(val)) => {
+                            // Channel.recv 等在任务内阻塞：挂起并重试 IterNext，勿把哨兵 none 当元素。
+                            if self.block_suspend {
+                                self.block_suspend = false;
+                                if self.pc > 0 {
+                                    self.pc -= 1;
+                                }
+                                self.pending_suspend = true;
+                                return Ok(());
+                            }
+                            self.push_value(val);
+                            self.push_bool(true);
                         }
-                        return Err(e);
+                        Ok(None) => {
+                            if self.block_suspend {
+                                self.block_suspend = false;
+                                if self.pc > 0 {
+                                    self.pc -= 1;
+                                }
+                                self.pending_suspend = true;
+                                return Ok(());
+                            }
+                            self.push_bool(false);
+                        }
+                        Err(e) => {
+                            if e.kind() == crate::error::ExceptionKind::StopIteration {
+                                self.push_bool(false);
+                                return Ok(());
+                            }
+                            return Err(e);
+                        }
                     }
                 }
             }

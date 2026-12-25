@@ -1327,6 +1327,9 @@ impl Vm {
                     self.set_hot_error(RuntimeError::cancelled("timeout"));
                     return HotFlow::Fail;
                 }
+                if self.jit.script_jit_hot && !self.jit.script_jit_attempted {
+                    return HotFlow::ScriptOsr;
+                }
                 HotFlow::Cont
             }
             H_LOOP_COUNTDOWN => {

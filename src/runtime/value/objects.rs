@@ -507,6 +507,22 @@ impl ValueKey {
                 }
             }
             Value::Text(s) => Ok(Self::Text(s.clone())),
+            Value::Variant(inst) => {
+                let key = super::hash::variant_key_from_value(
+                    inst,
+                    &mut std::collections::HashSet::new(),
+                )
+                .map_err(RuntimeError::type_err)?;
+                Ok(Self::Variant(Arc::new(key)))
+            }
+            Value::Struct(inst) if is_variant_case_def(&inst.def) => {
+                let key = super::hash::case_struct_key_from_value(
+                    inst,
+                    &mut std::collections::HashSet::new(),
+                )
+                .map_err(RuntimeError::type_err)?;
+                Ok(Self::Variant(Arc::new(key)))
+            }
             other => Err(RuntimeError::type_err(format!(
                 "unhashable type: {}",
                 other.type_name()

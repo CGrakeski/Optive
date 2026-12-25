@@ -235,7 +235,7 @@ fn std_iter_cycle_take_fold() {
     assert_text(
         r#"
 use std.iter.{ cycle, take, fold, repeat, to_list }
-str(to_list(take(cycle([1, 2]), 5))) + str(fold(do(a, b) { return a + b }, 0, [1, 2, 3])) + str(to_list(repeat("x", 3)))
+str(to_list(take(cycle([1, 2]), 5))) + str(fold([1, 2, 3], 0, do(a, b) { return a + b })) + str(to_list(repeat("x", 3)))
 "#,
         "[1, 2, 1, 2, 1]6[\"x\", \"x\", \"x\"]",
     );
@@ -247,7 +247,7 @@ fn std_iter_enumerate_chain_lazy() {
         r#"
 use std.iter.{ enumerate, chain, take, map, to_list }
 use std.math.{ range }
-str(to_list(enumerate(["a", "b"]))) + str(to_list(chain([1], range(2, 4)))) + str(to_list(take(map(do(x) { return x * 10 }, range(100)), 2)))
+str(to_list(enumerate(["a", "b"]))) + str(to_list(chain([1], range(2, 4)))) + str(to_list(take(map(range(100), do(x) { return x * 10 }), 2)))
 "#,
         "[[0, \"a\"], [1, \"b\"]][1, 2, 3][0, 10]",
     );

@@ -87,6 +87,8 @@ pub struct Generator {
     block_declared: HashSet<String>,
     /// 嵌套闭包引用到的自由名；与 `block_declared` 交集决定顶层块内绑定的提升。
     escaped_block_names: HashSet<String>,
+    /// `use std.math.{ range [as alias] }` 引入的 range 本地别名。
+    std_range_aliases: HashSet<String>,
     const_context: Arc<crate::compiler::const_eval::ConstContext>,
 }
 
@@ -170,6 +172,7 @@ impl Generator {
             block_shadows: Vec::new(),
             block_declared: HashSet::new(),
             escaped_block_names: HashSet::new(),
+            std_range_aliases: HashSet::new(),
             const_context: Arc::new(crate::compiler::const_eval::ConstContext::default()),
         }
     }
@@ -370,6 +373,11 @@ impl Generator {
 
     fn emit_bind_name_flags(&mut self, name: &str, is_const: bool) {
         if self.current_func.is_some() && self.local_slots.is_some() {
+            if self.block_depth > 0
+                && let Some(set) = self.block_shadows.last_mut()
+            {
+                set.insert(name.to_string());
+            }
             let slot = self.ensure_local_slot(name);
             self.codegen.emit(Instruction::BindFast {
                 slot,
@@ -422,6 +430,22 @@ impl Generator {
 
     fn emit_load_name(&mut self, name: &str) {
         if self.current_func.is_some() {
+            if self.block_depth > 0
+                && !self
+                    .block_shadows
+                    .last()
+                    .is_some_and(|set| set.contains(name))
+                && (self
+                    .local_slots
+                    .as_ref()
+                    .is_some_and(|slots| slots.contains_key(name))
+                    || self.captured_names.contains(name))
+            {
+                // 当前块未声明该名：它属于外层函数帧。按名读取，由 VM 从内
+                // 向外查找，而不是误读当前块帧里同号的空槽位。
+                self.codegen.emit(Instruction::Load(name.to_string()));
+                return;
+            }
             let local_binding = self
                 .local_slots
                 .as_ref()
@@ -516,6 +540,22 @@ impl Generator {
 
     fn emit_store_name(&mut self, name: &str) {
         if self.current_func.is_some() {
+            if self.block_depth > 0
+                && !self
+                    .block_shadows
+                    .last()
+                    .is_some_and(|set| set.contains(name))
+                && (self
+                    .local_slots
+                    .as_ref()
+                    .is_some_and(|slots| slots.contains_key(name))
+                    || self.captured_names.contains(name))
+            {
+                // 当前块未声明该名：按名写入外层帧（并透过 Cell 回写调用方），
+                // 而不是写进当前块帧里同号的空槽位。
+                self.codegen.emit(Instruction::Store(name.to_string()));
+                return;
+            }
             if let Some(slots) = &self.local_slots
                 && let Some(&slot) = slots.get(name)
             {
@@ -620,13 +660,68 @@ impl Generator {
     }
 
     fn compile_prepared(mut self, program: &Program) -> Result<CompiledProgram> {
+        self.std_range_aliases.clear();
+        for located in &program.stmts {
+            match &located.stmt {
+                Stmt::Use { module, items } => {
+                    let std_math = matches!(
+                        module,
+                        ModuleRef::Qualified(parts)
+                            if parts.len() == 2 && parts[0] == "std" && parts[1] == "math"
+                    );
+                    for item in items {
+                        let bind = item.alias.clone().unwrap_or_else(|| item.name.clone());
+                        if std_math && item.name == "range" {
+                            self.std_range_aliases.insert(bind);
+                        } else {
+                            self.std_range_aliases.remove(&bind);
+                        }
+                    }
+                }
+                Stmt::Import { path, alias, .. } => {
+                    let bind = alias
+                        .clone()
+                        .unwrap_or_else(|| path.rsplit('.').next().unwrap_or(path).to_string());
+                    self.std_range_aliases.remove(&bind);
+                }
+                Stmt::VarDecl { name, .. }
+                | Stmt::FuncDecl { name, .. }
+                | Stmt::FriendFuncDecl { name, .. }
+                | Stmt::StructDecl { name, .. }
+                | Stmt::EnumDecl { name, .. }
+                | Stmt::VariantDecl { name, .. }
+                | Stmt::ProtocolDecl { name, .. }
+                | Stmt::MacroDecl { name, .. } => {
+                    self.std_range_aliases.remove(name);
+                }
+                Stmt::DestructDecl { pattern, .. } => {
+                    for name in destruct_bound_names(pattern) {
+                        self.std_range_aliases.remove(&name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut assigned_names = HashSet::new();
+        collect_assigned_names(&program.stmts, &mut assigned_names);
+        for name in assigned_names {
+            self.std_range_aliases.remove(&name);
+        }
         // quote/snippet 用 block_depth 走名字 Load/Store，不要改成脚本快局部。
-        let unescaped = if self.block_depth == 0 {
+        let mut unescaped = if self.block_depth == 0 {
             self.escaped_block_names = free_vars::nested_callable_free_names(program);
             free_vars::unescaped_script_var_names(program)
         } else {
             Vec::new()
         };
+        if !unescaped.is_empty() {
+            // 运行期宏的 token 实参不参与静态自由变量分析，但展开后会直接
+            // 读写调用方绑定（如 `run{ flag = 123 }`）。这类名字若被分配
+            // 脚本快局部槽，eval 帧写的是脚本全局/捕获副本，调用方槽位读不到
+            // 更新；把它们留在脚本全局表，赋值才能与直接模板一致。
+            let macro_names = macro_argument_identifiers(program);
+            unescaped.retain(|name| !macro_names.contains(name));
+        }
         if !unescaped.is_empty() {
             let mut slots = HashMap::new();
             for (i, name) in unescaped.iter().enumerate() {
@@ -941,6 +1036,28 @@ impl Default for Generator {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// 收集程序所有运行期宏调用 token 中的标识符名。
+fn macro_argument_identifiers(program: &Program) -> HashSet<String> {
+    struct Collect<'a>(&'a mut HashSet<String>);
+    impl crate::frontend::visit::VisitMut for Collect<'_> {
+        fn expr(&mut self, expr: &mut Expr) {
+            if let ExprKind::MacroCall { tokens, .. } = &expr.kind {
+                for token in tokens {
+                    if matches!(token.kind, crate::frontend::token::TokenKind::Identifier) {
+                        self.0.insert(token.value.clone());
+                    }
+                }
+            }
+            crate::frontend::visit::walk_expr(self, expr);
+        }
+    }
+    let mut scan = program.clone();
+    let mut names = HashSet::new();
+    let mut collector = Collect(&mut names);
+    crate::frontend::visit::block(&mut collector, &mut scan.stmts);
+    names
 }
 
 #[cfg(test)]

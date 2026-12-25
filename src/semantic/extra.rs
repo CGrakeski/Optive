@@ -48,14 +48,33 @@ pub(super) fn walk_block_extra(
 
 fn check_duplicate_block_bindings(stmts: &Block, diags: &mut Vec<Diagnostic>) {
     let mut seen = HashSet::new();
+    // Names currently bound by a `use`/`import`. Re-exporting the same name from
+    // another import is allowed (the later import wins, matching VM binding),
+    // while any other duplicate declaration is still reported as before.
+    let mut import_bound = HashSet::new();
     for located in stmts {
+        let is_import = matches!(&located.stmt, Stmt::Use { .. } | Stmt::Import { .. });
         for name in statement_binding_names(&located.stmt) {
-            if !seen.insert(name.clone()) {
+            let duplicate = if is_import {
+                seen.contains(&name) && !import_bound.contains(&name)
+            } else {
+                seen.contains(&name)
+            };
+            if !is_import {
+                // A non-import declaration takes ownership of the name again.
+                import_bound.remove(&name);
+            }
+            if duplicate {
                 diags.push((
                     located.line,
                     located.column,
                     format!("duplicate binding `{name}` in the same scope"),
                 ));
+            } else {
+                seen.insert(name.clone());
+                if is_import {
+                    import_bound.insert(name);
+                }
             }
         }
     }

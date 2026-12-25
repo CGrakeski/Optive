@@ -253,7 +253,7 @@ struct Count {
     }
 }
 use std.iter.{ to_list, map, take }
-str(to_list(Count(0, 3))) + str(to_list(take(map(do(x) { return x * 10 }, Count(1, 4)), 2)))
+str(to_list(Count(0, 3))) + str(to_list(take(map(Count(1, 4), do(x) { return x * 10 }), 2)))
 "#,
         "[0, 1, 2][10, 20]",
     );

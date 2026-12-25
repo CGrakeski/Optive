@@ -103,8 +103,14 @@ impl Vm {
         let became_hot = match current {
             Some(ref func) => func.jit.sample(pc, self.jit.config.loop_sample_threshold),
             None => {
+                if self.jit.script_jit_attempted {
+                    return;
+                }
                 // 顶层脚本变热：只登记意图，编译推迟到下一次 run() 入口（pc==0）。
                 // 采样点 pc 已在循环中途，本轮 run 无法再切入 native，此刻编译纯属浪费。
+                if self.jit.config.trace && !self.jit.script_jit_hot {
+                    eprintln!("jit_event=script_hot pc={pc}");
+                }
                 self.jit.script_jit_hot = true;
                 return;
             }
@@ -120,29 +126,56 @@ impl Vm {
     /// 顶层脚本 OSR：热循环采样后把整个脚本合成一个无参函数编译一次。
     /// 只接受没有用户调用/异常/生成器的简单脚本，回退时只有单帧，便于物化。
     pub(super) fn maybe_compile_script(&mut self) {
+        self.maybe_compile_script_at(0, 0);
+    }
+
+    /// 从指定循环头 PC/入口栈深编译脚本 OSR。
+    pub(super) fn maybe_compile_script_at(&mut self, entry_pc: usize, entry_depth: u32) -> bool {
         if self.jit.script_jit_attempted || !self.jit_entry_allowed() {
-            return;
+            return false;
         }
         self.jit.script_jit_attempted = true;
-        if self.code.iter().any(|ins| {
-            matches!(
-                ins,
-                Instruction::Call { .. }
-                    | Instruction::CallGlobal { .. }
-                    | Instruction::CallSelf { .. }
-                    | Instruction::Throw
-                    | Instruction::Rethrow
-                    | Instruction::EnterTry { .. }
-                    | Instruction::Snap
-            )
-        }) {
-            return;
+        let rejected = if entry_pc == 0 {
+            self.code.iter().any(|ins| {
+                matches!(
+                    ins,
+                    Instruction::Call { .. }
+                        | Instruction::CallGlobal { .. }
+                        | Instruction::CallSelf { .. }
+                        | Instruction::Throw
+                        | Instruction::Rethrow
+                        | Instruction::EnterTry { .. }
+                        | Instruction::Snap
+                )
+            })
+        } else {
+            // 循环头 OSR 允许普通 Call / 内建 CallGlobal 作为单帧冷回退；
+            // 若 CallGlobal 当前已指向已编译 native 用户函数，则可能产生嵌套
+            // native 帧回退，保守拒绝本次 OSR。
+            self.code.iter().any(|ins| match ins {
+                Instruction::CallGlobal { global_idx, .. } => matches!(
+                    self.load_script_global_in(None, *global_idx),
+                    Ok(Value::Function(func)) if func.jit.entry_compiled().is_some()
+                ),
+                Instruction::CallSelf { .. }
+                | Instruction::Throw
+                | Instruction::Rethrow
+                | Instruction::EnterTry { .. }
+                | Instruction::Snap => true,
+                _ => false,
+            })
+        };
+        if rejected {
+            if self.jit.config.trace {
+                eprintln!("jit_event=script_osr status=skip reason=unsupported-opcode");
+            }
+            return false;
         }
         let mut body = self.code.as_ref().clone();
         body.push(Instruction::Ret);
         let n = body.len();
         let mut func = FunctionObject::new("<script-osr>", Vec::new(), body);
-        func.entry_pc = 0;
+        func.entry_pc = entry_pc;
         func.frame_slots = self.script_frame_slots;
         func.fast_locals = self.script_frame_slots;
         func.hot_call_argc = 0;
@@ -151,7 +184,7 @@ impl Vm {
         func.line_map = Arc::new(vec![0; n]);
         func.column_map = Arc::new(vec![0; n]);
         let func = Arc::new(func);
-        match crate::jit::compile_function(&func) {
+        match crate::jit::compile_function_at(&func, entry_pc, entry_depth, entry_pc > 0) {
             Ok(compiled) => {
                 func.jit.install_compiled(compiled);
                 self.jit.script_jit = Some(func);
@@ -160,11 +193,13 @@ impl Vm {
                 if self.jit.config.trace {
                     eprintln!("jit_event=script_osr status=compiled");
                 }
+                true
             }
             Err(reason) => {
                 if self.jit.config.trace {
                     eprintln!("jit_event=script_osr status=unsupported reason={reason}");
                 }
+                false
             }
         }
     }
@@ -172,21 +207,83 @@ impl Vm {
     /// 尝试从顶层脚本入口进入 native；未编译或状态不可内联时返回 `None`，
     /// 让解释器照常执行。回退时恢复脚本快局部与操作数栈后继续解释。
     pub(super) fn try_jit_script_call(&mut self) -> Option<Result<Value>> {
-        if !self.jit_entry_allowed() || self.pc != 0 {
+        self.try_jit_script_call_at(0, 0)
+    }
+
+    /// 尝试在指定循环头（含入口栈深）进入已编译的脚本 OSR。
+    pub(super) fn try_jit_script_call_at(
+        &mut self,
+        entry_pc: usize,
+        entry_depth: u32,
+    ) -> Option<Result<Value>> {
+        if !self.jit_entry_allowed() || self.pc != entry_pc {
             return None;
         }
         let func = self.jit.script_jit.clone()?;
-        let compiled = func.jit.entry_compiled()?.clone();
+        if func.entry_pc != entry_pc {
+            if self.jit.config.trace {
+                eprintln!(
+                    "jit_event=script_enter_skip reason=entry func={} want={entry_pc}",
+                    func.entry_pc
+                );
+            }
+            return None;
+        }
+        let Some(compiled) = func.jit.entry_compiled().cloned() else {
+            if self.jit.config.trace {
+                eprintln!("jit_event=script_enter_skip reason=not_compiled");
+            }
+            return None;
+        };
         let slots = self.script_frame_slots;
-        if slots > compiled.frame_slots as usize {
+        let frame_slots = compiled.frame_slots as usize;
+        if slots > frame_slots || self.stack_sp != entry_depth as usize {
+            if self.jit.config.trace {
+                eprintln!(
+                    "jit_event=script_enter_skip reason=shape slots={slots} frame_slots={frame_slots} sp={} depth={entry_depth}",
+                    self.stack_sp
+                );
+            }
             return None;
         }
         if !self.jit_prepare_scratch(&compiled, 0, 1) {
+            if self.jit.config.trace {
+                eprintln!("jit_event=script_enter_skip reason=scratch");
+            }
             return None;
         }
+        let mut non_inline: Vec<(usize, StackVal)> = Vec::new();
         for i in 0..slots {
-            let jv = self.script_fast_slot(i).and_then(stackval_to_jitval)?;
+            let jv = match self.script_fast_slot(i) {
+                Some(sv) => match stackval_to_jitval(sv) {
+                    Some(jv) => jv,
+                    None => {
+                        // 模块/容器等不可内联值不参与 native 热循环；先以
+                        // JIT_NONE 占位，回退时若该槽未被 native 改写则恢复原值。
+                        non_inline.push((i, sv.clone()));
+                        crate::jit::values::JIT_NONE
+                    }
+                },
+                // 未激活/尚未分配的脚本槽在解释器里也等价于 Empty。
+                None => crate::jit::values::JIT_NONE,
+            };
             self.jit.scratch.frames[i] = jv;
+        }
+        for i in 0..entry_depth as usize {
+            let Some(jv) = stackval_to_jitval(&self.stack[i]) else {
+                if self.jit.config.trace {
+                    eprintln!("jit_event=script_enter_skip reason=stack slot={i}");
+                }
+                return None;
+            };
+            self.jit.scratch.frames[frame_slots + i] = jv;
+        }
+        self.jit.scratch.lens[0] = u64::from(entry_depth);
+        if self.jit.config.trace {
+            eprintln!(
+                "jit_event=script_enter entry={entry_pc} depth={entry_depth} slots={slots} frames={:?}",
+                &self.jit.scratch.frames[..frame_slots + entry_depth as usize]
+            );
         }
         self.jit_set_frame_env(0, None);
         self.jit.enters = self.jit.enters.saturating_add(1);
@@ -214,7 +311,15 @@ impl Vm {
                     if i >= slots {
                         break;
                     }
-                    self.lw_slots[i] = jitval_to_stackval(jv)?;
+                    if let Some((_, original)) = non_inline.iter().find(|(slot, _)| *slot == i) {
+                        self.lw_slots[i] = if jv == crate::jit::values::JIT_NONE {
+                            original.clone()
+                        } else {
+                            jitval_to_stackval(jv)?
+                        };
+                    } else {
+                        self.lw_slots[i] = jitval_to_stackval(jv)?;
+                    }
                 }
                 self.op_clear();
                 for jv in stack {
@@ -222,12 +327,49 @@ impl Vm {
                 }
                 self.pc = pc;
                 self.record_jit_bail(&func, pc);
+                // 如果 native 段是在循环正常结束后的冷指令处回退（pc 越过回边），
+                // 允许后续新的顶层热循环再次触发循环头 OSR；若在循环体内部回退，
+                // 则保持 attempted，避免同一循环反复编译/回退。
+                let backedge = func
+                    .body
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, ins)| {
+                        matches!(ins, Instruction::Goto(target) if *target == entry_pc && *index >= entry_pc)
+                    })
+                    .map(|(index, _)| index)
+                    .max();
+                if entry_pc > 0 && backedge.is_some_and(|backedge| pc > backedge) {
+                    self.jit.script_jit = None;
+                    self.jit.script_jit_attempted = false;
+                    self.jit.script_jit_hot = false;
+                }
                 None
             }
             JitInvokeOutcome::Corrupt(message) => Some(Err(RuntimeError::msg(format!(
                 "jit internal error: {message}"
             )))),
         }
+    }
+
+    /// 一次性脚本的循环头 OSR：采样后在 `H_GOTO` 回跳点编译并进入 native。
+    /// 入口深度直接取当前解释器操作数栈深，避免对任意前缀做栈分析。
+    pub(super) fn try_script_osr_at_loop_header(&mut self) -> Option<Result<Value>> {
+        if !self.jit.script_jit_hot
+            || self.jit.script_jit_attempted
+            || self.current_code_function().is_some()
+            || !self.jit_entry_allowed()
+        {
+            return None;
+        }
+        let entry_pc = self.pc;
+        let entry_depth = u32::try_from(self.stack_sp).unwrap_or(u32::MAX);
+        let compiled = self.maybe_compile_script_at(entry_pc, entry_depth);
+        self.jit.script_jit_hot = false;
+        if !compiled {
+            return None;
+        }
+        self.try_jit_script_call_at(entry_pc, entry_depth)
     }
 
     /// 记录一次顶层 native 调用的回退；连续回退过多时停用该函数 native 入口
@@ -1382,9 +1524,14 @@ impl Vm {
         }
         if self.task_ctx.is_some() {
             self.pending_suspend = true;
+            true
         } else if self.mn_parallel || !self.ready_tasks.is_empty() {
             self.pending_main_yield = true;
+            true
+        } else {
+            // 单线程且没有其它就绪任务：没有可让出的对象，继续 native 执行。
+            // 解释器 tick_budget 同样不会在此情形挂起；JIT 安全点不应因此回退。
+            false
         }
-        true
     }
 }

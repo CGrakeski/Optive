@@ -12,7 +12,7 @@ pub const BYTECODE_FORMAT_VERSION: u16 = 1;
 pub const COMPILER_CACHE_REVISION: u16 = 1;
 /// 编译器语义修订号：格式号保持 1，但可见性/类型/错误处理等语义变化时递增，
 /// 用于自动隔离旧 `.tivc` / `.optive/build`，避免继续复用按旧规则生成的字节码。
-pub const COMPILER_SEMANTICS_REVISION: u32 = 2;
+pub const COMPILER_SEMANTICS_REVISION: u32 = 3;
 /// `.tivb` 容器格式标识；1.x 之前固定为 1。
 pub const BUNDLE_FORMAT_VERSION: u32 = 1;
 /// `.tivi` 模块接口格式；1.x 之前固定为 1。

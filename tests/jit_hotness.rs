@@ -151,8 +151,8 @@ sum
 "#;
 
 #[test]
-fn script_osr_defers_compilation_to_next_run_entry() {
-    // 单次 run：采样变热但编译推迟到入口，本轮不应该编译，也不该进入 native。
+fn script_osr_compiles_in_single_run_at_loop_header() {
+    // 单次 run：采样变热后在循环回跳点直接从当前状态编译并进入 native。
     let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
     let program = optive::compile(TOP_LEVEL_LOOP).expect("compile");
     vm.load_program(program).expect("load");
@@ -160,25 +160,22 @@ fn script_osr_defers_compilation_to_next_run_entry() {
     assert_eq!(value.display_string(), "100000");
     let stats = vm.jit_stats();
     assert!(stats.samples >= 1, "sampling should have fired: {stats:?}");
-    assert_eq!(
-        stats.compiled, 0,
-        "single run must not pay OSR compile cost: {stats:?}"
+    assert!(
+        stats.compiled >= 1,
+        "single run should compile OSR at loop header: {stats:?}"
     );
-    assert_eq!(stats.enters, 0, "single run cannot enter native: {stats:?}");
+    assert!(
+        stats.enters >= 1,
+        "single run should enter native OSR: {stats:?}"
+    );
 
-    // VM 复用：第二次 run 从入口兑现编译意图并切入 native。
+    // VM 复用：reset 后仍可正常解释执行同一程序。
     vm.reset_execution();
     let value = vm.run().expect("run2");
     assert_eq!(value.display_string(), "100000");
     let stats = vm.jit_stats();
-    assert!(
-        stats.compiled >= 1,
-        "reuse run should compile OSR: {stats:?}"
-    );
-    assert!(
-        stats.enters >= 1,
-        "reuse run should enter native: {stats:?}"
-    );
+    assert!(stats.compiled >= 1, "OSR compile stats kept: {stats:?}");
+    assert!(stats.enters >= 1, "OSR entry stats kept: {stats:?}");
 }
 
 #[test]
