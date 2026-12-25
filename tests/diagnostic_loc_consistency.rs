@@ -19,8 +19,8 @@
 mod common;
 
 use optive::ast::{Expr, ExprKind, SourceLoc};
-use optive::frontend::visit::{walk_expr, VisitMut};
-use optive::{lsp, semantic, Parser};
+use optive::frontend::visit::{VisitMut, walk_expr};
+use optive::{Parser, lsp, semantic};
 
 /// 收集所有 AST 表达式节点的 loc（含 f-string 插值内的子树）。
 #[derive(Default)]
@@ -52,10 +52,11 @@ fn interp_var_loc(src: &str, name: &str) -> SourceLoc {
     }
     impl VisitMut for Finder<'_> {
         fn expr(&mut self, expr: &mut Expr) {
-            if let ExprKind::Var(v) = &expr.kind {
-                if v == self.name && self.found.is_none() {
-                    self.found = Some(expr.loc);
-                }
+            if let ExprKind::Var(v) = &expr.kind
+                && v == self.name
+                && self.found.is_none()
+            {
+                self.found = Some(expr.loc);
             }
             walk_expr(self, expr);
         }

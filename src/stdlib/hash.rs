@@ -1,9 +1,9 @@
 //! `std.hash` 摘要与 HMAC。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_text, expect_text_or_bytes, submodule};
 

@@ -146,7 +146,7 @@ impl Vm {
                 }
                 let positional = args[1..count + 1].to_vec();
                 let mut kwargs = DictMap::new();
-                for pair in args[count + 1..].chunks_exact(2) {
+                for pair in args[count + 1..].as_chunks::<2>().0 {
                     kwargs.insert(ValueKey::from_value(&pair[0])?, pair[1].clone());
                 }
                 match self.call_value_poll(value, positional, kwargs)? {
@@ -1962,7 +1962,7 @@ impl Vm {
                         _ => {
                             return Err(RuntimeError::msg(
                                 "gather: internal error, task did not finish",
-                            ))
+                            ));
                         }
                     }
                 }
@@ -2019,7 +2019,7 @@ impl Vm {
                         _ => {
                             return Err(RuntimeError::msg(
                                 "join_all: internal error, task did not finish",
-                            ))
+                            ));
                         }
                     }
                 }

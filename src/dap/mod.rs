@@ -7,10 +7,10 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::debug::{
-    self, list_globals, list_locals, stack_frames, DebugState, StepMode, StopReason,
+    self, DebugState, StepMode, StopReason, list_globals, list_locals, stack_frames,
 };
 use crate::shared::Shared;
 use crate::vm::{OutputSink, OutputStream, Vm};
@@ -292,14 +292,14 @@ impl Session {
         if program.is_empty() {
             return vec![self.fail(req_seq, "launch", "launch.program is required".into())];
         }
-        if let Some(cwd) = args.get("cwd").and_then(Json::as_str) {
-            if let Err(e) = std::env::set_current_dir(cwd) {
-                return vec![self.fail(
-                    req_seq,
-                    "launch",
-                    format!("cannot set launch.cwd to `{cwd}`: {e}"),
-                )];
-            }
+        if let Some(cwd) = args.get("cwd").and_then(Json::as_str)
+            && let Err(e) = std::env::set_current_dir(cwd)
+        {
+            return vec![self.fail(
+                req_seq,
+                "launch",
+                format!("cannot set launch.cwd to `{cwd}`: {e}"),
+            )];
         }
         if let Ok(path) = Path::new(&program).canonicalize() {
             program = path.to_string_lossy().into_owned();
@@ -316,7 +316,7 @@ impl Session {
                         req_seq,
                         "launch",
                         "evaluateInstructionBudget must be a positive integer".into(),
-                    )]
+                    )];
                 }
             },
             None => DEFAULT_EVALUATE_BUDGET,
@@ -348,10 +348,10 @@ impl Session {
         debug::attach(&mut vm, self.state.clone());
         vm.source_file = file.to_string();
         vm.current_source = Some(Arc::from(source.as_str()));
-        if let Some(parent) = Path::new(file).parent() {
-            if !parent.as_os_str().is_empty() {
-                vm.import_base = parent.to_path_buf();
-            }
+        if let Some(parent) = Path::new(file).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            vm.import_base = parent.to_path_buf();
         }
         let compiled =
             crate::compile_with_context(&vm, &source, file).map_err(|e| e.to_string())?;
@@ -770,10 +770,12 @@ mod tests {
         assert_eq!(launch[0]["success"], true, "{launch:?}");
         let out = s.handle(&req(2, "evaluate", json!({ "expression": "1 + 2" })));
         assert_eq!(out[0]["success"], false, "{out:?}");
-        assert!(out[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("instruction budget exceeded"));
+        assert!(
+            out[0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("instruction budget exceeded")
+        );
     }
 
     #[test]

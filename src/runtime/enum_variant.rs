@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use crate::Result;
 use crate::ast::{EnumMemberDecl, EnumMethodDecl, Expr, StructField, VariantCaseDecl};
 use crate::error::RuntimeError;
 use crate::opcode::{FunctionObject, Instruction};
@@ -10,7 +11,6 @@ use crate::value::{
     EnumDef, EnumMemberData, EnumMemberInfo, FieldTypeInfo, Num, StructDef, Value, VariantCaseDef,
     VariantDef, VariantInstance,
 };
-use crate::Result;
 use std::sync::Arc;
 
 pub fn default_enum_values(

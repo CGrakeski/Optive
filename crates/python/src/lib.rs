@@ -85,7 +85,7 @@ static API: abi::Backend = abi::Backend {
     free_reply,
 };
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn optive_python_backend() -> *const abi::Backend {
     &API
 }
@@ -96,17 +96,21 @@ struct OwnedReply {
     host_root: Option<(abi::Host, u64)>,
 }
 unsafe extern "C" fn free_reply(reply: abi::Reply) {
-    if reply.owner.is_null() {
-        return;
+    unsafe {
+        if reply.owner.is_null() {
+            return;
+        }
+        let owned = Box::from_raw(reply.owner as *mut OwnedReply);
+        if let Some((host, handle)) = owned.host_root {
+            (host.release)(host.context, handle);
+        }
+        drop(owned);
     }
-    let owned = Box::from_raw(reply.owner as *mut OwnedReply);
-    if let Some((host, handle)) = owned.host_root {
-        (host.release)(host.context, handle);
-    }
-    drop(owned);
 }
 unsafe extern "C" fn retain(handle: u64) {
-    Python::attach(|_| pyo3::ffi::Py_IncRef(handle as *mut pyo3::ffi::PyObject));
+    unsafe {
+        Python::attach(|_| pyo3::ffi::Py_IncRef(handle as *mut pyo3::ffi::PyObject));
+    }
 }
 static DEFERRED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 unsafe extern "C" fn release(handle: u64) {
@@ -151,10 +155,10 @@ fn register_engine(py: Python<'_>, object: &Bound<'_, PyAny>) -> PyResult<()> {
         .unwrap()
         .get(&id)
         .map(|weak| weak.clone_ref(py));
-    if let Some(old) = old {
-        if old.bind(py).call0()?.is(object) {
-            return Ok(());
-        }
+    if let Some(old) = old
+        && old.bind(py).call0()?.is(object)
+    {
+        return Ok(());
     }
     let weak = py
         .import("weakref")?
@@ -316,71 +320,74 @@ fn encode(
 }
 
 unsafe fn decode(py: Python<'_>, host: abi::Host, wire: abi::Wire) -> PyResult<Py<PyAny>> {
-    let text =
-        || std::str::from_utf8(wire.bytes()).map_err(|e| PyRuntimeError::new_err(e.to_string()));
-    Ok(match wire.tag {
-        abi::NONE => py.None(),
-        abi::BOOL => (wire.integer != 0)
-            .into_pyobject(py)?
-            .to_owned()
-            .into_any()
-            .unbind(),
-        abi::INT => wire.integer.into_pyobject(py)?.into_any().unbind(),
-        abi::FLOAT => wire.real.into_pyobject(py)?.into_any().unbind(),
-        abi::TEXT => PyString::new(py, text()?).into_any().unbind(),
-        abi::BYTES => PyBytes::new(py, wire.bytes()).into_any().unbind(),
-        abi::BIGINT => py
-            .import("builtins")?
-            .getattr("int")?
-            .call1((text()?,))?
-            .unbind(),
-        abi::RATIONAL => py
-            .import("fractions")?
-            .getattr("Fraction")?
-            .call1((text()?,))?
-            .unbind(),
-        abi::HOST => proxy(py, host, wire.handle, wire.status)?,
-        abi::PYTHON => {
-            Bound::from_borrowed_ptr(py, wire.handle as *mut pyo3::ffi::PyObject).unbind()
-        }
-        abi::ERROR => {
-            if wire.integer == 1 && wire.handle != 0 {
-                return Err(PyErr::from_value(Bound::from_borrowed_ptr(
-                    py,
-                    wire.handle as *mut pyo3::ffi::PyObject,
-                )));
+    unsafe {
+        let text = || {
+            std::str::from_utf8(wire.bytes()).map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        };
+        Ok(match wire.tag {
+            abi::NONE => py.None(),
+            abi::BOOL => (wire.integer != 0)
+                .into_pyobject(py)?
+                .to_owned()
+                .into_any()
+                .unbind(),
+            abi::INT => wire.integer.into_pyobject(py)?.into_any().unbind(),
+            abi::FLOAT => wire.real.into_pyobject(py)?.into_any().unbind(),
+            abi::TEXT => PyString::new(py, text()?).into_any().unbind(),
+            abi::BYTES => PyBytes::new(py, wire.bytes()).into_any().unbind(),
+            abi::BIGINT => py
+                .import("builtins")?
+                .getattr("int")?
+                .call1((text()?,))?
+                .unbind(),
+            abi::RATIONAL => py
+                .import("fractions")?
+                .getattr("Fraction")?
+                .call1((text()?,))?
+                .unbind(),
+            abi::HOST => proxy(py, host, wire.handle, wire.status)?,
+            abi::PYTHON => {
+                Bound::from_borrowed_ptr(py, wire.handle as *mut pyo3::ffi::PyObject).unbind()
             }
-            if wire.integer == 3 {
-                return Err(PyReferenceError::new_err(text()?.to_owned()));
-            }
-            let message = text()?.to_owned();
-            let error = match wire.status {
-                1 => PyAttributeError::new_err(message),
-                2 => PyIndexError::new_err(message),
-                3 => PyKeyError::new_err(message),
-                4 => PyTypeError::new_err(message),
-                5 => PyValueError::new_err(message),
-                _ => OptiveError::new_err(message),
-            };
-            if wire.integer == 2 && wire.handle != 0 {
-                let original = proxy(py, host, wire.handle, 0)?;
-                error.value(py).setattr("optive_value", original.bind(py))?;
-                error
-                    .value(py)
-                    .setattr("optive_traceback", original.bind(py).getattr("traceback")?)?;
-                if wire.status == 0 {
-                    error.value(py).setattr("value", original)?;
+            abi::ERROR => {
+                if wire.integer == 1 && wire.handle != 0 {
+                    return Err(PyErr::from_value(Bound::from_borrowed_ptr(
+                        py,
+                        wire.handle as *mut pyo3::ffi::PyObject,
+                    )));
                 }
+                if wire.integer == 3 {
+                    return Err(PyReferenceError::new_err(text()?.to_owned()));
+                }
+                let message = text()?.to_owned();
+                let error = match wire.status {
+                    1 => PyAttributeError::new_err(message),
+                    2 => PyIndexError::new_err(message),
+                    3 => PyKeyError::new_err(message),
+                    4 => PyTypeError::new_err(message),
+                    5 => PyValueError::new_err(message),
+                    _ => OptiveError::new_err(message),
+                };
+                if wire.integer == 2 && wire.handle != 0 {
+                    let original = proxy(py, host, wire.handle, 0)?;
+                    error.value(py).setattr("optive_value", original.bind(py))?;
+                    error
+                        .value(py)
+                        .setattr("optive_traceback", original.bind(py).getattr("traceback")?)?;
+                    if wire.status == 0 {
+                        error.value(py).setattr("value", original)?;
+                    }
+                }
+                if wire.integer != 2 || wire.handle == 0 {
+                    error.value(py).setattr("optive_traceback", text()?)?;
+                }
+                return Err(error);
             }
-            if wire.integer != 2 || wire.handle == 0 {
-                error.value(py).setattr("optive_traceback", text()?)?;
-            }
-            return Err(error);
-        }
-        abi::STOP => return Err(PyStopIteration::new_err(())),
-        abi::NOT_IMPLEMENTED => py.NotImplemented(),
-        _ => return Err(PyRuntimeError::new_err("invalid bridge value tag")),
-    })
+            abi::STOP => return Err(PyStopIteration::new_err(())),
+            abi::NOT_IMPLEMENTED => py.NotImplemented(),
+            _ => return Err(PyRuntimeError::new_err("invalid bridge value tag")),
+        })
+    }
 }
 
 static ACTIVE: AtomicUsize = AtomicUsize::new(0);
@@ -826,46 +833,51 @@ impl Engine {
 }
 
 unsafe fn initialize(args: *const abi::Wire, count: usize) -> Result<(), String> {
-    static INIT: Mutex<()> = Mutex::new(());
-    let _guard = INIT
-        .lock()
-        .map_err(|_| "Python initialization lock poisoned")?;
-    if pyo3::ffi::Py_IsInitialized() != 0 {
-        return Ok(());
-    }
-    let mut config = std::mem::MaybeUninit::<pyo3::ffi::PyConfig>::uninit();
-    pyo3::ffi::PyConfig_InitIsolatedConfig(config.as_mut_ptr());
-    let mut config = config.assume_init();
-    config.parse_argv = 0;
-    config.install_signal_handlers = 0;
-    if count >= 3 {
-        let wire = *args.add(2);
-        let exe = std::ffi::CString::new(wire.bytes()).map_err(|e| e.to_string())?;
-        let status =
-            pyo3::ffi::PyConfig_SetBytesString(&mut config, &mut config.executable, exe.as_ptr());
-        if pyo3::ffi::PyStatus_Exception(status) != 0 {
-            pyo3::ffi::PyConfig_Clear(&mut config);
-            return Err("cannot configure Python executable".into());
+    unsafe {
+        static INIT: Mutex<()> = Mutex::new(());
+        let _guard = INIT
+            .lock()
+            .map_err(|_| "Python initialization lock poisoned")?;
+        if pyo3::ffi::Py_IsInitialized() != 0 {
+            return Ok(());
         }
-    }
-    let status = pyo3::ffi::Py_InitializeFromConfig(&config);
-    let error = if pyo3::ffi::PyStatus_Exception(status) != 0 {
-        Some(if status.err_msg.is_null() {
-            "cannot initialize Python".into()
+        let mut config = std::mem::MaybeUninit::<pyo3::ffi::PyConfig>::uninit();
+        pyo3::ffi::PyConfig_InitIsolatedConfig(config.as_mut_ptr());
+        let mut config = config.assume_init();
+        config.parse_argv = 0;
+        config.install_signal_handlers = 0;
+        if count >= 3 {
+            let wire = *args.add(2);
+            let exe = std::ffi::CString::new(wire.bytes()).map_err(|e| e.to_string())?;
+            let status = pyo3::ffi::PyConfig_SetBytesString(
+                &mut config,
+                &mut config.executable,
+                exe.as_ptr(),
+            );
+            if pyo3::ffi::PyStatus_Exception(status) != 0 {
+                pyo3::ffi::PyConfig_Clear(&mut config);
+                return Err("cannot configure Python executable".into());
+            }
+        }
+        let status = pyo3::ffi::Py_InitializeFromConfig(&config);
+        let error = if pyo3::ffi::PyStatus_Exception(status) != 0 {
+            Some(if status.err_msg.is_null() {
+                "cannot initialize Python".into()
+            } else {
+                std::ffi::CStr::from_ptr(status.err_msg)
+                    .to_string_lossy()
+                    .into_owned()
+            })
         } else {
-            std::ffi::CStr::from_ptr(status.err_msg)
-                .to_string_lossy()
-                .into_owned()
-        })
-    } else {
-        None
-    };
-    pyo3::ffi::PyConfig_Clear(&mut config);
-    if let Some(error) = error {
-        return Err(error);
+            None
+        };
+        pyo3::ffi::PyConfig_Clear(&mut config);
+        if let Some(error) = error {
+            return Err(error);
+        }
+        pyo3::ffi::PyEval_SaveThread();
+        Ok(())
     }
-    pyo3::ffi::PyEval_SaveThread();
-    Ok(())
 }
 
 unsafe extern "C" fn backend_invoke(
@@ -875,8 +887,11 @@ unsafe extern "C" fn backend_invoke(
     args: *const abi::Wire,
     count: usize,
 ) -> abi::Reply {
-    let pointer = args as usize;
-    on_boundary(move || backend_invoke_inner(host, op, object, pointer as *const abi::Wire, count))
+    unsafe {
+        let pointer = args as usize;
+        on_boundary(move || {
+            backend_invoke_inner(host, op, object, pointer as *const abi::Wire, count)
+        })
         .unwrap_or_else(|error| {
             let bytes = error.into_bytes();
             let value = abi::Wire::text(abi::ERROR, &bytes);
@@ -890,6 +905,7 @@ unsafe extern "C" fn backend_invoke(
                 .cast(),
             }
         })
+    }
 }
 
 unsafe fn backend_invoke_inner(
@@ -899,249 +915,255 @@ unsafe fn backend_invoke_inner(
     args: *const abi::Wire,
     count: usize,
 ) -> abi::Reply {
-    if let Err(error) = initialize(args, count) {
-        let bytes = error.into_bytes();
-        let wire = abi::Wire::text(abi::ERROR, &bytes);
-        return abi::Reply {
-            value: wire,
-            owner: Box::into_raw(Box::new(OwnedReply {
-                bytes,
-                _object: None,
-                host_root: None,
-            }))
-            .cast(),
-        };
-    }
-    CURRENT.with(|current| current.borrow_mut().push(host));
-    struct CurrentGuard;
-    impl Drop for CurrentGuard {
-        fn drop(&mut self) {
-            CURRENT.with(|current| {
-                current.borrow_mut().pop();
-            });
-        }
-    }
-    let _current_guard = CurrentGuard;
-    let _active = if op == abi::COLLECT {
-        None
-    } else {
-        Some(Active::enter())
-    };
-    Python::attach(|py| {
-        if op == abi::IMPORT {
-            let modules = py.import("sys").and_then(|sys| sys.getattr("modules"));
-            if let Ok(modules) = modules {
-                if modules.get_item("optive").is_err() {
-                    if let Ok(module) = PyModule::new(py, "optive") {
-                        if populate_module(py, &module).is_ok() {
-                            let _ = modules.set_item("optive", module);
-                        }
-                    }
-                }
-            }
-        }
-        if op == abi::CALL || op == abi::IMPORT {
-            drain_releases();
-        }
-        if op == abi::COLLECT {
-            let count = collect_joint(py).unwrap_or(0);
+    unsafe {
+        if let Err(error) = initialize(args, count) {
+            let bytes = error.into_bytes();
+            let wire = abi::Wire::text(abi::ERROR, &bytes);
             return abi::Reply {
-                value: abi::Wire {
-                    tag: abi::INT,
-                    integer: count as i64,
-                    ..abi::Wire::empty()
-                },
-                owner: std::ptr::null_mut(),
+                value: wire,
+                owner: Box::into_raw(Box::new(OwnedReply {
+                    bytes,
+                    _object: None,
+                    host_root: None,
+                }))
+                .cast(),
             };
         }
-        let result =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> PyResult<Py<PyAny>> {
-                let wires = if count == 0 {
-                    &[]
-                } else {
-                    std::slice::from_raw_parts(args, count)
+        CURRENT.with(|current| current.borrow_mut().push(host));
+        struct CurrentGuard;
+        impl Drop for CurrentGuard {
+            fn drop(&mut self) {
+                CURRENT.with(|current| {
+                    current.borrow_mut().pop();
+                });
+            }
+        }
+        let _current_guard = CurrentGuard;
+        let _active = if op == abi::COLLECT {
+            None
+        } else {
+            Some(Active::enter())
+        };
+        Python::attach(|py| {
+            if op == abi::IMPORT {
+                let modules = py.import("sys").and_then(|sys| sys.getattr("modules"));
+                if let Ok(modules) = modules
+                    && modules.get_item("optive").is_err()
+                    && let Ok(module) = PyModule::new(py, "optive")
+                    && populate_module(py, &module).is_ok()
+                {
+                    let _ = modules.set_item("optive", module);
+                }
+            }
+            if op == abi::CALL || op == abi::IMPORT {
+                drain_releases();
+            }
+            if op == abi::COLLECT {
+                let count = collect_joint(py).unwrap_or(0);
+                return abi::Reply {
+                    value: abi::Wire {
+                        tag: abi::INT,
+                        integer: count as i64,
+                        ..abi::Wire::empty()
+                    },
+                    owner: std::ptr::null_mut(),
                 };
-                let values = wires
-                    .iter()
-                    .map(|wire| decode(py, host, *wire))
-                    .collect::<PyResult<Vec<_>>>()?;
-                let obj = if object == 0 {
-                    None
-                } else {
-                    Some(Bound::from_borrowed_ptr(
-                        py,
-                        object as *mut pyo3::ffi::PyObject,
-                    ))
-                };
-                match op {
-                    abi::CONTEXT_EXIT => {
-                        let value = values[1].bind(py);
-                        let (ty, value, tb) = if value.is_none() {
-                            (py.None(), py.None(), py.None())
-                        } else if value.is_instance_of::<pyo3::exceptions::PyBaseException>() {
-                            (
-                                value.get_type().into_any().unbind(),
-                                value.clone().unbind(),
-                                value.getattr("__traceback__")?.unbind(),
-                            )
-                        } else {
-                            let name: String = values[0].extract(py)?;
-                            let message: String = value.getattr("message")?.extract()?;
-                            let error = match name.as_str() {
-                                "AttributeError" => PyAttributeError::new_err(message),
-                                "IndexError" => PyIndexError::new_err(message),
-                                "KeyError" => PyKeyError::new_err(message),
-                                "TypeError" => PyTypeError::new_err(message),
-                                "ValueError" => PyValueError::new_err(message),
-                                _ => OptiveError::new_err(message),
+            }
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> PyResult<Py<PyAny>> {
+                    let wires = if count == 0 {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(args, count)
+                    };
+                    let values = wires
+                        .iter()
+                        .map(|wire| decode(py, host, *wire))
+                        .collect::<PyResult<Vec<_>>>()?;
+                    let obj = if object == 0 {
+                        None
+                    } else {
+                        Some(Bound::from_borrowed_ptr(
+                            py,
+                            object as *mut pyo3::ffi::PyObject,
+                        ))
+                    };
+                    match op {
+                        abi::CONTEXT_EXIT => {
+                            let value = values[1].bind(py);
+                            let (ty, value, tb) = if value.is_none() {
+                                (py.None(), py.None(), py.None())
+                            } else if value.is_instance_of::<pyo3::exceptions::PyBaseException>() {
+                                (
+                                    value.get_type().into_any().unbind(),
+                                    value.clone().unbind(),
+                                    value.getattr("__traceback__")?.unbind(),
+                                )
+                            } else {
+                                let name: String = values[0].extract(py)?;
+                                let message: String = value.getattr("message")?.extract()?;
+                                let error = match name.as_str() {
+                                    "AttributeError" => PyAttributeError::new_err(message),
+                                    "IndexError" => PyIndexError::new_err(message),
+                                    "KeyError" => PyKeyError::new_err(message),
+                                    "TypeError" => PyTypeError::new_err(message),
+                                    "ValueError" => PyValueError::new_err(message),
+                                    _ => OptiveError::new_err(message),
+                                };
+                                let instance = error.value(py);
+                                instance.setattr("optive_value", value)?;
+                                instance.setattr("optive_traceback", values[2].bind(py))?;
+                                (
+                                    instance.get_type().into_any().unbind(),
+                                    instance.clone().into_any().unbind(),
+                                    py.None(),
+                                )
                             };
-                            let instance = error.value(py);
-                            instance.setattr("optive_value", value)?;
-                            instance.setattr("optive_traceback", values[2].bind(py))?;
-                            (
-                                instance.get_type().into_any().unbind(),
-                                instance.clone().into_any().unbind(),
-                                py.None(),
-                            )
-                        };
-                        obj.unwrap()
-                            .call_method1("__exit__", (ty, value, tb))
-                            .map(Bound::unbind)
-                    }
-                    abi::MAGIC => {
-                        let name: String = values[0].extract(py)?;
-                        let callable = match obj.unwrap().getattr(name.as_str()) {
-                            Ok(callable) => callable,
-                            Err(error) if error.is_instance_of::<PyAttributeError>(py) => {
-                                return Ok(py.NotImplemented())
-                            }
-                            Err(error) => return Err(error),
-                        };
-                        callable
-                            .call1(PyTuple::new(py, values[1..].iter().map(|v| v.bind(py)))?)
-                            .map(Bound::unbind)
-                    }
-                    abi::SLICE_GET | abi::SLICE_SET => {
-                        let index = py.import("builtins")?.getattr("slice")?.call1((
-                            values[0].bind(py),
-                            values[1].bind(py),
-                            values[2].bind(py),
-                        ))?;
-                        if op == abi::SLICE_GET {
-                            obj.unwrap().get_item(index).map(Bound::unbind)
-                        } else {
-                            obj.unwrap().set_item(index, values[3].bind(py))?;
-                            Ok(py.None())
+                            obj.unwrap()
+                                .call_method1("__exit__", (ty, value, tb))
+                                .map(Bound::unbind)
                         }
-                    }
-                    abi::IMPORT => {
-                        let paths = py.import("sys")?.getattr("path")?;
-                        for index in std::iter::once(1).chain(3..values.len()) {
-                            if let Some(path) = values.get(index) {
-                                if !paths.contains(path.bind(py))? {
+                        abi::MAGIC => {
+                            let name: String = values[0].extract(py)?;
+                            let callable = match obj.unwrap().getattr(name.as_str()) {
+                                Ok(callable) => callable,
+                                Err(error) if error.is_instance_of::<PyAttributeError>(py) => {
+                                    return Ok(py.NotImplemented());
+                                }
+                                Err(error) => return Err(error),
+                            };
+                            callable
+                                .call1(PyTuple::new(py, values[1..].iter().map(|v| v.bind(py)))?)
+                                .map(Bound::unbind)
+                        }
+                        abi::SLICE_GET | abi::SLICE_SET => {
+                            let index = py.import("builtins")?.getattr("slice")?.call1((
+                                values[0].bind(py),
+                                values[1].bind(py),
+                                values[2].bind(py),
+                            ))?;
+                            if op == abi::SLICE_GET {
+                                obj.unwrap().get_item(index).map(Bound::unbind)
+                            } else {
+                                obj.unwrap().set_item(index, values[3].bind(py))?;
+                                Ok(py.None())
+                            }
+                        }
+                        abi::IMPORT => {
+                            let paths = py.import("sys")?.getattr("path")?;
+                            for index in std::iter::once(1).chain(3..values.len()) {
+                                if let Some(path) = values.get(index)
+                                    && !paths.contains(path.bind(py))?
+                                {
                                     paths.call_method1("insert", (0, path.bind(py)))?;
                                 }
                             }
+                            py.import("importlib")?
+                                .getattr("import_module")?
+                                .call1((values[0].bind(py),))
+                                .map(Bound::unbind)
                         }
-                        py.import("importlib")?
-                            .getattr("import_module")?
-                            .call1((values[0].bind(py),))
-                            .map(Bound::unbind)
-                    }
-                    abi::GET => obj
-                        .unwrap()
-                        .getattr(values[0].bind(py).cast::<PyString>()?)
-                        .map(Bound::unbind),
-                    abi::SET => {
-                        obj.unwrap()
-                            .setattr(values[0].bind(py).cast::<PyString>()?, values[1].bind(py))?;
-                        Ok(py.None())
-                    }
-                    abi::CALL => {
-                        let n: usize = values[0].extract(py)?;
-                        if values.len() < n + 1 || !(values.len() - n - 1).is_multiple_of(2) {
-                            return Err(PyTypeError::new_err("invalid bridge call"));
+                        abi::GET => obj
+                            .unwrap()
+                            .getattr(values[0].bind(py).cast::<PyString>()?)
+                            .map(Bound::unbind),
+                        abi::SET => {
+                            obj.unwrap().setattr(
+                                values[0].bind(py).cast::<PyString>()?,
+                                values[1].bind(py),
+                            )?;
+                            Ok(py.None())
                         }
-                        let positional =
-                            PyTuple::new(py, values[1..n + 1].iter().map(|v| v.bind(py)))?;
-                        let kwargs = PyDict::new(py);
-                        for pair in values[n + 1..].chunks_exact(2) {
-                            kwargs.set_item(pair[0].bind(py), pair[1].bind(py))?;
+                        abi::CALL => {
+                            let n: usize = values[0].extract(py)?;
+                            if values.len() < n + 1 || !(values.len() - n - 1).is_multiple_of(2) {
+                                return Err(PyTypeError::new_err("invalid bridge call"));
+                            }
+                            let positional =
+                                PyTuple::new(py, values[1..n + 1].iter().map(|v| v.bind(py)))?;
+                            let kwargs = PyDict::new(py);
+                            for pair in values[n + 1..].as_chunks::<2>().0 {
+                                kwargs.set_item(pair[0].bind(py), pair[1].bind(py))?;
+                            }
+                            obj.unwrap()
+                                .call(positional, Some(&kwargs))
+                                .map(Bound::unbind)
                         }
-                        obj.unwrap()
-                            .call(positional, Some(&kwargs))
-                            .map(Bound::unbind)
+                        abi::DEL_ATTR => {
+                            obj.unwrap()
+                                .delattr(values[0].bind(py).cast::<PyString>()?)?;
+                            Ok(py.None())
+                        }
+                        abi::DELETE => {
+                            obj.unwrap().del_item(values[0].bind(py))?;
+                            Ok(py.None())
+                        }
+                        abi::INDEX => obj.unwrap().get_item(values[0].bind(py)).map(Bound::unbind),
+                        abi::INDEX_SET => {
+                            obj.unwrap()
+                                .set_item(values[0].bind(py), values[1].bind(py))?;
+                            Ok(py.None())
+                        }
+                        abi::ITER => obj.unwrap().try_iter().map(|v| v.into_any().unbind()),
+                        abi::NEXT => py
+                            .import("builtins")?
+                            .getattr("next")?
+                            .call1((obj.unwrap(),))
+                            .map(Bound::unbind),
+                        abi::LENGTH => {
+                            Ok(obj.unwrap().len()?.into_pyobject(py)?.into_any().unbind())
+                        }
+                        abi::TRUTH => Ok(obj
+                            .unwrap()
+                            .is_truthy()?
+                            .into_pyobject(py)?
+                            .to_owned()
+                            .into_any()
+                            .unbind()),
+                        abi::REPR => obj.unwrap().repr().map(|v| v.into_any().unbind()),
+                        abi::STR => obj.unwrap().str().map(|v| v.into_any().unbind()),
+                        _ => Err(PyRuntimeError::new_err(
+                            "unsupported Python bridge operation",
+                        )),
                     }
-                    abi::DEL_ATTR => {
-                        obj.unwrap()
-                            .delattr(values[0].bind(py).cast::<PyString>()?)?;
-                        Ok(py.None())
-                    }
-                    abi::DELETE => {
-                        obj.unwrap().del_item(values[0].bind(py))?;
-                        Ok(py.None())
-                    }
-                    abi::INDEX => obj.unwrap().get_item(values[0].bind(py)).map(Bound::unbind),
-                    abi::INDEX_SET => {
-                        obj.unwrap()
-                            .set_item(values[0].bind(py), values[1].bind(py))?;
-                        Ok(py.None())
-                    }
-                    abi::ITER => obj.unwrap().try_iter().map(|v| v.into_any().unbind()),
-                    abi::NEXT => py
-                        .import("builtins")?
-                        .getattr("next")?
-                        .call1((obj.unwrap(),))
-                        .map(Bound::unbind),
-                    abi::LENGTH => Ok(obj.unwrap().len()?.into_pyobject(py)?.into_any().unbind()),
-                    abi::TRUTH => Ok(obj
-                        .unwrap()
-                        .is_truthy()?
-                        .into_pyobject(py)?
-                        .to_owned()
-                        .into_any()
-                        .unbind()),
-                    abi::REPR => obj.unwrap().repr().map(|v| v.into_any().unbind()),
-                    abi::STR => obj.unwrap().str().map(|v| v.into_any().unbind()),
-                    _ => Err(PyRuntimeError::new_err(
-                        "unsupported Python bridge operation",
-                    )),
-                }
-            }))
-            .unwrap_or_else(|_| Err(PyRuntimeError::new_err("Python bridge panicked")));
-        let (mut wire, bytes, object) = match result {
-            Ok(value) if op == abi::MAGIC && value.bind(py).is(py.NotImplemented()) => (
-                abi::Wire {
-                    tag: abi::NOT_IMPLEMENTED,
-                    ..abi::Wire::empty()
                 },
-                Vec::new(),
-                None,
-            ),
-            Ok(value) => match encode(py, host, value.bind(py)) {
-                Ok(encoded) => encoded,
+            ))
+            .unwrap_or_else(|_| Err(PyRuntimeError::new_err("Python bridge panicked")));
+            let (mut wire, bytes, object) = match result {
+                Ok(value) if op == abi::MAGIC && value.bind(py).is(py.NotImplemented()) => (
+                    abi::Wire {
+                        tag: abi::NOT_IMPLEMENTED,
+                        ..abi::Wire::empty()
+                    },
+                    Vec::new(),
+                    None,
+                ),
+                Ok(value) => match encode(py, host, value.bind(py)) {
+                    Ok(encoded) => encoded,
+                    Err(error) => error_reply(py, host, error),
+                },
                 Err(error) => error_reply(py, host, error),
-            },
-            Err(error) => error_reply(py, host, error),
-        };
-        let host_root = if wire.tag == abi::HOST || (wire.tag == abi::ERROR && wire.integer == 2) {
-            (host.retain)(host.context, wire.handle);
-            Some((host, wire.handle))
-        } else {
-            None
-        };
-        let owned = Box::new(OwnedReply {
-            bytes,
-            _object: object,
-            host_root,
-        });
-        wire.data = owned.bytes.as_ptr();
-        wire.len = owned.bytes.len();
-        abi::Reply {
-            value: wire,
-            owner: Box::into_raw(owned).cast(),
-        }
-    })
+            };
+            let host_root =
+                if wire.tag == abi::HOST || (wire.tag == abi::ERROR && wire.integer == 2) {
+                    (host.retain)(host.context, wire.handle);
+                    Some((host, wire.handle))
+                } else {
+                    None
+                };
+            let owned = Box::new(OwnedReply {
+                bytes,
+                _object: object,
+                host_root,
+            });
+            wire.data = owned.bytes.as_ptr();
+            wire.len = owned.bytes.len();
+            abi::Reply {
+                value: wire,
+                owner: Box::into_raw(owned).cast(),
+            }
+        })
+    }
 }
 fn error_reply(
     py: Python<'_>,
@@ -1172,15 +1194,13 @@ fn error_reply(
             .value(py)
             .getattr("optive_value")
             .or_else(|_| error.value(py).getattr("value"))
+            && let Ok(object) = value.extract::<PyRef<'_, Object>>()
+            && object.host.0.context == host.context
         {
-            if let Ok(object) = value.extract::<PyRef<'_, Object>>() {
-                if object.host.0.context == host.context {
-                    wire.integer = 2;
-                    wire.handle = object.id();
-                    drop(object);
-                    return (wire, bytes, Some(value.unbind()));
-                }
-            }
+            wire.integer = 2;
+            wire.handle = object.id();
+            drop(object);
+            return (wire, bytes, Some(value.unbind()));
         }
     }
     let value = error.value(py);
@@ -1459,15 +1479,14 @@ fn collect_joint(py: Python<'_>) -> PyResult<usize> {
     }
     let mut cleared = 0;
     for proxy_id in graph.proxies.values() {
-        if !live.contains(proxy_id) {
-            if let Ok(proxy) = graph.nodes[proxy_id]
+        if !live.contains(proxy_id)
+            && let Ok(proxy) = graph.nodes[proxy_id]
                 .object
                 .bind(py)
                 .extract::<PyRef<'_, Object>>()
-            {
-                proxy.clear();
-                cleared += 1;
-            }
+        {
+            proxy.clear();
+            cleared += 1;
         }
     }
     // An Engine can itself be part of a native-globals -> Python -> Engine

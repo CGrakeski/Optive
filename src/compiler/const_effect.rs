@@ -2,9 +2,9 @@
 //!
 //! Effect decisions live here so `const_eval` does not hard-code function names.
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::value::{FrozenValue, Num, Value, ValueKey};
-use crate::Result;
 
 pub fn is_pure_builtin(name: &str) -> bool {
     lookup(name).is_some()
@@ -66,7 +66,7 @@ fn eval_len(args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::msg(
                 "compile-time len requires a sequence or collection",
-            ))
+            ));
         }
     };
     Ok(Value::Num(Num::from_i64(len as i64)))
@@ -110,7 +110,7 @@ pub fn value_in(needle: &Value, haystack: &Value) -> Result<bool> {
         _ => {
             return Err(RuntimeError::msg(
                 "compile-time `in` requires text, bytes, tuple, or a frozen collection",
-            ))
+            ));
         }
     })
 }

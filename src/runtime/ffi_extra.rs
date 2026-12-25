@@ -4,9 +4,9 @@ use std::cell::Cell;
 use std::collections::HashMap;
 #[cfg(not(target_os = "android"))]
 use std::ffi::c_void;
+use std::sync::Arc;
 #[cfg(not(target_os = "android"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 #[cfg(not(target_os = "android"))]
 use libffi::low::{self as ffi_low, Callback};
@@ -14,15 +14,15 @@ use libffi::low::{self as ffi_low, Callback};
 use libffi::middle::{Cif, Closure, Type as FfiType};
 use parking_lot::Mutex;
 
+use crate::Result;
 use crate::ast::{Expr, ExprKind};
 use crate::error::RuntimeError;
-use crate::ffi::{abi_size_align, AbiType};
+use crate::ffi::{AbiType, abi_size_align};
 use crate::ptr_registry::{self, PtrEntry, PtrKind};
 use crate::shared::Shared;
 use crate::sized::SizedNum;
-use crate::value::{builtin_repr, ModuleObject, Num, StructDef, StructInstance, Value};
+use crate::value::{ModuleObject, Num, StructDef, StructInstance, Value, builtin_repr};
 use crate::vm::Vm;
-use crate::Result;
 
 thread_local! {
     static LAST_ERRNO: Cell<i32> = const { Cell::new(0) };
@@ -153,21 +153,21 @@ pub fn builtin_free(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         return Ok(Value::None);
     }
     // 若已登记为 Owned，用登记表释放（忽略多余 size，但若传入则校验一致）。
-    if let Some(e) = ptr_registry::lookup(p) {
-        if e.kind == PtrKind::Owned {
-            if args.len() == 2 {
-                let size = expect_usize("free", &args[1])?;
-                if size != 0 && size != e.nbytes {
-                    return Err(RuntimeError::value_err(format!(
-                        "{}: size {size} != registered {}",
-                        builtin_repr("free"),
-                        e.nbytes
-                    )));
-                }
+    if let Some(e) = ptr_registry::lookup(p)
+        && e.kind == PtrKind::Owned
+    {
+        if args.len() == 2 {
+            let size = expect_usize("free", &args[1])?;
+            if size != 0 && size != e.nbytes {
+                return Err(RuntimeError::value_err(format!(
+                    "{}: size {size} != registered {}",
+                    builtin_repr("free"),
+                    e.nbytes
+                )));
             }
-            ptr_registry::free_owned(p)?;
-            return Ok(Value::None);
         }
+        ptr_registry::free_owned(p)?;
+        return Ok(Value::None);
     }
     // 兼容路径已移除：未登记指针的 size 释放无法得知对齐，易 UB。
     Err(RuntimeError::value_err(format!(
@@ -207,7 +207,7 @@ pub fn builtin_sizeof(vm: &mut Vm, args: &[Value]) -> Result<Value> {
                     "{}: expected TypeRef or {} module",
                     builtin_repr("sizeof"),
                     builtin_repr("Struct")
-                )))
+                )));
             }
         },
         _ => {
@@ -215,7 +215,7 @@ pub fn builtin_sizeof(vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 "{}: expected TypeRef or {} module",
                 builtin_repr("sizeof"),
                 builtin_repr("Struct")
-            )))
+            )));
         }
     };
     Ok(Value::Num(Num::from_i64(size as i64)))
@@ -307,10 +307,10 @@ pub fn builtin_cast_ptr(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 fn resolve_elem_type(vm: &Vm, v: &Value) -> Result<(String, usize, usize)> {
     match v {
         Value::TypeRef(name) | Value::Text(name) => {
-            if let Some(def) = vm.struct_defs.get(name) {
-                if let Some(layout) = &def.native_layout {
-                    return Ok((name.clone(), layout.size, layout.align.max(1)));
-                }
+            if let Some(def) = vm.struct_defs.get(name)
+                && let Some(layout) = &def.native_layout
+            {
+                return Ok((name.clone(), layout.size, layout.align.max(1)));
             }
             let abi = AbiType::from_type_name(name)?;
             let (sz, al) = abi_size_align(&abi);
@@ -356,7 +356,7 @@ pub fn builtin_write_bytes(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 "{}: expected text or list of bytes, got {}",
                 builtin_repr("write_bytes"),
                 other.type_name()
-            )))
+            )));
         }
     };
     if base == 0 {
@@ -646,7 +646,7 @@ pub fn builtin_struct(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 return Err(RuntimeError::type_err(format!(
                     "{} field name must be text",
                     builtin_repr("Struct")
-                )))
+                )));
             }
         };
         let abi = match &pair[1] {
@@ -656,7 +656,7 @@ pub fn builtin_struct(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                     "{} field type must be TypeRef, got {}",
                     builtin_repr("Struct"),
                     other.type_name()
-                )))
+                )));
             }
         };
         let (size, align) = abi_size_align(&abi);
@@ -998,10 +998,10 @@ pub fn ptr_index_get(vm: &mut Vm, addr: usize, index: i64) -> Result<Value> {
         .ok_or_else(|| RuntimeError::value_err("pointer index overflow"))?;
     ptr_registry::check_access(addr, off, stride)?;
     let _ = entry;
-    if let Some(def) = vm.struct_defs.get(&elem) {
-        if def.native_layout.is_some() {
-            return builtin_load(vm, &[Value::type_ref(elem), Value::Ptr(addr + off)]);
-        }
+    if let Some(def) = vm.struct_defs.get(&elem)
+        && def.native_layout.is_some()
+    {
+        return builtin_load(vm, &[Value::type_ref(elem), Value::Ptr(addr + off)]);
     }
     read_scalar_at(addr + off, &elem)
 }
@@ -1016,20 +1016,20 @@ pub fn ptr_index_set(vm: &mut Vm, addr: usize, index: i64, val: Value) -> Result
         .checked_mul(stride)
         .ok_or_else(|| RuntimeError::value_err("pointer index overflow"))?;
     ptr_registry::check_access(addr, off, stride)?;
-    if let Some(def) = vm.struct_defs.get(&elem) {
-        if def.native_layout.is_some() {
-            builtin_store(vm, &[Value::Ptr(addr + off), val])?;
-            return Ok(());
-        }
+    if let Some(def) = vm.struct_defs.get(&elem)
+        && def.native_layout.is_some()
+    {
+        builtin_store(vm, &[Value::Ptr(addr + off), val])?;
+        return Ok(());
     }
     write_scalar_at(addr + off, &elem, &val)
 }
 
 fn elem_stride(vm: &Vm, elem: &str) -> Result<(usize, usize)> {
-    if let Some(def) = vm.struct_defs.get(elem) {
-        if let Some(layout) = &def.native_layout {
-            return Ok((layout.size, layout.align));
-        }
+    if let Some(def) = vm.struct_defs.get(elem)
+        && let Some(layout) = &def.native_layout
+    {
+        return Ok((layout.size, layout.align));
     }
     let (sz, al) = abi_size_align(&AbiType::from_type_name(elem)?);
     Ok((sz, al))
@@ -1316,7 +1316,7 @@ static CALLBACK_IDS: AtomicUsize = AtomicUsize::new(1);
 #[cfg(not(target_os = "android"))]
 pub(crate) fn reserve_callback_id() -> Result<usize> {
     CALLBACK_IDS
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |id| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |id| {
             (id <= 4096).then_some(id + 1)
         })
         .map_err(|_| RuntimeError::io_err("callback registration limit (4096) reached"))
@@ -1363,7 +1363,7 @@ pub fn builtin_callback(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             return Err(RuntimeError::type_err(format!(
                 "{}: ret_type must be a TypeRef",
                 builtin_repr("callback")
-            )))
+            )));
         }
     };
     for abi in arg_abis.iter().chain(std::iter::once(&ret_abi)) {

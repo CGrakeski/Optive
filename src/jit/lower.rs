@@ -19,8 +19,8 @@ use super::ir::{
     BailoutId, Block, BlockId, CmpOp, DeoptPoint, IntOp, IrInst, JitIr, RuntimeSymbol, Terminator,
     VReg,
 };
-use super::values::{encode_int, JIT_INT_MAX, JIT_INT_MIN};
-use crate::opcode::{FunctionObject, Instruction, HOT_CALL_ARGC_NONE};
+use super::values::{JIT_INT_MAX, JIT_INT_MIN, encode_int};
+use crate::opcode::{FunctionObject, HOT_CALL_ARGC_NONE, Instruction};
 use crate::value::{Num, Value};
 
 /// 不支持 lowering 的原因分类（用于统计与日志）。
@@ -106,10 +106,10 @@ pub fn check_eligibility(func: &FunctionObject) -> Result<(), Unsupported> {
     let analysis = analyze_function(func)?;
     let code = &func.body;
     for (pc, ins) in code.iter().enumerate() {
-        if analysis.reachable[pc] {
-            if let Some(kind) = classify(ins) {
-                return Err(unsupported(pc, ins, kind));
-            }
+        if analysis.reachable[pc]
+            && let Some(kind) = classify(ins)
+        {
+            return Err(unsupported(pc, ins, kind));
         }
     }
     check_shape(func)?;
@@ -516,11 +516,7 @@ enum ValKind {
 
 impl ValKind {
     fn join(self, other: Self) -> Self {
-        if self == other {
-            self
-        } else {
-            Self::Unknown
-        }
+        if self == other { self } else { Self::Unknown }
     }
 }
 
@@ -612,10 +608,10 @@ fn optimize_value_kinds(ir: &mut JitIr) {
                         }
                     }
                     _ => {
-                        if let Some((dst, kind)) = inst_result_kind(inst) {
-                            if (dst.0 as usize) < reg_kind.len() {
-                                reg_kind[dst.0 as usize] = kind;
-                            }
+                        if let Some((dst, kind)) = inst_result_kind(inst)
+                            && (dst.0 as usize) < reg_kind.len()
+                        {
+                            reg_kind[dst.0 as usize] = kind;
                         }
                     }
                 }
@@ -1718,12 +1714,16 @@ mod tests {
         assert_eq!(ir.blocks.len(), 1);
         assert!(matches!(ir.blocks[0].terminator, Terminator::Return { .. }));
         let insts = &ir.blocks[0].insts;
-        assert!(insts
-            .iter()
-            .any(|inst| matches!(inst, IrInst::UnboxInt { .. })));
-        assert!(insts
-            .iter()
-            .any(|inst| matches!(inst, IrInst::CheckedIntOp { op: IntOp::Add, .. })));
+        assert!(
+            insts
+                .iter()
+                .any(|inst| matches!(inst, IrInst::UnboxInt { .. }))
+        );
+        assert!(
+            insts
+                .iter()
+                .any(|inst| matches!(inst, IrInst::CheckedIntOp { op: IntOp::Add, .. }))
+        );
         assert!(ir.deopts.iter().any(|deopt| deopt.pc == 2));
         println!("{ir}");
     }
@@ -1769,14 +1769,16 @@ mod tests {
         let ir = lower_function(&func).expect("lower max");
         ir.validate().expect("valid ir");
         assert!(ir.blocks.len() >= 3, "{ir}");
-        assert!(ir
-            .blocks
-            .iter()
-            .any(|block| matches!(block.terminator, Terminator::Branch { .. })));
-        assert!(ir
-            .blocks
-            .iter()
-            .any(|block| matches!(block.terminator, Terminator::Return { .. })));
+        assert!(
+            ir.blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Branch { .. }))
+        );
+        assert!(
+            ir.blocks
+                .iter()
+                .any(|block| matches!(block.terminator, Terminator::Return { .. }))
+        );
         println!("{ir}");
     }
 
@@ -1804,11 +1806,12 @@ mod tests {
         );
         let ir = lower_function(&fib).expect("lower fib");
         ir.validate().expect("valid fib ir");
-        assert!(ir
-            .blocks
-            .iter()
-            .flat_map(|b| b.insts.iter())
-            .any(|inst| matches!(inst, IrInst::CallSelf { .. })));
+        assert!(
+            ir.blocks
+                .iter()
+                .flat_map(|b| b.insts.iter())
+                .any(|inst| matches!(inst, IrInst::CallSelf { .. }))
+        );
 
         let spin = function(
             "func spin(n) { var i = 0\n while (i < n) { i = i + 1 }\n return i }\nspin(10)",
@@ -1816,11 +1819,12 @@ mod tests {
         );
         let ir = lower_function(&spin).expect("lower spin");
         ir.validate().expect("valid spin ir");
-        assert!(ir
-            .blocks
-            .iter()
-            .flat_map(|b| b.insts.iter())
-            .any(|inst| matches!(inst, IrInst::Safepoint { .. })));
+        assert!(
+            ir.blocks
+                .iter()
+                .flat_map(|b| b.insts.iter())
+                .any(|inst| matches!(inst, IrInst::Safepoint { .. }))
+        );
         println!("{ir}");
     }
 
@@ -1853,15 +1857,21 @@ mod tests {
         let ir = lower_function(&func).expect("lower f");
         ir.validate().expect("valid f ir");
         let insts: Vec<&IrInst> = ir.blocks.iter().flat_map(|blk| blk.insts.iter()).collect();
-        assert!(insts
-            .iter()
-            .any(|inst| matches!(inst, IrInst::LoadGlobal { .. })));
-        assert!(insts
-            .iter()
-            .any(|inst| matches!(inst, IrInst::StoreGlobal { .. })));
-        assert!(insts
-            .iter()
-            .any(|inst| matches!(inst, IrInst::CallGlobal { .. })));
+        assert!(
+            insts
+                .iter()
+                .any(|inst| matches!(inst, IrInst::LoadGlobal { .. }))
+        );
+        assert!(
+            insts
+                .iter()
+                .any(|inst| matches!(inst, IrInst::StoreGlobal { .. }))
+        );
+        assert!(
+            insts
+                .iter()
+                .any(|inst| matches!(inst, IrInst::CallGlobal { .. }))
+        );
     }
 
     #[test]
@@ -1872,15 +1882,17 @@ mod tests {
         );
         let ir = lower_function(&count).expect("lower countdown");
         ir.validate().expect("valid countdown ir");
-        assert!(ir
-            .blocks
-            .iter()
-            .flat_map(|blk| blk.insts.iter())
-            .any(|inst| matches!(inst, IrInst::IntCompare { .. })));
-        assert!(ir
-            .blocks
-            .iter()
-            .any(|blk| matches!(blk.terminator, Terminator::Branch { .. })));
+        assert!(
+            ir.blocks
+                .iter()
+                .flat_map(|blk| blk.insts.iter())
+                .any(|inst| matches!(inst, IrInst::IntCompare { .. }))
+        );
+        assert!(
+            ir.blocks
+                .iter()
+                .any(|blk| matches!(blk.terminator, Terminator::Branch { .. }))
+        );
 
         // 结构体/容器访问是冷指令：函数仍可编译，在对应 PC 处以 Bailout 回退。
         let mix = function(
@@ -1889,10 +1901,11 @@ mod tests {
         );
         let ir = lower_function(&mix).expect("lower mix");
         ir.validate().expect("valid mix ir");
-        assert!(ir
-            .blocks
-            .iter()
-            .any(|blk| matches!(blk.terminator, Terminator::Bailout(_))));
+        assert!(
+            ir.blocks
+                .iter()
+                .any(|blk| matches!(blk.terminator, Terminator::Bailout(_)))
+        );
     }
 
     #[test]
@@ -1903,10 +1916,11 @@ mod tests {
         );
         let ir = lower_function(&func).expect("lower sum_pair");
         ir.validate().expect("valid sum_pair ir");
-        assert!(ir
-            .blocks
-            .iter()
-            .any(|blk| matches!(blk.terminator, Terminator::Bailout(_))));
+        assert!(
+            ir.blocks
+                .iter()
+                .any(|blk| matches!(blk.terminator, Terminator::Bailout(_)))
+        );
     }
 
     #[test]

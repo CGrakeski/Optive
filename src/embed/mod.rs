@@ -3,14 +3,14 @@
 //! [`crate::vm::Vm`] 的字段是实现细节，宿主不应依赖。本模块覆盖：
 //! 构建 VM、能力、编译/运行、宿主内建、I/O、错误/traceback、取消与协作预算。
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::Result;
 use crate::caps::Capabilities;
 use crate::error::RuntimeError;
 use crate::value::Value;
 use crate::vm::{ErrorStackFrame, OutputSink, Vm};
-use crate::Result;
 
 /// 当前稳定 embedding API 版本（与 [`crate::versions::EMBED_API_VERSION`] 相同）。
 pub const API_VERSION: u16 = crate::versions::EMBED_API_VERSION;

@@ -73,7 +73,9 @@ pub fn print_top() {
     println!();
     println!("Environment:");
     println!("  OPTIVE_HOME            Global pack/ + index.db + index.url root");
-    println!("  OPTIVE_USE_LOCAL_DEPS=1 Debug: install into project deps/ (unmarked dirs need OPTIVE_ALLOW_UNVERIFIED_FIXTURE=1)");
+    println!(
+        "  OPTIVE_USE_LOCAL_DEPS=1 Debug: install into project deps/ (unmarked dirs need OPTIVE_ALLOW_UNVERIFIED_FIXTURE=1)"
+    );
     println!("  OPTIVE_CUSTOM=a,b      Override active customization packs");
     println!("  OPTIVE_PYTHON          Default CPython executable for Python interoperability");
     println!("  OPTIVE_INDEX_URL       Override package index git remote");

@@ -1,10 +1,10 @@
 //! `std.tokens` / `std.ast` / `std.variants` 装配胶水。
 
+use crate::Result;
 use crate::runtime_ast;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_function, expect_text, submodule};
 

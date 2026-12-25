@@ -2,15 +2,15 @@
 
 use std::sync::Arc;
 
+use crate::Result;
 use crate::ast::Expr;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{FieldTypeInfo, StructDef, StructInstance, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::convert::value_as_ast;
-use super::{annotation_to_kind, default_node, AstCallArg, AstNodeKind, RuntimeAstNode};
+use super::{AstCallArg, AstNodeKind, RuntimeAstNode, annotation_to_kind, default_node};
 
 pub fn clone_ast_value(v: &Value) -> Result<Value> {
     Ok(Value::RuntimeAst(Arc::new(value_as_ast(v)?)))
@@ -223,7 +223,7 @@ fn runtime_ast_to_struct(vm: &Vm, node: &RuntimeAstNode) -> Result<Value> {
         other => {
             return Err(RuntimeError::msg(format!(
                 "cannot convert AST kind {other:?} to struct"
-            )))
+            )));
         }
     };
 

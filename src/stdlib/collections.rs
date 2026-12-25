@@ -2,10 +2,10 @@ use num_bigint::BigInt;
 use std::sync::Arc;
 
 use super::{builtin, expect_arity, expect_function, expect_int, materialize_iter, submodule};
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{DictMap, IteratorState, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 pub(super) fn build_collections_module() -> Shared<ModuleObject> {
     submodule(

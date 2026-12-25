@@ -114,10 +114,11 @@ impl Vm {
             }
             let val = sv.into_value();
             self.script_globals[global] = val.clone();
-            if let Some(name) = self.script_global_names.get(global) {
-                if !name.is_empty() && !self.globals.set_inplace(name.as_str(), val.clone()) {
-                    self.globals.insert(name.clone(), val.clone());
-                }
+            if let Some(name) = self.script_global_names.get(global)
+                && !name.is_empty()
+                && !self.globals.set_inplace(name.as_str(), val.clone())
+            {
+                self.globals.insert(name.clone(), val.clone());
             }
             self.sync_local_fn_hot(global, &val);
         }
@@ -146,10 +147,10 @@ impl Vm {
             {
                 continue;
             }
-            if let Some(v) = self.globals.get(name) {
-                if i < self.script_globals.len() {
-                    self.script_globals[i] = v;
-                }
+            if let Some(v) = self.globals.get(name)
+                && i < self.script_globals.len()
+            {
+                self.script_globals[i] = v;
             }
         }
     }
@@ -282,29 +283,26 @@ impl Vm {
             // A finalized module owns its bindings even when the caller has a
             // parallel script slot with the same name. Flushing caller slots
             // at an eval boundary must not change lexical name resolution.
-            if env.finalized {
-                if let Some(value) = env
+            if env.finalized
+                && let Some(value) = env
                     .global_names
                     .get(idx)
                     .and_then(|name| env.globals.borrow().get(name).cloned())
-                {
-                    return Ok(match value {
-                        Value::Cell(cell) => cell.borrow().clone(),
-                        value => value,
-                    });
-                }
+            {
+                return Ok(match value {
+                    Value::Cell(cell) => cell.borrow().clone(),
+                    value => value,
+                });
             }
             if idx < self.script_globals.len()
                 && env.global_names.get(idx) == self.script_global_names.get(idx)
+                && let Some(v) = self.script_globals.get(idx)
+                && !matches!(v, Value::None)
             {
-                if let Some(v) = self.script_globals.get(idx) {
-                    if !matches!(v, Value::None) {
-                        return Ok(match v {
-                            Value::Cell(c) => c.borrow().clone(),
-                            other => other.clone(),
-                        });
-                    }
-                }
+                return Ok(match v {
+                    Value::Cell(c) => c.borrow().clone(),
+                    other => other.clone(),
+                });
             }
             let Some(name) = env.global_names.get(idx) else {
                 return Err(RuntimeError::msg(format!(
@@ -318,15 +316,14 @@ impl Vm {
                 )));
             }
             // M:N helper：先读任务开始时拉下的本地槽，避免每条 LoadGlobal 抢 SharedMap。
-            if let Some(&script_idx) = self.script_global_index.get(name) {
-                if let Some(v) = self.script_globals.get(script_idx) {
-                    if !matches!(v, Value::None) {
-                        return Ok(match v {
-                            Value::Cell(c) => c.borrow().clone(),
-                            other => other.clone(),
-                        });
-                    }
-                }
+            if let Some(&script_idx) = self.script_global_index.get(name)
+                && let Some(v) = self.script_globals.get(script_idx)
+                && !matches!(v, Value::None)
+            {
+                return Ok(match v {
+                    Value::Cell(c) => c.borrow().clone(),
+                    other => other.clone(),
+                });
             }
             // 优先用模块快照；否则回退到活动 globals，以便 REPL 前向引用
             //（先定义 `a` 再定义 `b`）仍能解析，并使 LoadGlobal 下标绑定到
@@ -341,15 +338,14 @@ impl Vm {
                 }
             }
             // 热路径平行槽优先于 NewVar 的 none / 过期快照。
-            if let Some(&script_idx) = self.script_global_index.get(name) {
-                if let Some(v) = self.script_globals.get(script_idx) {
-                    if !matches!(v, Value::None) {
-                        return Ok(match v {
-                            Value::Cell(c) => c.borrow().clone(),
-                            other => other.clone(),
-                        });
-                    }
-                }
+            if let Some(&script_idx) = self.script_global_index.get(name)
+                && let Some(v) = self.script_globals.get(script_idx)
+                && !matches!(v, Value::None)
+            {
+                return Ok(match v {
+                    Value::Cell(c) => c.borrow().clone(),
+                    other => other.clone(),
+                });
             }
             return match self.globals.get(name.as_str()) {
                 Some(Value::Cell(c)) => Ok(c.borrow().clone()),
@@ -568,40 +564,38 @@ impl Vm {
 
     pub(crate) fn load_name(&self, name: &str) -> Result<Value> {
         for i in (0..self.name_to_slot.len()).rev() {
-            if let Some(map) = &self.name_to_slot[i] {
-                if let Some(slot) = map.get(name) {
-                    if let Some(v) = self.locals_stack[i].get(*slot) {
-                        return Ok(match v {
-                            Value::Cell(c) => c.borrow().clone(),
-                            other => other.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        // 模块函数体内的裸 Load：优先定义模块快照（use/import 绑定落于此）。
-        if let Some(env) = self.active_module_global_env() {
-            if let Some(v) = env.globals.borrow().get(name) {
+            if let Some(map) = &self.name_to_slot[i]
+                && let Some(slot) = map.get(name)
+                && let Some(v) = self.locals_stack[i].get(*slot)
+            {
                 return Ok(match v {
                     Value::Cell(c) => c.borrow().clone(),
                     other => other.clone(),
                 });
             }
         }
+        // 模块函数体内的裸 Load：优先定义模块快照（use/import 绑定落于此）。
+        if let Some(env) = self.active_module_global_env()
+            && let Some(v) = env.globals.borrow().get(name)
+        {
+            return Ok(match v {
+                Value::Cell(c) => c.borrow().clone(),
+                other => other.clone(),
+            });
+        }
         // 顶层热 Store 可能只写 script_globals；非 none 槽优先。
         // none 槽回退 SharedMap（friend Dispatch 等）；无键则 NameError（含 `del`）。
         if let Some(v) = self.live_script_fast_local(name) {
             return Ok(v);
         }
-        if let Some(&idx) = self.script_global_index.get(name) {
-            if let Some(v) = self.script_globals.get(idx) {
-                if !matches!(v, Value::None) {
-                    return Ok(match v {
-                        Value::Cell(c) => c.borrow().clone(),
-                        other => other.clone(),
-                    });
-                }
-            }
+        if let Some(&idx) = self.script_global_index.get(name)
+            && let Some(v) = self.script_globals.get(idx)
+            && !matches!(v, Value::None)
+        {
+            return Ok(match v {
+                Value::Cell(c) => c.borrow().clone(),
+                other => other.clone(),
+            });
         }
         match self.globals.get(name) {
             Some(Value::Cell(c)) => Ok(c.borrow().clone()),
@@ -617,12 +611,11 @@ impl Vm {
 
     pub(crate) fn get_binding(&self, name: &str) -> Result<Value> {
         for i in (0..self.name_to_slot.len()).rev() {
-            if let Some(map) = &self.name_to_slot[i] {
-                if let Some(slot) = map.get(name) {
-                    if let Some(v) = self.locals_stack[i].get(*slot) {
-                        return Ok(v.clone());
-                    }
-                }
+            if let Some(map) = &self.name_to_slot[i]
+                && let Some(slot) = map.get(name)
+                && let Some(v) = self.locals_stack[i].get(*slot)
+            {
+                return Ok(v.clone());
             }
         }
         self.globals
@@ -643,15 +636,15 @@ impl Vm {
 
     pub(super) fn set_binding_raw(&mut self, name: &str, val: Value) {
         for i in (0..self.name_to_slot.len()).rev() {
-            if let Some(map) = &self.name_to_slot[i] {
-                if let Some(slot) = map.get(name) {
-                    let slot = *slot;
-                    if slot >= self.locals_stack[i].len() {
-                        self.locals_stack[i].resize(slot + 1, Value::None);
-                    }
-                    self.locals_stack[i][slot] = val;
-                    return;
+            if let Some(map) = &self.name_to_slot[i]
+                && let Some(slot) = map.get(name)
+            {
+                let slot = *slot;
+                if slot >= self.locals_stack[i].len() {
+                    self.locals_stack[i].resize(slot + 1, Value::None);
                 }
+                self.locals_stack[i][slot] = val;
+                return;
             }
         }
         self.globals.insert(name.to_string(), val);
@@ -708,28 +701,28 @@ impl Vm {
 
     pub(super) fn store_name(&mut self, name: &str, val: Value) -> Result<()> {
         for i in (0..self.name_to_slot.len()).rev() {
-            if let Some(map) = &self.name_to_slot[i] {
-                if let Some(slot) = map.get(name) {
-                    let slot = *slot;
-                    if self.local_consts[i].const_slots.contains(&slot) {
-                        return Err(RuntimeError::msg(format!(
-                            "cannot assign to const binding: {name}"
-                        )));
-                    }
-                    let finishes_local_const = self.local_consts[i].pending_slots.remove(&slot);
-                    if finishes_local_const {
-                        self.local_consts[i].const_slots.insert(slot);
-                    }
-                    if let Some(Value::Cell(cell)) = self.locals_stack[i].get(slot) {
-                        *cell.borrow_mut() = val;
-                        return Ok(());
-                    }
-                    if slot >= self.locals_stack[i].len() {
-                        self.locals_stack[i].resize(slot + 1, Value::None);
-                    }
-                    self.locals_stack[i][slot] = val;
+            if let Some(map) = &self.name_to_slot[i]
+                && let Some(slot) = map.get(name)
+            {
+                let slot = *slot;
+                if self.local_consts[i].const_slots.contains(&slot) {
+                    return Err(RuntimeError::msg(format!(
+                        "cannot assign to const binding: {name}"
+                    )));
+                }
+                let finishes_local_const = self.local_consts[i].pending_slots.remove(&slot);
+                if finishes_local_const {
+                    self.local_consts[i].const_slots.insert(slot);
+                }
+                if let Some(Value::Cell(cell)) = self.locals_stack[i].get(slot) {
+                    *cell.borrow_mut() = val;
                     return Ok(());
                 }
+                if slot >= self.locals_stack[i].len() {
+                    self.locals_stack[i].resize(slot + 1, Value::None);
+                }
+                self.locals_stack[i][slot] = val;
+                return Ok(());
             }
         }
         // Local bindings may shadow immutable globals. Resolve locals before
@@ -747,10 +740,10 @@ impl Vm {
     pub(super) fn delete_name(&mut self, name: &str) -> Result<()> {
         for i in (0..self.name_to_slot.len()).rev() {
             if let Some(map) = &mut self.name_to_slot[i] {
-                if let Some(&slot) = map.get(name) {
-                    if self.local_consts[i].const_slots.contains(&slot) {
-                        return Err(RuntimeError::msg("cannot delete const binding"));
-                    }
+                if let Some(&slot) = map.get(name)
+                    && self.local_consts[i].const_slots.contains(&slot)
+                {
+                    return Err(RuntimeError::msg("cannot delete const binding"));
                 }
                 if let Some(slot) = map.remove(name) {
                     self.local_consts[i].pending_slots.remove(&slot);
@@ -793,10 +786,10 @@ impl Vm {
             }
         }
         for ins in func.body.iter() {
-            if let crate::opcode::Instruction::BindFast { slot, name: n, .. } = ins {
-                if n == name {
-                    return Some(*slot);
-                }
+            if let crate::opcode::Instruction::BindFast { slot, name: n, .. } = ins
+                && n == name
+            {
+                return Some(*slot);
             }
         }
         None
@@ -846,10 +839,9 @@ impl Vm {
             if matches!(b, Value::Python(_))
                 && r.as_ref()
                     .is_err_and(|e| e.kind() == crate::ExceptionKind::UnsupportedOp)
+                && let Some(result) = self.try_call_magic(b, rmethod, vec![a.clone()])
             {
-                if let Some(result) = self.try_call_magic(b, rmethod, vec![a.clone()]) {
-                    return result;
-                }
+                return result;
             }
             return r;
         }
@@ -879,10 +871,9 @@ impl Vm {
         if matches!(b, Value::Python(_))
             && !matches!(a, Value::Python(_))
             && !self.struct_has_method(a, "__eq__")
+            && let Some(result) = self.try_call_magic(b, "__eq__", vec![a.clone()])
         {
-            if let Some(result) = self.try_call_magic(b, "__eq__", vec![a.clone()]) {
-                return self.magic_to_bool(result);
-            }
+            return self.magic_to_bool(result);
         }
         if let Some(r) = self.try_call_magic(a, "__eq__", vec![b.clone()]) {
             return self.magic_to_bool(r);
@@ -896,10 +887,9 @@ impl Vm {
         if matches!(b, Value::Python(_))
             && !matches!(a, Value::Python(_))
             && !self.struct_has_method(a, "__ne__")
+            && let Some(result) = self.try_call_magic(b, "__ne__", vec![a.clone()])
         {
-            if let Some(result) = self.try_call_magic(b, "__ne__", vec![a.clone()]) {
-                return self.magic_to_bool(result);
-            }
+            return self.magic_to_bool(result);
         }
         if let Some(r) = self.try_call_magic(a, "__ne__", vec![b.clone()]) {
             return self.magic_to_bool(r);
@@ -1531,10 +1521,10 @@ impl Vm {
             let handlers = table_ref.handlers.borrow();
             matches!(handlers.as_slice(), [Value::Builtin(_)])
         };
-        if has_only_builtin_fallback {
-            if let Some(result) = type_registry::call_primitive_convert(self, &type_name, &value) {
-                return result;
-            }
+        if has_only_builtin_fallback
+            && let Some(result) = type_registry::call_primitive_convert(self, &type_name, &value)
+        {
+            return result;
         }
         let args = vec![Value::type_ref(type_name.clone()), value];
         self.call_dispatch(&table, args)
@@ -1939,20 +1929,20 @@ impl Vm {
 
         let mut slot = func.params.len();
         if func.uses_name_map() {
-            if let Some(names) = self.name_to_slot.last_mut().and_then(|m| m.as_mut()) {
-                if let Some(captured) = &func.captured {
-                    let mut caps: Vec<_> = captured.iter().collect();
-                    caps.sort_by(|a, b| a.0.cmp(b.0));
-                    for (name, val) in caps {
-                        if func.params.iter().any(|p| p.name == *name) {
-                            continue;
-                        }
-                        if slot < locals.len() {
-                            locals[slot] = val.clone();
-                        }
-                        names.insert(name.clone(), slot);
-                        slot += 1;
+            if let Some(names) = self.name_to_slot.last_mut().and_then(|m| m.as_mut())
+                && let Some(captured) = &func.captured
+            {
+                let mut caps: Vec<_> = captured.iter().collect();
+                caps.sort_by(|a, b| a.0.cmp(b.0));
+                for (name, val) in caps {
+                    if func.params.iter().any(|p| p.name == *name) {
+                        continue;
                     }
+                    if slot < locals.len() {
+                        locals[slot] = val.clone();
+                    }
+                    names.insert(name.clone(), slot);
+                    slot += 1;
                 }
             }
         } else if let Some(captured) = &func.captured {
@@ -1974,20 +1964,19 @@ impl Vm {
             if i < locals.len() {
                 locals[i] = val;
             }
-            if func.uses_name_map() {
-                if let Some(names) = self.name_to_slot.last_mut().and_then(|m| m.as_mut()) {
-                    if let Some(param) = func.params.get(i) {
-                        names.insert(param.name.clone(), i);
-                    }
-                }
+            if func.uses_name_map()
+                && let Some(names) = self.name_to_slot.last_mut().and_then(|m| m.as_mut())
+                && let Some(param) = func.params.get(i)
+            {
+                names.insert(param.name.clone(), i);
             }
         }
         // 确保所有形参名都在 name map 中（含仅默认值 / *args / **kwargs）。
-        if func.uses_name_map() {
-            if let Some(names) = self.name_to_slot.last_mut().and_then(|m| m.as_mut()) {
-                for (i, param) in func.params.iter().enumerate() {
-                    names.entry(param.name.clone()).or_insert(i);
-                }
+        if func.uses_name_map()
+            && let Some(names) = self.name_to_slot.last_mut().and_then(|m| m.as_mut())
+        {
+            for (i, param) in func.params.iter().enumerate() {
+                names.entry(param.name.clone()).or_insert(i);
             }
         }
         self.locals_stack.push(locals);
@@ -2010,10 +1999,10 @@ impl Vm {
             saved_lw_depth,
             saved_lw_base,
         });
-        if func.cooperative_cancel {
-            if let Some(ctx) = &self.task_ctx {
-                ctx.task.borrow_mut().cooperative_depth += 1;
-            }
+        if func.cooperative_cancel
+            && let Some(ctx) = &self.task_ctx
+        {
+            ctx.task.borrow_mut().cooperative_depth += 1;
         }
         self.code = func.body.clone();
         validate_function_hot(&func, self.script_global_names.len())?;
@@ -2105,11 +2094,11 @@ impl Vm {
     }
 
     pub(super) fn restore_user_call_frame(&mut self, frame: UserCallFrame) {
-        if frame.func.cooperative_cancel {
-            if let Some(ctx) = &self.task_ctx {
-                let mut task = ctx.task.borrow_mut();
-                task.cooperative_depth = task.cooperative_depth.saturating_sub(1);
-            }
+        if frame.func.cooperative_cancel
+            && let Some(ctx) = &self.task_ctx
+        {
+            let mut task = ctx.task.borrow_mut();
+            task.cooperative_depth = task.cooperative_depth.saturating_sub(1);
         }
         let was_lightweight = !frame.pushed_name_frame;
         if !was_lightweight {
@@ -2200,26 +2189,26 @@ impl Vm {
             .user_call_frames
             .pop()
             .expect("user_call_frames non-empty on return (theoretically unreachable)");
-        if frame.func.return_strong() {
-            if let Some(ref ty) = frame.func.return_type_value {
-                if let Some(detail) = types::type_check_error(self, &result, ty) {
-                    let msg = format!("return: {detail}");
-                    if frame.pushed_name_frame {
-                        self.leave_scope();
-                    }
-                    if frame.func.track_frames() {
-                        self.func_frames.pop();
-                    }
-                    if frame.pushed_func_stack {
-                        self.func_stack.pop();
-                    }
-                    self.restore_user_call_frame(frame);
-                    let exc = exceptions::make_exception(self, "TypeError", msg)?;
-                    self.throw_value(exc)?;
-                    return Ok(None);
+        if frame.func.return_strong()
+            && let Some(ref ty) = frame.func.return_type_value
+        {
+            if let Some(detail) = types::type_check_error(self, &result, ty) {
+                let msg = format!("return: {detail}");
+                if frame.pushed_name_frame {
+                    self.leave_scope();
                 }
-                types::seal_container_contract(self, &result, ty);
+                if frame.func.track_frames() {
+                    self.func_frames.pop();
+                }
+                if frame.pushed_func_stack {
+                    self.func_stack.pop();
+                }
+                self.restore_user_call_frame(frame);
+                let exc = exceptions::make_exception(self, "TypeError", msg)?;
+                self.throw_value(exc)?;
+                return Ok(None);
             }
+            types::seal_container_contract(self, &result, ty);
         }
 
         if frame.pushed_name_frame {
@@ -2333,15 +2322,15 @@ impl Vm {
 
     pub(super) fn finish_uncaught(&mut self, e: RuntimeError) -> Result<InterpreterResult> {
         let finalized = self.finalize_runtime_error(e);
-        if let Some(dbg) = &self.debug {
-            if self.task_ctx.is_none() {
-                let mut st = dbg.borrow_mut();
-                if st.exception_uncaught {
-                    st.last_uncaught = Some(finalized.uncaught_line());
-                    st.request_break(crate::debug::StopReason::Uncaught);
-                    crate::debug::mark_stopped(self, &mut st);
-                    return Ok(InterpreterResult::DebugBreak);
-                }
+        if let Some(dbg) = &self.debug
+            && self.task_ctx.is_none()
+        {
+            let mut st = dbg.borrow_mut();
+            if st.exception_uncaught {
+                st.last_uncaught = Some(finalized.uncaught_line());
+                st.request_break(crate::debug::StopReason::Uncaught);
+                crate::debug::mark_stopped(self, &mut st);
+                return Ok(InterpreterResult::DebugBreak);
             }
         }
         Err(finalized)
@@ -2405,19 +2394,17 @@ impl Vm {
                     continue;
                 }
             };
-            if let Some(score) = types::dispatch_match_score(self, &func, &bound) {
-                if best.as_ref().is_none_or(|(s, _)| score < *s) {
-                    best = Some((score, func));
-                }
+            if let Some(score) = types::dispatch_match_score(self, &func, &bound)
+                && best.as_ref().is_none_or(|(s, _)| score < *s)
+            {
+                best = Some((score, func));
             }
         }
         if let Some((_, func)) = best {
             return self.call_user_function_with_keywords(func, args.to_vec(), kwargs);
         }
-        if !any_bound {
-            if let Some(error) = binding_error {
-                return Err(error);
-            }
+        if !any_bound && let Some(error) = binding_error {
+            return Err(error);
         }
         Err(RuntimeError::type_err("no matching overload"))
     }

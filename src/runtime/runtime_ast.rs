@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
+use crate::Result;
 use crate::ast::{Block, Expr, Stmt};
 use crate::error::RuntimeError;
 use crate::frontend::token::Token;
 use crate::parser::Parser;
 use crate::value::Value;
-use crate::Result;
 
 mod compose;
 mod convert;
@@ -22,9 +22,9 @@ pub use compose::{
 pub use convert::{ast_from_block, ast_from_expr, ast_from_stmt, ast_to_source, value_as_ast};
 pub(crate) use convert::{ast_to_block, ast_to_expr};
 pub use eval::{
-    bind_quote_node, bind_value_to_source, binding_var_name_for_quote, capture_quote_binding_value,
-    eval_ast_value, quote_ast, quote_binding_to_value, value_to_quote_binding_ast, walk_ast_nodes,
-    BindSource,
+    BindSource, bind_quote_node, bind_value_to_source, binding_var_name_for_quote,
+    capture_quote_binding_value, eval_ast_value, quote_ast, quote_binding_to_value,
+    value_to_quote_binding_ast, walk_ast_nodes,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

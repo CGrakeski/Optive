@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use ring::rand::{SecureRandom, SystemRandom};
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::encoding::{percent_decode, percent_encode};
 use super::{builtin, expect_arity, expect_int, expect_text, submodule};
@@ -162,7 +162,7 @@ fn console_style(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::value_err(format!(
                 "unknown console style '{style}'"
-            )))
+            )));
         }
     };
     Ok(Value::Text(format!("\u{1b}[{code}m{text}\u{1b}[0m")))

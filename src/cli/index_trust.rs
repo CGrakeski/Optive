@@ -157,13 +157,13 @@ fn check_index_head(
     pin: Option<&str>,
     official_default: bool,
 ) -> Result<(), String> {
-    if let Some(pin) = pin {
-        if head.commit != pin {
-            return Err(format!(
-                "index HEAD {} does not match OPTIVE_INDEX_PIN {pin}",
-                head.commit
-            ));
-        }
+    if let Some(pin) = pin
+        && head.commit != pin
+    {
+        return Err(format!(
+            "index HEAD {} does not match OPTIVE_INDEX_PIN {pin}",
+            head.commit
+        ));
     }
     let require_signed = requires_signature(policy, pin, official_default);
     if require_signed && !head.signed {

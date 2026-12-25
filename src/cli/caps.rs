@@ -66,13 +66,13 @@ pub fn take_value_option(
     let mut out = Vec::with_capacity(args.len());
     let mut i = 0;
     while i < args.len() {
-        if let Some((name, inline)) = split_long_option(args[i].as_str()) {
-            if name == option {
-                let (found, next) = take_long_option_value(args, i, inline, option)?;
-                value = Some(found.to_string());
-                i = next;
-                continue;
-            }
+        if let Some((name, inline)) = split_long_option(args[i].as_str())
+            && name == option
+        {
+            let (found, next) = take_long_option_value(args, i, inline, option)?;
+            value = Some(found.to_string());
+            i = next;
+            continue;
         }
         out.push(args[i].clone());
         i += 1;
@@ -244,7 +244,10 @@ pub fn parse_caps(
     }
     caps.dep_grant = dep_grant;
     if let Some(executable) = python {
-        std::env::set_var("OPTIVE_PYTHON", executable);
+        // SAFETY: CLI startup applies validated environment overrides before running user code.
+        unsafe {
+            std::env::set_var("OPTIVE_PYTHON", executable);
+        }
     }
     Ok((caps, remaining))
 }

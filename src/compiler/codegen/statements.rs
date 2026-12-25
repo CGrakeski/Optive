@@ -22,10 +22,8 @@ impl Generator {
                     let slot = self.ensure_local_slot(name);
                     if let Some(init) = init {
                         self.gen_expr(init)?;
-                        if *type_strong {
-                            if let Some(ty) = type_expr {
-                                self.emit_type_check(ty)?;
-                            }
+                        if *type_strong && let Some(ty) = type_expr {
+                            self.emit_type_check(ty)?;
                         }
                     } else {
                         self.codegen.emit(Instruction::Push(Value::None));
@@ -46,20 +44,16 @@ impl Generator {
                     });
                     if let Some(init) = init {
                         self.gen_expr(init)?;
-                        if *type_strong {
-                            if let Some(ty) = type_expr {
-                                self.emit_type_check(ty)?;
-                            }
+                        if *type_strong && let Some(ty) = type_expr {
+                            self.emit_type_check(ty)?;
                         }
                         self.emit_store_name(name);
                     }
                 } else if self.is_fast_local(name) {
                     if let Some(init) = init {
                         self.gen_expr(init)?;
-                        if *type_strong {
-                            if let Some(ty) = type_expr {
-                                self.emit_type_check(ty)?;
-                            }
+                        if *type_strong && let Some(ty) = type_expr {
+                            self.emit_type_check(ty)?;
                         }
                     } else {
                         self.codegen.emit(Instruction::Push(Value::None));
@@ -82,18 +76,16 @@ impl Generator {
                     });
                     if let Some(init) = init {
                         self.gen_expr(init)?;
-                        if *type_strong {
-                            if let Some(ty) = type_expr {
-                                self.emit_type_check(ty)?;
-                            }
+                        if *type_strong && let Some(ty) = type_expr {
+                            self.emit_type_check(ty)?;
                         }
                         self.emit_store_name(name);
                     }
                 }
-                if let Some(ty) = type_expr {
-                    if *type_strong {
-                        self.bind_type(name, ty.clone(), true);
-                    }
+                if let Some(ty) = type_expr
+                    && *type_strong
+                {
+                    self.bind_type(name, ty.clone(), true);
                 }
                 self.maybe_register_export(*visibility, name, top_level);
             }

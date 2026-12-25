@@ -425,10 +425,11 @@ pub fn list_installed_ids(custom_root: &Path) -> Vec<String> {
     };
     for ent in rd.flatten() {
         let path = ent.path();
-        if path.is_dir() && path.join(PACK_MANIFEST_FILE).is_file() {
-            if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
-                ids.push(name.to_string());
-            }
+        if path.is_dir()
+            && path.join(PACK_MANIFEST_FILE).is_file()
+            && let Some(name) = path.file_name().and_then(|s| s.to_str())
+        {
+            ids.push(name.to_string());
         }
     }
     ids.sort();

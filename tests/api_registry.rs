@@ -6,7 +6,7 @@ use optive::vm::Vm;
 
 #[test]
 fn structured_signatures_match_runtime_argument_contracts() {
-    use optive::api_registry::{std_arity, Signature};
+    use optive::api_registry::{Signature, std_arity};
     let print = Signature::parse("print(*values, end: text = \"\\n\")");
     assert!(print.parameters[0].variadic);
     assert!(print.parameters[1].keyword_only);
@@ -185,9 +185,11 @@ fn canonical_type_api_names_are_registered_and_old_names_are_gone() {
     assert!(registry.contains("isinstance"));
     assert!(!registry.contains("is_a"));
     assert!(!registry.contains("isinstanceof"));
-    assert!(BUILTINS
-        .iter()
-        .any(|(name, sig)| *name == "convert" && *sig == "convert(T, x)"));
+    assert!(
+        BUILTINS
+            .iter()
+            .any(|(name, sig)| *name == "convert" && *sig == "convert(T, x)")
+    );
 
     let vm = Vm::new();
     assert!(vm.globals.contains_key("isinstance"));

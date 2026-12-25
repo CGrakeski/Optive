@@ -254,11 +254,11 @@ impl Parser {
         // priority, then roll back and use the normal brace classifier.
         if self.check(TokenKind::LBrace) {
             let saved = self.pos;
-            if let Ok(pattern) = self.parse_destruct_pattern() {
-                if self.match_kind(TokenKind::Assign) {
-                    let value = self.parse_expr()?;
-                    return Ok(Stmt::DestructAssign { pattern, value });
-                }
+            if let Ok(pattern) = self.parse_destruct_pattern()
+                && self.match_kind(TokenKind::Assign)
+            {
+                let value = self.parse_expr()?;
+                return Ok(Stmt::DestructAssign { pattern, value });
             }
             self.pos = saved;
         }
@@ -275,11 +275,11 @@ impl Parser {
         // 解构赋值：`(x, y) = ...` / `[a, *rest] = ...`
         if self.check(TokenKind::LParen) || self.check(TokenKind::LBracket) {
             let saved = self.pos;
-            if let Ok(pattern) = self.parse_destruct_pattern() {
-                if self.match_kind(TokenKind::Assign) {
-                    let value = self.parse_expr()?;
-                    return Ok(Stmt::DestructAssign { pattern, value });
-                }
+            if let Ok(pattern) = self.parse_destruct_pattern()
+                && self.match_kind(TokenKind::Assign)
+            {
+                let value = self.parse_expr()?;
+                return Ok(Stmt::DestructAssign { pattern, value });
             }
             self.pos = saved;
         }
@@ -519,7 +519,7 @@ impl Parser {
                 _ => {
                     return Err(self.error(
                         "par block only allows expression statements (e.g. par { f(); g() })",
-                    ))
+                    ));
                 }
             }
             self.skip_newlines();

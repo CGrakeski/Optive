@@ -7,11 +7,11 @@ use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{BuiltinFn, DictMap, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::magic::{
     percent_format, primitive_len_of, value_add, value_bitand, value_bitor, value_bitxor,

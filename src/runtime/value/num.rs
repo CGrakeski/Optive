@@ -5,8 +5,8 @@ use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::fmt;
 
-use crate::error::RuntimeError;
 use crate::Result;
+use crate::error::RuntimeError;
 
 use super::*;
 

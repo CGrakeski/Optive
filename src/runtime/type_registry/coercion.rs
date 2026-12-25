@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{DictMap, IteratorState, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::names;
 
@@ -138,10 +138,10 @@ fn convert_to_ptr(value: &Value) -> Result<Value> {
 
 fn convert_to_sized(type_name: &str, value: &Value) -> Result<Value> {
     use crate::sized::SizedNum;
-    if let Value::Sized(s) = value {
-        if s.type_name() == type_name {
-            return Ok(Value::Sized(*s));
-        }
+    if let Value::Sized(s) = value
+        && s.type_name() == type_name
+    {
+        return Ok(Value::Sized(*s));
     }
     let make_int = |bits: u32, signed: bool| -> Result<Value> {
         let n = match value {

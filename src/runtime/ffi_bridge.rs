@@ -2,12 +2,12 @@
 //! Language callables live in the owning VM's explicit GC root table.
 use super::services::{CallbackContext, Service};
 use crate::{
+    Result, RuntimeError,
     ffi::AbiType,
     shared::{Shared, WeakShared},
     sized::SizedNum,
     value::{ModuleObject, Num, TaskInner, Value, ValueKey},
     vm::Vm,
-    Result, RuntimeError,
 };
 use libffi::{low, middle::Cif};
 use parking_lot::{Condvar, Mutex};
@@ -15,8 +15,8 @@ use std::{
     collections::{HashMap, VecDeque},
     ffi::c_void,
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, LazyLock, Weak,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -332,12 +332,12 @@ unsafe fn invoke(entry: &Arc<Entry>, args: *mut *mut c_void) -> Scalar {
             copied.push(unsafe { read_scalar(pointer, abi) });
         }
     }
-    if entry.timeout.is_some() {
-        if let Ok(vm) = super::ffi_extra::active_vm() {
-            match dispatch_inline(vm, entry.id, &copied) {
-                Ok(value) => return value,
-                Err(error) => return reject(error.message()),
-            }
+    if entry.timeout.is_some()
+        && let Ok(vm) = super::ffi_extra::active_vm()
+    {
+        match dispatch_inline(vm, entry.id, &copied) {
+            Ok(value) => return value,
+            Err(error) => return reject(error.message()),
         }
     }
     let call = Arc::new(Invocation {
@@ -669,7 +669,9 @@ fn register(vm: &mut Vm, bridge: &Arc<VmBridge>, args: &[Value]) -> Result<Value
             AbiType::Void | AbiType::CharPtr | AbiType::WCharPtr | AbiType::CStruct { .. }
         ) || (matches!(ty, AbiType::Pointer) && !buffers.contains_key(&index))
         {
-            return Err(RuntimeError::type_err("callback argument ownership is not defined; use scalar types or explicitly sized buffers"));
+            return Err(RuntimeError::type_err(
+                "callback argument ownership is not defined; use scalar types or explicitly sized buffers",
+            ));
         }
     }
     let id = super::ffi_extra::reserve_callback_id()?;

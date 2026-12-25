@@ -5,9 +5,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use optive::debug::{
-    self, debug_set, eval_in_paused_vm, format_location, format_source_window, list_fibers,
-    list_locals, parse_break_spec, parse_file_line, reason_label, stack_frames, DebugState,
-    StepFocus, StepMode, StopReason,
+    self, DebugState, StepFocus, StepMode, StopReason, debug_set, eval_in_paused_vm,
+    format_location, format_source_window, list_fibers, list_locals, parse_break_spec,
+    parse_file_line, reason_label, stack_frames,
 };
 use optive::opcode::Instruction;
 use optive::shared::Shared;
@@ -171,10 +171,10 @@ fn run_debug_session(
 
     vm.source_file = file.to_string();
     vm.current_source = Some(Arc::from(source));
-    if let Some(parent) = Path::new(file).parent() {
-        if !parent.as_os_str().is_empty() {
-            vm.import_base = parent.to_path_buf();
-        }
+    if let Some(parent) = Path::new(file).parent()
+        && !parent.as_os_str().is_empty()
+    {
+        vm.import_base = parent.to_path_buf();
     }
     let compiled = optive::compile_with_context(vm, source, file)?;
     vm.load_program(compiled)?;
@@ -570,11 +570,11 @@ fn print_stop(vm: &Vm, state: &DebugState) {
             println!("{n:>6} | {text}");
         }
     }
-    if state.stop_reason == Some(StopReason::Uncaught) {
-        if let Some(msg) = &state.last_uncaught {
-            println!("{msg}");
-            println!("(inspect with bt/locals/p; continue or quit to end session)");
-        }
+    if state.stop_reason == Some(StopReason::Uncaught)
+        && let Some(msg) = &state.last_uncaught
+    {
+        println!("{msg}");
+        println!("(inspect with bt/locals/p; continue or quit to end session)");
     }
 }
 

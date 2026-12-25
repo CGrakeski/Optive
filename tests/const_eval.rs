@@ -51,16 +51,19 @@ ANSWER
 #[test]
 fn const_rejects_runtime_values_and_effects() {
     assert!(optive::compile("const X = read_file(\"x\")\n").is_err());
-    assert!(optive::compile(
-        r"
+    assert!(
+        optive::compile(
+            r"
 const func twice(x) { return x * 2 }
 let runtime = 2
 twice(runtime)
 "
-    )
-    .is_err());
-    assert!(optive::compile(
-        r"
+        )
+        .is_err()
+    );
+    assert!(
+        optive::compile(
+            r"
 const func invalid(x) {
     let result = x
     result = result + 1
@@ -68,8 +71,9 @@ const func invalid(x) {
 }
 invalid(1)
 "
-    )
-    .is_err());
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -99,10 +103,12 @@ RESULT
 "#;
     assert_num(source, "20");
     let program = optive::compile(source).unwrap();
-    assert!(!program
-        .code
-        .iter()
-        .any(|op| matches!(op, Instruction::Call { .. })));
+    assert!(
+        !program
+            .code
+            .iter()
+            .any(|op| matches!(op, Instruction::Call { .. }))
+    );
 }
 
 #[test]

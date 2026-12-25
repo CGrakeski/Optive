@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::Result;
 use crate::ast::{
     Block, CallArg, CatchClause, CatchPattern, Expr, ExprKind, ForItem, LValue, LocatedStmt,
     MatchCase, Pattern, PatternElem, Stmt, Visibility,
@@ -9,10 +10,9 @@ use crate::ast::{
 use crate::error::RuntimeError;
 use crate::parser::Parser;
 use crate::value::Value;
-use crate::Result;
 
 use super::ops::{binary_op_text, parse_binary_op, parse_unary_op, unary_op_text};
-use super::{default_node, AstCallArg, AstNodeKind, AstSyntax, RuntimeAstNode};
+use super::{AstCallArg, AstNodeKind, AstSyntax, RuntimeAstNode, default_node};
 
 pub fn value_as_ast(v: &Value) -> Result<RuntimeAstNode> {
     match v {
@@ -565,21 +565,20 @@ fn pattern_to_ast(pat: &Pattern) -> RuntimeAstNode {
 }
 
 pub fn ast_to_source(node: &RuntimeAstNode) -> String {
-    if node.kind == AstNodeKind::QuoteExpr {
-        if let Some(body) = node.slot_a.as_deref() {
-            if let Ok(body) = ast_to_block(body) {
-                let expr = Expr::at(
-                    node.line,
-                    1,
-                    ExprKind::Quote {
-                        hygienic_names: node.hygienic_names.clone(),
-                        placeholders: node.binding_names.clone(),
-                        body,
-                    },
-                );
-                return crate::fmt::format_expr(&expr);
-            }
-        }
+    if node.kind == AstNodeKind::QuoteExpr
+        && let Some(body) = node.slot_a.as_deref()
+        && let Ok(body) = ast_to_block(body)
+    {
+        let expr = Expr::at(
+            node.line,
+            1,
+            ExprKind::Quote {
+                hygienic_names: node.hygienic_names.clone(),
+                placeholders: node.binding_names.clone(),
+                body,
+            },
+        );
+        return crate::fmt::format_expr(&expr);
     }
     if let Ok(expr) = ast_to_expr(node) {
         return crate::fmt::format_expr(&expr);
@@ -600,14 +599,14 @@ pub(crate) fn ast_to_block(node: &RuntimeAstNode) -> Result<Block> {
                 line: node.line,
                 column: 1,
                 stmt: (**stmt).clone(),
-            }])
+            }]);
         }
         Some(AstSyntax::Expr(expr)) => {
             return Ok(vec![LocatedStmt {
                 line: expr.loc.line,
                 column: expr.loc.column,
                 stmt: Stmt::Expr(expr.clone()),
-            }])
+            }]);
         }
         None => {}
     }
@@ -1104,10 +1103,10 @@ pub(crate) fn ast_to_expr(node: &RuntimeAstNode) -> Result<Expr> {
         )),
         AstNodeKind::BlockStmt => {
             let stmts = ast_to_block(node)?;
-            if stmts.len() == 1 {
-                if let Stmt::Expr(e) = &stmts[0].stmt {
-                    return Ok(e.clone());
-                }
+            if stmts.len() == 1
+                && let Stmt::Expr(e) = &stmts[0].stmt
+            {
+                return Ok(e.clone());
             }
             Err(RuntimeError::msg("block used as expression in eval"))
         }

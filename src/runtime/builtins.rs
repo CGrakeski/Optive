@@ -4,12 +4,12 @@ use std::sync::Arc;
 use num_bigint::BigInt;
 use num_traits::Zero;
 
+use crate::Result;
 use crate::runtime_ast;
 use crate::traceback;
 use crate::types;
 use crate::value::{DictMap, FrozenValue, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use crate::shared::{Shared, SyncCell};
 fn builtin_cancel_flag(vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -186,21 +186,19 @@ fn builtin_len(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         })?;
         vm.call_value(method, vec![])?
     };
-    if let Value::Num(number) = &value {
-        if number.to_rational().is_integer()
-            && number.cmp_num(&Num::Small(0)) != std::cmp::Ordering::Less
-        {
-            return Ok(value);
-        }
+    if let Value::Num(number) = &value
+        && number.to_rational().is_integer()
+        && number.cmp_num(&Num::Small(0)) != std::cmp::Ordering::Less
+    {
+        return Ok(value);
     }
-    if let Value::Sized(number) = &value {
-        if matches!(
+    if let Value::Sized(number) = &value
+        && (matches!(
             number,
             crate::sized::SizedNum::U64(_) | crate::sized::SizedNum::Usize(_)
-        ) || number.to_i64().is_some_and(|length| length >= 0)
-        {
-            return Ok(value);
-        }
+        ) || number.to_i64().is_some_and(|length| length >= 0))
+    {
+        return Ok(value);
     }
     Err(crate::error::RuntimeError::type_err(
         "__len__ must return a non-negative integer",
@@ -287,24 +285,24 @@ fn builtin_quote(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
     let mut node = runtime_ast::quote_ast(hygienic.clone(), placeholders.clone(), body);
     // 闭包语义：模板中引用的创建作用域局部变量按值捕获（§10.6 中 tokens 即宏参数）。
-    if let Some(body_node) = node.slot_a.as_deref() {
-        if let Ok(template) = runtime_ast::ast_to_block(body_node) {
-            let mut bound = hygienic
-                .iter()
-                .cloned()
-                .collect::<std::collections::HashSet<_>>();
-            bound.extend(placeholders.iter().cloned());
-            let free: std::collections::HashSet<String> =
-                crate::free_vars::free_vars_in_block(&template, &bound)
-                    .into_iter()
-                    .collect();
-            let captured = vm.eval_local_bindings(Some(&free));
-            for (name, value) in captured {
-                // Cell 原样透传（LiveValue 绑定），保持与创建作用域的活性连接。
-                node.binding_names.push(name);
-                node.bindings
-                    .push(runtime_ast::value_to_quote_binding_ast(&value)?);
-            }
+    if let Some(body_node) = node.slot_a.as_deref()
+        && let Ok(template) = runtime_ast::ast_to_block(body_node)
+    {
+        let mut bound = hygienic
+            .iter()
+            .cloned()
+            .collect::<std::collections::HashSet<_>>();
+        bound.extend(placeholders.iter().cloned());
+        let free: std::collections::HashSet<String> =
+            crate::free_vars::free_vars_in_block(&template, &bound)
+                .into_iter()
+                .collect();
+        let captured = vm.eval_local_bindings(Some(&free));
+        for (name, value) in captured {
+            // Cell 原样透传（LiveValue 绑定），保持与创建作用域的活性连接。
+            node.binding_names.push(name);
+            node.bindings
+                .push(runtime_ast::value_to_quote_binding_ast(&value)?);
         }
     }
     Ok(node.into_value())
@@ -344,10 +342,10 @@ fn builtin_quote_token(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         .iter()
         .map(|t| {
             let mut t = (**t).clone();
-            if t.kind == TokenKind::Identifier {
-                if let Some(i) = hygienic.iter().position(|n| *n == t.value) {
-                    t.value = format!("__qt_{i}_{}", t.value);
-                }
+            if t.kind == TokenKind::Identifier
+                && let Some(i) = hygienic.iter().position(|n| *n == t.value)
+            {
+                t.value = format!("__qt_{i}_{}", t.value);
             }
             Value::Token(std::sync::Arc::new(t))
         })
@@ -513,7 +511,7 @@ fn builtin_is_a(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "isinstance expects type handle or TypeSpec",
-            ))
+            ));
         }
     };
     Ok(Value::Bool(ok))
@@ -554,10 +552,10 @@ fn builtin_deepcopy(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn deep_copy_value(v: &Value, memo: &mut HashMap<usize, Value>) -> Result<Value> {
-    if let Some(key) = cycle_key(v) {
-        if let Some(cached) = memo.get(&key) {
-            return Ok(cached.clone());
-        }
+    if let Some(key) = cycle_key(v)
+        && let Some(cached) = memo.get(&key)
+    {
+        return Ok(cached.clone());
     }
     Ok(match v {
         Value::List(l) => {
@@ -762,7 +760,7 @@ fn builtin_rational(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "rational numerator must be int",
-            ))
+            ));
         }
     };
     let denom = match &args[1] {
@@ -771,7 +769,7 @@ fn builtin_rational(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "rational denominator must be int",
-            ))
+            ));
         }
     };
     if denom.is_zero() {
@@ -910,7 +908,7 @@ fn builtin_make_genexpr(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "__make_genexpr__ elem must be a function",
-            ))
+            ));
         }
     };
     let arity = elem.params.len().max(1);
@@ -923,7 +921,7 @@ fn builtin_make_genexpr(vm: &mut Vm, args: &[Value]) -> Result<Value> {
                     _ => {
                         return Err(crate::error::RuntimeError::type_err(
                             "__make_genexpr__ guards must be functions",
-                        ))
+                        ));
                     }
                 }
             }
@@ -932,7 +930,7 @@ fn builtin_make_genexpr(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "__make_genexpr__ guards must be a list",
-            ))
+            ));
         }
     };
     Ok(Value::Iterator(Shared::new(crate::value::IteratorState {
@@ -956,7 +954,7 @@ fn builtin_attach_defaults(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "__attach_defaults__ defaults must be a list",
-            ))
+            ));
         }
     };
     let mut func = match &args[1] {
@@ -964,7 +962,7 @@ fn builtin_attach_defaults(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "__attach_defaults__ expects a function",
-            ))
+            ));
         }
     };
     let mut di = 0usize;
@@ -1080,10 +1078,10 @@ fn builtin_unpack_view(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if let Value::Dict(_) = &args[0] {
         return Ok(args[0].clone());
     }
-    if let Value::Frozen(frozen) = &args[0] {
-        if let FrozenValue::Dict(items) = frozen.as_ref() {
-            return Ok(Value::Dict(Shared::new(dict_from_pairs(items))));
-        }
+    if let Value::Frozen(frozen) = &args[0]
+        && let FrozenValue::Dict(items) = frozen.as_ref()
+    {
+        return Ok(Value::Dict(Shared::new(dict_from_pairs(items))));
     }
     if let Some(result) = vm.try_call_magic(&args[0], "__unpack__", vec![]) {
         let unpacked = result?;

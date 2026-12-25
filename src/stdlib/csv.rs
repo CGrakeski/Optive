@@ -1,9 +1,9 @@
 //! `std.csv` 解析与序列化。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{DictMap, ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_text, submodule};
 
@@ -78,7 +78,7 @@ fn csv_stringify(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "csv.stringify expects a list of rows (each row a list)",
-            ))
+            ));
         }
     };
     let mut wtr = csv::Writer::from_writer(vec![]);
@@ -97,7 +97,7 @@ fn csv_stringify(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 return Err(crate::error::RuntimeError::type_err(format!(
                     "csv.stringify row must be list/tuple, got {}",
                     other.type_name()
-                )))
+                )));
             }
         };
         wtr.write_record(&cells)

@@ -1,8 +1,8 @@
 use super::{expect_text, named_builtin, submodule};
-use crate::shared::Shared;
-use crate::value::{builtin_repr, DictMap, ModuleObject, Num, Value, ValueKey};
-use crate::vm::Vm;
 use crate::Result;
+use crate::shared::Shared;
+use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey, builtin_repr};
+use crate::vm::Vm;
 use std::sync::LazyLock;
 
 pub(super) fn build_http_module() -> Shared<ModuleObject> {
@@ -70,28 +70,28 @@ fn extract_headers(name: &str, opts: &Value) -> Result<reqwest::header::HeaderMa
 }
 
 fn opt_str(opts: &Value, key: &str) -> Option<String> {
-    if let Value::Dict(d) = opts {
-        if let Some(Value::Text(s)) = d.borrow().get(&ValueKey::Text(key.into())) {
-            return Some(s.clone());
-        }
+    if let Value::Dict(d) = opts
+        && let Some(Value::Text(s)) = d.borrow().get(&ValueKey::Text(key.into()))
+    {
+        return Some(s.clone());
     }
     None
 }
 
 fn opt_bool(opts: &Value, key: &str) -> Option<bool> {
-    if let Value::Dict(d) = opts {
-        if let Some(Value::Bool(b)) = d.borrow().get(&ValueKey::Text(key.into())) {
-            return Some(*b);
-        }
+    if let Value::Dict(d) = opts
+        && let Some(Value::Bool(b)) = d.borrow().get(&ValueKey::Text(key.into()))
+    {
+        return Some(*b);
     }
     None
 }
 
 fn opt_num(opts: &Value, key: &str) -> Option<i64> {
-    if let Value::Dict(d) = opts {
-        if let Some(Value::Num(n)) = d.borrow().get(&ValueKey::Text(key.into())) {
-            return n.to_i64();
-        }
+    if let Value::Dict(d) = opts
+        && let Some(Value::Num(n)) = d.borrow().get(&ValueKey::Text(key.into()))
+    {
+        return n.to_i64();
     }
     None
 }
@@ -100,25 +100,25 @@ const DEFAULT_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 const MAX_HTTP_BODY: u64 = 8 * 1024 * 1024;
 
 fn extract_timeout(opts: &Value) -> Result<Option<std::time::Duration>> {
-    if let Value::Dict(d) = opts {
-        if let Some(value) = d.borrow().get(&ValueKey::Text("timeout".into())) {
-            let Value::Num(n) = value else {
-                return Err(crate::error::RuntimeError::type_err(
-                    "http: timeout must be a positive integer number of seconds",
-                ));
-            };
-            let Some(secs) = n.to_i64() else {
-                return Err(crate::error::RuntimeError::value_err(
-                    "http: timeout must be a positive integer number of seconds",
-                ));
-            };
-            if secs <= 0 {
-                return Err(crate::error::RuntimeError::value_err(
-                    "http: timeout must be greater than zero",
-                ));
-            }
-            return Ok(Some(std::time::Duration::from_secs(secs as u64)));
+    if let Value::Dict(d) = opts
+        && let Some(value) = d.borrow().get(&ValueKey::Text("timeout".into()))
+    {
+        let Value::Num(n) = value else {
+            return Err(crate::error::RuntimeError::type_err(
+                "http: timeout must be a positive integer number of seconds",
+            ));
+        };
+        let Some(secs) = n.to_i64() else {
+            return Err(crate::error::RuntimeError::value_err(
+                "http: timeout must be a positive integer number of seconds",
+            ));
+        };
+        if secs <= 0 {
+            return Err(crate::error::RuntimeError::value_err(
+                "http: timeout must be greater than zero",
+            ));
         }
+        return Ok(Some(std::time::Duration::from_secs(secs as u64)));
     }
     Ok(None)
 }
@@ -400,10 +400,10 @@ fn http_request(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             )));
         }
     };
-    if let Value::Dict(d) = &opts {
-        if let Some(Value::Text(s)) = d.borrow().get(&ValueKey::Text("body".into())) {
-            req_builder = req_builder.body(s.clone());
-        }
+    if let Value::Dict(d) = &opts
+        && let Some(Value::Text(s)) = d.borrow().get(&ValueKey::Text("body".into()))
+    {
+        req_builder = req_builder.body(s.clone());
     }
     send_request(vm, &op, &url, &opts, req_builder)
 }

@@ -1,9 +1,9 @@
 //! `std.func` 函数式组合辅助。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::iter::{func_filter, func_map, func_zip, materialize_iter};
 use super::{builtin, expect_arity, expect_function, submodule};

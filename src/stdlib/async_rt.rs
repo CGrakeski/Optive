@@ -2,10 +2,10 @@
 
 use std::collections::HashMap;
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{IteratorKind, IteratorState, ModuleObject, Num, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::iter::materialize_iter;
 use super::{builtin, expect_function, exports, submodule};
@@ -108,7 +108,7 @@ fn async_race(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "race expects a list of tasks",
-            ))
+            ));
         }
     };
     if items.is_empty() {
@@ -120,10 +120,10 @@ fn async_race(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let cancel_losers = |vm: &mut Vm, winner: &Value| {
         for item in &items {
             if let Value::Task(task) = item {
-                if let Value::Task(w) = winner {
-                    if Shared::ptr_eq(task, w) {
-                        continue;
-                    }
+                if let Value::Task(w) = winner
+                    && Shared::ptr_eq(task, w)
+                {
+                    continue;
                 }
                 vm.cancel_task(task);
             }

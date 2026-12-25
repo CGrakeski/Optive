@@ -940,15 +940,18 @@ mod tests {
         assert!(dep.check_ffi("frompath").is_err());
         assert!(dep.check_env("setenv").is_err());
         assert!(dep.check_process("os.run").is_err());
-        assert!(dep
-            .check_fs("read_file", &root.join("a.tive").to_string_lossy())
-            .is_ok());
+        assert!(
+            dep.check_fs("read_file", &root.join("a.tive").to_string_lossy())
+                .is_ok()
+        );
         let mut trusted = Capabilities::full();
         trusted.dep_grant.trust_all = true;
-        assert!(trusted
-            .restrict_for_dependency(&root, "dep-test")
-            .check_network("get")
-            .is_ok());
+        assert!(
+            trusted
+                .restrict_for_dependency(&root, "dep-test")
+                .check_network("get")
+                .is_ok()
+        );
     }
 
     #[test]
@@ -960,12 +963,14 @@ mod tests {
         let c = Capabilities::sandbox(vec![root.clone()]);
         assert!(c.is_file("is_file", "nope.tive").is_err());
         assert!(!c.lookup_is_file("module lookup", "nope.tive").unwrap());
-        assert!(c
-            .lookup_is_file("module lookup", root.join("yes.tive"))
-            .unwrap());
-        assert!(!c
-            .lookup_is_file("module lookup", root.join("missing.tive"))
-            .unwrap());
+        assert!(
+            c.lookup_is_file("module lookup", root.join("yes.tive"))
+                .unwrap()
+        );
+        assert!(
+            !c.lookup_is_file("module lookup", root.join("missing.tive"))
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

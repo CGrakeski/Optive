@@ -4,11 +4,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use crate::Result;
 use crate::opcode::FunctionObject;
 use crate::opcode::MacroObject;
 use crate::runtime_ast::RuntimeAstNode;
 use crate::shared::{Shared, SyncCell, WeakShared};
-use crate::Result;
 
 mod hash;
 mod iter;

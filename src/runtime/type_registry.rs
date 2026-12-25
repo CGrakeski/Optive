@@ -23,9 +23,9 @@ pub use forms::{
 };
 pub use magic::{bind_primitive_method, try_call_primitive_magic};
 pub use primitive::{
-    get_bytes_method, get_dict_method, get_list_method, get_set_method, get_text_method,
-    get_tuple_method, global_type_names, is_builtin_base, is_registered_primitive, names,
-    protocol_has_method, value_primitive_type, CORE_GLOBAL_TYPE_NAMES,
+    CORE_GLOBAL_TYPE_NAMES, get_bytes_method, get_dict_method, get_list_method, get_set_method,
+    get_text_method, get_tuple_method, global_type_names, is_builtin_base, is_registered_primitive,
+    names, protocol_has_method, value_primitive_type,
 };
 
 use primitive::install_primitive_methods;
@@ -69,8 +69,8 @@ pub fn check_primitive_instance(vm: &Vm, val: &Value, type_name: &str) -> Option
 
 fn value_matches_abi(val: &Value, abi: &crate::ffi::AbiType) -> bool {
     use crate::ffi::AbiType::{
-        Bool, CStruct, CharPtr, Isize, Pointer, Usize, Void, WCharPtr, F32, F64, I16, I32, I64, I8,
-        U16, U32, U64, U8,
+        Bool, CStruct, CharPtr, F32, F64, I8, I16, I32, I64, Isize, Pointer, U8, U16, U32, U64,
+        Usize, Void, WCharPtr,
     };
     match abi {
         Void => matches!(val, Value::None),
@@ -125,11 +125,7 @@ pub fn struct_name_distance(vm: &Vm, actual: &str, expected: &str) -> Option<usi
     let def = vm.struct_defs.get(actual)?;
     let base = def.base.as_deref()?;
     if is_builtin_base(base) {
-        if base == expected {
-            Some(1)
-        } else {
-            None
-        }
+        if base == expected { Some(1) } else { None }
     } else {
         struct_name_distance(vm, base, expected).map(|d| d + 1)
     }

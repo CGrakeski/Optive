@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use crate::error::RuntimeError;
 use crate::Result;
+use crate::error::RuntimeError;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SizedNum {
@@ -240,7 +240,7 @@ pub const LITERAL_SUFFIXES: &[&str] = &[
 
 #[cfg(test)]
 mod suffix_sync {
-    use super::{SizedNum, LITERAL_SUFFIXES};
+    use super::{LITERAL_SUFFIXES, SizedNum};
 
     #[test]
     fn literal_suffixes_cover_all_names() {

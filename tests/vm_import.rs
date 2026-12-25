@@ -360,10 +360,11 @@ m.never_called()
     let compiled =
         optive::compile_with_context(&vm, debug_source, "<test>").expect("compile entry");
     vm.load_program(compiled).expect("load entry");
-    assert!(vm
-        .run_until_debug_break()
-        .expect("run to imported breakpoint")
-        .is_none());
+    assert!(
+        vm.run_until_debug_break()
+            .expect("run to imported breakpoint")
+            .is_none()
+    );
     assert_eq!(state.borrow().stop_reason, Some(StopReason::Breakpoint));
     let (actual_file, _) = debug::current_location(&vm);
     assert_eq!(

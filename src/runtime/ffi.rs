@@ -6,21 +6,21 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[cfg(not(target_os = "android"))]
 use libffi::middle::{Arg, Cif, CodePtr, Type as FfiType};
 use libloading::Library;
 use parking_lot::ReentrantMutex;
 
+use crate::Result;
 use crate::ast::Expr;
 use crate::error::RuntimeError;
 use crate::opcode::FunctionObject;
 use crate::sized::SizedNum;
 use crate::value::{BuiltinFn, ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use crate::shared::Shared;
 
@@ -133,7 +133,7 @@ impl FfiRuntimeConfig {
         debug_assert_eq!(pointer & 1, 0);
         if self
             .serial_and_runtime
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 (old & !1 == 0).then_some(pointer | (old & 1))
             })
             .is_err()
@@ -250,10 +250,10 @@ impl AbiType {
                 if crate::ptr_registry::is_ptr_type_name(&name) {
                     return Ok(Self::Pointer);
                 }
-                if let Some(def) = vm.struct_defs.get(&name) {
-                    if let Some(layout) = &def.native_layout {
-                        return Ok(Self::from_c_layout(&name, layout));
-                    }
+                if let Some(def) = vm.struct_defs.get(&name)
+                    && let Some(layout) = &def.native_layout
+                {
+                    return Ok(Self::from_c_layout(&name, layout));
                 }
                 Self::from_type_name(&name)
             }
@@ -383,7 +383,7 @@ pub fn builtin_extern(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::type_err(
                 "extern: first argument must be a library handle from frompath",
-            ))
+            ));
         }
     };
     let mut symbol_override = None;
@@ -403,7 +403,7 @@ pub fn builtin_extern(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             _ => {
                 return Err(RuntimeError::type_err(
                     "extern: second argument must be text (symbol or abi)",
-                ))
+                ));
             }
         }
     }
@@ -413,7 +413,7 @@ pub fn builtin_extern(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             _ => {
                 return Err(RuntimeError::type_err(
                     "extern: third argument must be text abi name",
-                ))
+                ));
             }
         }
     }
@@ -429,7 +429,7 @@ pub fn builtin_extern(vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 return Err(RuntimeError::type_err(format!(
                     "extern decorator expects function, got {}",
                     other.type_name()
-                )))
+                )));
             }
         };
         bind_extern_function(vm, handle.clone(), symbol_override.clone(), conv, func)
@@ -544,13 +544,13 @@ fn bind_extern_function(
                     return Ok(Value::None);
                 }
             }
-            if param.type_strong {
-                if let Some(detail) = crate::types::type_check_error(vm, &arg, ty_val) {
-                    let msg = format!("parameter '{}': {detail}", param.name);
-                    let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
-                    vm.throw_value(exc)?;
-                    return Ok(Value::None);
-                }
+            if param.type_strong
+                && let Some(detail) = crate::types::type_check_error(vm, &arg, ty_val)
+            {
+                let msg = format!("parameter '{}': {detail}", param.name);
+                let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
+                vm.throw_value(exc)?;
+                return Ok(Value::None);
             }
             converted.push(arg);
         }
@@ -567,15 +567,14 @@ fn bind_extern_function(
                 Ok((raw, errno)) => {
                     super::ffi_extra::set_last_errno(errno);
                     let out = abi_to_value(vm, raw, &ret_abi)?;
-                    if return_strong {
-                        if let Some(ref ty_val) = return_type {
-                            if let Some(detail) = crate::types::type_check_error(vm, &out, ty_val) {
-                                let msg = format!("return value: {detail}");
-                                let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
-                                vm.throw_value(exc)?;
-                                return Ok(Value::None);
-                            }
-                        }
+                    if return_strong
+                        && let Some(ref ty_val) = return_type
+                        && let Some(detail) = crate::types::type_check_error(vm, &out, ty_val)
+                    {
+                        let msg = format!("return value: {detail}");
+                        let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
+                        vm.throw_value(exc)?;
+                        return Ok(Value::None);
                     }
                     return Ok(out);
                 }
@@ -641,15 +640,14 @@ fn bind_extern_function(
         };
 
         let out = abi_to_value(vm, raw, &ret_abi)?;
-        if return_strong {
-            if let Some(ref ty_val) = return_type {
-                if let Some(detail) = crate::types::type_check_error(vm, &out, ty_val) {
-                    let msg = format!("return value: {detail}");
-                    let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
-                    vm.throw_value(exc)?;
-                    return Ok(Value::None);
-                }
-            }
+        if return_strong
+            && let Some(ref ty_val) = return_type
+            && let Some(detail) = crate::types::type_check_error(vm, &out, ty_val)
+        {
+            let msg = format!("return value: {detail}");
+            let exc = crate::exceptions::make_exception(vm, "TypeError", msg)?;
+            vm.throw_value(exc)?;
+            return Ok(Value::None);
         }
         Ok(out)
     });
@@ -710,7 +708,8 @@ pub(crate) fn invoke_native_call(
     use_serial: bool,
 ) -> Result<RetStorage> {
     let _guard = crate::gc::NativeCallGuard::enter();
-    let result = (|| {
+
+    (|| {
         let ffi_args: Vec<Arg<'_>> = storage.iter_mut().map(ArgStorage::as_arg).collect();
         let raw = if use_serial {
             let _guard = FFI_CALL_LOCK.lock();
@@ -721,8 +720,7 @@ pub(crate) fn invoke_native_call(
         };
         super::ffi_extra::sample_error_codes();
         Ok(raw)
-    })();
-    result
+    })()
 }
 
 /// 卸荷线程用：返回 `(结果, errno)`，不依赖调用方 TLS。
@@ -736,7 +734,8 @@ pub(crate) fn invoke_native_call_sampled(
     // This offloaded call owns native storage and pins its pointer arguments.
     // It cannot access language Values. A queued callback must be able to run
     // GC while the native caller waits for that callback's reply.
-    let result = (|| {
+
+    (|| {
         let ffi_args: Vec<Arg<'_>> = storage.iter_mut().map(ArgStorage::as_arg).collect();
         let raw = if use_serial {
             let _guard = FFI_CALL_LOCK.lock();
@@ -747,8 +746,7 @@ pub(crate) fn invoke_native_call_sampled(
         };
         let errno = super::ffi_extra::sample_error_codes_value();
         Ok((raw, errno))
-    })();
-    result
+    })()
 }
 
 pub(crate) enum ArgStorage {
@@ -934,46 +932,48 @@ unsafe fn call_cif(
     args: &[Arg<'_>],
     ret: &AbiType,
 ) -> Result<RetStorage> {
-    Ok(match ret {
-        AbiType::Void => {
-            cif.call::<()>(code, args);
-            RetStorage::Void
-        }
-        AbiType::Bool | AbiType::I8 => RetStorage::I8(cif.call::<i8>(code, args)),
-        AbiType::U8 => RetStorage::U8(cif.call::<u8>(code, args)),
-        AbiType::I16 => RetStorage::I16(cif.call::<i16>(code, args)),
-        AbiType::U16 => RetStorage::U16(cif.call::<u16>(code, args)),
-        AbiType::I32 => RetStorage::I32(cif.call::<i32>(code, args)),
-        AbiType::U32 => RetStorage::U32(cif.call::<u32>(code, args)),
-        AbiType::I64 => RetStorage::I64(cif.call::<i64>(code, args)),
-        AbiType::Isize => {
-            if cfg!(target_pointer_width = "32") {
-                RetStorage::I64(i64::from(cif.call::<i32>(code, args)))
-            } else {
-                RetStorage::I64(cif.call::<i64>(code, args))
+    unsafe {
+        Ok(match ret {
+            AbiType::Void => {
+                cif.call::<()>(code, args);
+                RetStorage::Void
             }
-        }
-        AbiType::U64 => RetStorage::U64(cif.call::<u64>(code, args)),
-        AbiType::Usize | AbiType::Pointer | AbiType::CharPtr | AbiType::WCharPtr => {
-            if cfg!(target_pointer_width = "32") {
-                RetStorage::U64(u64::from(cif.call::<u32>(code, args)))
-            } else {
-                RetStorage::U64(cif.call::<u64>(code, args))
+            AbiType::Bool | AbiType::I8 => RetStorage::I8(cif.call::<i8>(code, args)),
+            AbiType::U8 => RetStorage::U8(cif.call::<u8>(code, args)),
+            AbiType::I16 => RetStorage::I16(cif.call::<i16>(code, args)),
+            AbiType::U16 => RetStorage::U16(cif.call::<u16>(code, args)),
+            AbiType::I32 => RetStorage::I32(cif.call::<i32>(code, args)),
+            AbiType::U32 => RetStorage::U32(cif.call::<u32>(code, args)),
+            AbiType::I64 => RetStorage::I64(cif.call::<i64>(code, args)),
+            AbiType::Isize => {
+                if cfg!(target_pointer_width = "32") {
+                    RetStorage::I64(i64::from(cif.call::<i32>(code, args)))
+                } else {
+                    RetStorage::I64(cif.call::<i64>(code, args))
+                }
             }
-        }
-        AbiType::F32 => RetStorage::F32(cif.call::<f32>(code, args)),
-        AbiType::F64 => RetStorage::F64(cif.call::<f64>(code, args)),
-        AbiType::CStruct { size, .. } => {
-            let mut buf = vec![0u8; (*size).max(std::mem::size_of::<libffi::raw::ffi_arg>())];
-            libffi::raw::ffi_call(
-                cif.as_raw_ptr(),
-                Some(*code.as_safe_fun()),
-                buf.as_mut_ptr().cast(),
-                args.as_ptr() as *mut *mut c_void,
-            );
-            RetStorage::CStruct(buf)
-        }
-    })
+            AbiType::U64 => RetStorage::U64(cif.call::<u64>(code, args)),
+            AbiType::Usize | AbiType::Pointer | AbiType::CharPtr | AbiType::WCharPtr => {
+                if cfg!(target_pointer_width = "32") {
+                    RetStorage::U64(u64::from(cif.call::<u32>(code, args)))
+                } else {
+                    RetStorage::U64(cif.call::<u64>(code, args))
+                }
+            }
+            AbiType::F32 => RetStorage::F32(cif.call::<f32>(code, args)),
+            AbiType::F64 => RetStorage::F64(cif.call::<f64>(code, args)),
+            AbiType::CStruct { size, .. } => {
+                let mut buf = vec![0u8; (*size).max(std::mem::size_of::<libffi::raw::ffi_arg>())];
+                libffi::raw::ffi_call(
+                    cif.as_raw_ptr(),
+                    Some(*code.as_safe_fun()),
+                    buf.as_mut_ptr().cast(),
+                    args.as_ptr() as *mut *mut c_void,
+                );
+                RetStorage::CStruct(buf)
+            }
+        })
+    }
 }
 
 fn abi_to_value(vm: &Vm, ret: RetStorage, abi: &AbiType) -> Result<Value> {
@@ -1085,7 +1085,7 @@ pub fn build_c_language_module() -> Shared<ModuleObject> {
                     return Err(RuntimeError::type_err(format!(
                         "{} requires text path",
                         crate::value::builtin_repr("frompath")
-                    )))
+                    )));
                 }
             };
             load_library(vm, &path)

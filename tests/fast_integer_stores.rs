@@ -23,7 +23,9 @@ fn fused_integer_stores_promote_on_overflow() {
 fn integer_stores_preserve_self_aliases_and_nested_frames() {
     assert_eq!(evaluate("var n=1\nloop (4) { n=n+n }\nn"), "16");
     assert_eq!(
-        evaluate("func inner(x) { var n=x\nloop (3) { n=n+1 }\nn }\nfunc outer() { var n=0\nloop (5) { n=n+inner(1) }\nn }\nouter()"),
+        evaluate(
+            "func inner(x) { var n=x\nloop (3) { n=n+1 }\nn }\nfunc outer() { var n=0\nloop (5) { n=n+inner(1) }\nn }\nouter()"
+        ),
         "20"
     );
 }

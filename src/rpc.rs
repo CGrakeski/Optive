@@ -126,9 +126,11 @@ mod tests {
 
     #[test]
     fn distinguishes_clean_eof_protocol_and_json_errors() {
-        assert!(read_json(&mut Cursor::new(Vec::<u8>::new()))
-            .unwrap()
-            .is_none());
+        assert!(
+            read_json(&mut Cursor::new(Vec::<u8>::new()))
+                .unwrap()
+                .is_none()
+        );
         assert!(matches!(
             read_json(&mut Cursor::new(b"X: y\r\n\r\n".to_vec())),
             Err(ReadError::Protocol(_))

@@ -5,13 +5,13 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-use rusqlite::{params_from_iter, types::ValueRef, Connection};
+use rusqlite::{Connection, params_from_iter, types::ValueRef};
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{expect_arity, expect_text, named_builtin, submodule};
 

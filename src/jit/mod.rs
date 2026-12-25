@@ -14,7 +14,7 @@ pub mod runtime;
 pub mod values;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use codegen::CompiledFunction;

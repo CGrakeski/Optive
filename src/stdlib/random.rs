@@ -1,8 +1,8 @@
 use super::{builtin, expect_int, float_from_f64, materialize_iter, submodule};
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Num, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 pub(super) fn build_random_module() -> Shared<ModuleObject> {
     submodule(

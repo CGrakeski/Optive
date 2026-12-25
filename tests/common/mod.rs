@@ -4,7 +4,7 @@
 pub mod cli;
 
 use optive::value::Value;
-use optive::{eval_bool, eval_num, eval_text, parse_program, run_source, tokenize, TokenKind};
+use optive::{TokenKind, eval_bool, eval_num, eval_text, parse_program, run_source, tokenize};
 
 pub fn tokens(source: &str) -> Vec<optive::Token> {
     tokenize(source).expect("lex error")

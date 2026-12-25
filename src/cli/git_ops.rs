@@ -1,12 +1,12 @@
+use gix::Repository;
 use gix::index::File;
 use gix::progress::{Count, Id, MessageLevel, NestedProgress, Progress, Step, StepShared, Unit};
 use gix::worktree::state::checkout::Options;
-use gix::Repository;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use std::error::Error;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use std::{fs, io, thread};
 
@@ -490,10 +490,10 @@ pub fn should_replace_checkout(path: &std::path::Path, url: &str) -> Result<bool
     if git_remotes_equivalent(&origin, url) {
         return Ok(false);
     }
-    if let Ok(norm) = normalize_clone_source(url) {
-        if git_remotes_equivalent(&origin, &norm) {
-            return Ok(false);
-        }
+    if let Ok(norm) = normalize_clone_source(url)
+        && git_remotes_equivalent(&origin, &norm)
+    {
+        return Ok(false);
     }
     Ok(true)
 }
@@ -683,8 +683,8 @@ fn checkout_commit(
     commit_id: gix::ObjectId,
     deref: bool,
 ) -> Result<(), Box<dyn Error>> {
-    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
     use gix::refs::Target;
+    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 
     let mut repo = gix::open(repo_dir)?;
     repo.committer_or_set_generic_fallback()?;
@@ -698,12 +698,11 @@ fn checkout_commit(
     } else {
         ("HEAD".try_into()?, deref)
     };
-    if !head.is_unborn() {
-        if let Ok(head_id) = repo.head_id() {
-            if head_id == commit_id {
-                return Ok(());
-            }
-        }
+    if !head.is_unborn()
+        && let Ok(head_id) = repo.head_id()
+        && head_id == commit_id
+    {
+        return Ok(());
     }
     repo.edit_reference(RefEdit {
         change: Change::Update {
@@ -772,16 +771,16 @@ fn remote_tip_id(
     }
 
     // 跟踪分支 HEAD（clone 后通常是 symbolic → origin/<default>）
-    if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD") {
-        if let Ok(id) = r.into_fully_peeled_id() {
-            return Ok(id.detach());
-        }
+    if let Ok(r) = repo.find_reference("refs/remotes/origin/HEAD")
+        && let Ok(id) = r.into_fully_peeled_id()
+    {
+        return Ok(id.detach());
     }
     for name in ["refs/remotes/origin/main", "refs/remotes/origin/master"] {
-        if let Ok(r) = repo.find_reference(name) {
-            if let Ok(id) = r.into_fully_peeled_id() {
-                return Ok(id.detach());
-            }
+        if let Ok(r) = repo.find_reference(name)
+            && let Ok(id) = r.into_fully_peeled_id()
+        {
+            return Ok(id.detach());
         }
     }
 
@@ -1048,18 +1047,18 @@ fn clone_git_repo(
 
 /// 将已存在仓库的工作区对齐到 `rev`（分支名 / tag / commit）。
 pub fn checkout_rev(repo_dir: &std::path::Path, rev: &str) -> Result<(), Box<dyn Error>> {
-    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
     use gix::refs::Target;
+    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
 
     let mut repo = gix::open(repo_dir)?;
     repo.committer_or_set_generic_fallback()?;
     let target = repo.rev_parse_single(rev)?;
     let target_id = target.detach();
 
-    if let Ok(head_id) = repo.head_id() {
-        if head_id == target_id {
-            return Ok(());
-        }
+    if let Ok(head_id) = repo.head_id()
+        && head_id == target_id
+    {
+        return Ok(());
     }
 
     repo.edit_reference(RefEdit {

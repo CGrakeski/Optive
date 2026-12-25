@@ -1,8 +1,8 @@
 //! 一元/二元运算符的文本映射与反向解析。
 
+use crate::Result;
 use crate::ast::{BinaryOp, UnaryOp};
 use crate::error::RuntimeError;
-use crate::Result;
 
 /// 一元/二元运算符的文本映射只在此处维护；AST 反射与反向解析共用。
 const UNARY_OPS: &[(UnaryOp, &str)] = &[

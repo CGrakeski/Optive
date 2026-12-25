@@ -2,10 +2,10 @@
 
 use num_bigint::BigInt;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use crate::shared::Shared;
 
@@ -311,11 +311,7 @@ fn days_in_month(y: i32, m: u32) -> u32 {
     let Some(&days) = DIM.get(m.saturating_sub(1) as usize) else {
         return 0;
     };
-    if m == 2 && is_leap_year(y) {
-        29
-    } else {
-        days
-    }
+    if m == 2 && is_leap_year(y) { 29 } else { days }
 }
 
 fn is_leap_year(y: i32) -> bool {
@@ -579,7 +575,7 @@ pub(super) fn time_parse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 other => {
                     return Err(RuntimeError::value_err(format!(
                         "time.parse: unsupported format %{other}"
-                    )))
+                    )));
                 }
             }
         } else {

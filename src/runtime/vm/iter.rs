@@ -611,10 +611,10 @@ impl Vm {
         if let Some(v) = self.advance_iterator(&iter)? {
             self.active_generator = saved_active.clone();
             self.generator_resuming = saved_resuming;
-            if let Some(state) = &saved_active {
-                if let IteratorKind::Generator { yield_from, .. } = &mut state.borrow_mut().kind {
-                    *yield_from = Some(iter);
-                }
+            if let Some(state) = &saved_active
+                && let IteratorKind::Generator { yield_from, .. } = &mut state.borrow_mut().kind
+            {
+                *yield_from = Some(iter);
             }
             self.capture_generator_pause()?;
             self.pending_gen_yield = Some(v);

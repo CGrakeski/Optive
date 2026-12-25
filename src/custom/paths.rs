@@ -13,15 +13,15 @@ fn optive_home() -> PathBuf {
         }
     }
     const PKG_NAME: &str = env!("CARGO_PKG_NAME");
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join("data");
-            let stem_matches = exe
-                .file_stem()
-                .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(PKG_NAME));
-            if candidate.is_dir() || stem_matches {
-                return candidate;
-            }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let candidate = dir.join("data");
+        let stem_matches = exe
+            .file_stem()
+            .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(PKG_NAME));
+        if candidate.is_dir() || stem_matches {
+            return candidate;
         }
     }
     if let Some(home) = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")) {

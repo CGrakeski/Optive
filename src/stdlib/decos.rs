@@ -2,10 +2,10 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::Result;
 use crate::shared::{Shared, SyncCell};
 use crate::value::{ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_function, expect_int, submodule};
 
@@ -62,10 +62,10 @@ fn decos_memoize(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         }
         let mut state = cache.borrow_mut();
         if !state.0.contains_key(&key) {
-            if state.0.len() >= MAX_MEMOIZE_ENTRIES {
-                if let Some(oldest) = state.1.pop_front() {
-                    state.0.remove(&oldest);
-                }
+            if state.0.len() >= MAX_MEMOIZE_ENTRIES
+                && let Some(oldest) = state.1.pop_front()
+            {
+                state.0.remove(&oldest);
             }
             state.1.push_back(key.clone());
         }

@@ -11,8 +11,8 @@ use crate::type_registry;
 use super::type_names::{literal_type_name, type_ann_name, types_compatible};
 
 use crate::api_registry::{
-    builtin_arity, known_std_export, known_std_module, split_std_spec, std_arity, std_module,
-    std_root_item, StdRootItem, BUILTINS, BUILTIN_KEYWORDS, PREDEFINED_GLOBALS,
+    BUILTIN_KEYWORDS, BUILTINS, PREDEFINED_GLOBALS, StdRootItem, builtin_arity, known_std_export,
+    known_std_module, split_std_spec, std_arity, std_module, std_root_item,
 };
 
 pub type Diag = (usize, usize, String);
@@ -181,10 +181,10 @@ impl Cx {
                 None => ("", m),
             });
         }
-        if let Some((head, exp)) = path.split_once('.') {
-            if let Some(StdBinding::Module(module)) = self.std_binding(head) {
-                return Some((module, exp));
-            }
+        if let Some((head, exp)) = path.split_once('.')
+            && let Some(StdBinding::Module(module)) = self.std_binding(head)
+        {
+            return Some((module, exp));
         }
         if let Some(StdBinding::Export { module, name }) = self.std_binding(path) {
             return Some((module, name));
@@ -688,10 +688,8 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
             for a in args {
                 walk_expr(&a.value, cx);
             }
-            if !splat {
-                if let Some(path) = expr_path(callee) {
-                    check_call_signature(&path, args, expr.loc.line, expr.loc.column, cx);
-                }
+            if !splat && let Some(path) = expr_path(callee) {
+                check_call_signature(&path, args, expr.loc.line, expr.loc.column, cx);
             }
         }
         ExprKind::Unary { operand, .. }
@@ -1061,10 +1059,10 @@ fn check_call_signature(path: &str, args: &[CallArg], line: usize, col: usize, c
                     .iter()
                     .find(|(builtin, keyword, _)| *builtin == path && *keyword == name)
                 {
-                    if let Some(actual) = expr_type_name(&argument.value, cx) {
-                        if actual != *expected {
-                            cx.diags.push((argument.value.loc.line, argument.value.loc.column, format!("argument `{name}` of `{path}` has type {actual}; requires {expected}")));
-                        }
+                    if let Some(actual) = expr_type_name(&argument.value, cx)
+                        && actual != *expected
+                    {
+                        cx.diags.push((argument.value.loc.line, argument.value.loc.column, format!("argument `{name}` of `{path}` has type {actual}; requires {expected}")));
                     }
                 } else {
                     cx.diags.push((
@@ -1333,9 +1331,10 @@ mod tests {
     #[test]
     fn undefined_name() {
         let d = diags("print(no_such_name)\n");
-        assert!(d
-            .iter()
-            .any(|m| m.contains("undefined name `no_such_name`")));
+        assert!(
+            d.iter()
+                .any(|m| m.contains("undefined name `no_such_name`"))
+        );
     }
 
     #[test]

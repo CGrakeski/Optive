@@ -51,10 +51,12 @@ fn package_global_has_diagnostics_completion_and_hover_support() {
 
     let hovered = hover(source, 0, 8);
     assert_eq!(hovered["contents"]["kind"], "plaintext");
-    assert!(hovered["contents"]["value"]
-        .as_str()
-        .unwrap()
-        .contains("current package name"));
+    assert!(
+        hovered["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("current package name")
+    );
 }
 
 #[test]
@@ -194,9 +196,11 @@ fn outside_descriptor_extends_lsp_symbol_scope() {
     );
     let hv = hover(src, 2, 3);
     assert_eq!(hv["contents"]["value"], "func helper()");
-    assert!(diagnostics(src, "t.tive")
-        .iter()
-        .all(|(_, _, message)| !message.contains("undefined name `helper`")));
+    assert!(
+        diagnostics(src, "t.tive")
+            .iter()
+            .all(|(_, _, message)| !message.contains("undefined name `helper`"))
+    );
 }
 
 #[test]

@@ -405,10 +405,10 @@ pub fn compact_bytecode(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>
     let m = result.len();
     let mut keep2 = vec![true; m];
     for i in 0..m.saturating_sub(1) {
-        if let Instruction::Goto(t) = &result[i] {
-            if *t == i + 1 {
-                keep2[i] = false;
-            }
+        if let Instruction::Goto(t) = &result[i]
+            && *t == i + 1
+        {
+            keep2[i] = false;
         }
     }
     // 重建紧化映射。
@@ -594,29 +594,28 @@ pub fn peephole_fuse(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>) {
         if i + 1 < n && untargeted(i, 2) {
             if let (Instruction::LoadGlobal(idx), Instruction::Call { argc }) =
                 (&code[i], &code[i + 1])
+                && *idx < u32::MAX as usize
+                && *argc < u32::MAX as usize
             {
-                if *idx < u32::MAX as usize && *argc < u32::MAX as usize {
-                    remap[i] = new_code.len();
-                    remap[i + 1] = new_code.len();
-                    new_code.push(Instruction::CallGlobal {
-                        global_idx: *idx,
-                        argc: *argc,
-                    });
-                    i += 2;
-                    continue;
-                }
+                remap[i] = new_code.len();
+                remap[i + 1] = new_code.len();
+                new_code.push(Instruction::CallGlobal {
+                    global_idx: *idx,
+                    argc: *argc,
+                });
+                i += 2;
+                continue;
             }
             // `if cond { break/return-path }`：GotoIfNot(next); Goto(target) → GotoIf(target)
             if let (Instruction::GotoIfNot(fall), Instruction::Goto(target)) =
                 (&code[i], &code[i + 1])
+                && *fall == i + 2
             {
-                if *fall == i + 2 {
-                    remap[i] = new_code.len();
-                    remap[i + 1] = new_code.len();
-                    new_code.push(Instruction::GotoIf(*target));
-                    i += 2;
-                    continue;
-                }
+                remap[i] = new_code.len();
+                remap[i + 1] = new_code.len();
+                new_code.push(Instruction::GotoIf(*target));
+                i += 2;
+                continue;
             }
         }
         if i + 4 < n && untargeted(i, 5) {
@@ -673,19 +672,20 @@ pub fn peephole_fuse(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>) {
                 Instruction::Add | Instruction::AddNumNum,
                 Instruction::StoreFast(dst),
             ) = (&code[i], &code[i + 1], &code[i + 2], &code[i + 3])
+                && slot == dst
+                && i32::try_from(*imm).is_ok()
+                && *slot < u32::MAX as usize
             {
-                if slot == dst && i32::try_from(*imm).is_ok() && *slot < u32::MAX as usize {
-                    let at = new_code.len();
-                    for k in 0..4 {
-                        remap[i + k] = at;
-                    }
-                    new_code.push(Instruction::LoadFastAddImmStore {
-                        slot: *slot,
-                        imm: *imm,
-                    });
-                    i += 4;
-                    continue;
+                let at = new_code.len();
+                for k in 0..4 {
+                    remap[i + k] = at;
                 }
+                new_code.push(Instruction::LoadFastAddImmStore {
+                    slot: *slot,
+                    imm: *imm,
+                });
+                i += 4;
+                continue;
             }
             if let (
                 Instruction::LoadFast(dst),
@@ -693,19 +693,20 @@ pub fn peephole_fuse(code: Vec<Instruction>) -> (Vec<Instruction>, Vec<usize>) {
                 Instruction::Add | Instruction::AddNumNum,
                 Instruction::StoreFast(store),
             ) = (&code[i], &code[i + 1], &code[i + 2], &code[i + 3])
+                && dst == store
+                && *dst < u32::MAX as usize
+                && *src < u32::MAX as usize
             {
-                if dst == store && *dst < u32::MAX as usize && *src < u32::MAX as usize {
-                    let at = new_code.len();
-                    for k in 0..4 {
-                        remap[i + k] = at;
-                    }
-                    new_code.push(Instruction::LoadFastAddStore {
-                        dst: *dst,
-                        src: *src,
-                    });
-                    i += 4;
-                    continue;
+                let at = new_code.len();
+                for k in 0..4 {
+                    remap[i + k] = at;
                 }
+                new_code.push(Instruction::LoadFastAddStore {
+                    dst: *dst,
+                    src: *src,
+                });
+                i += 4;
+                continue;
             }
         }
         if i + 2 < n && untargeted(i, 3) {

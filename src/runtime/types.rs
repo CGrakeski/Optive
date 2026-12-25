@@ -426,13 +426,13 @@ pub fn infer_generic_args(
 ) -> HashMap<String, Value> {
     let mut inferred = HashMap::new();
     for (i, val) in args.iter().enumerate() {
-        if let Some(info) = def.field_types.get(i) {
-            if let Some(ref field_expr) = info.type_expr {
-                // 字段注解是 Expr；推断时只折叠静态类型字面（Var / Index / Member）。
-                if let Some(field_ty) = static_type_value_from_expr(field_expr) {
-                    let val_ty = value_to_type_value(vm, val);
-                    let _ = infer_from_field_type_inner(&field_ty, &val_ty, &mut inferred);
-                }
+        if let Some(info) = def.field_types.get(i)
+            && let Some(ref field_expr) = info.type_expr
+        {
+            // 字段注解是 Expr；推断时只折叠静态类型字面（Var / Index / Member）。
+            if let Some(field_ty) = static_type_value_from_expr(field_expr) {
+                let val_ty = value_to_type_value(vm, val);
+                let _ = infer_from_field_type_inner(&field_ty, &val_ty, &mut inferred);
             }
         }
     }
@@ -640,11 +640,11 @@ pub fn substitute_type_annotation(expr: &Expr, subs: &HashMap<String, Value>) ->
     struct Substitute<'a>(&'a HashMap<String, Value>);
     impl crate::frontend::visit::VisitMut for Substitute<'_> {
         fn expr(&mut self, expr: &mut Expr) {
-            if let ExprKind::Var(name) = &expr.kind {
-                if let Some(value) = self.0.get(name) {
-                    *expr = type_value_to_expr(expr.loc, value);
-                    return;
-                }
+            if let ExprKind::Var(name) = &expr.kind
+                && let Some(value) = self.0.get(name)
+            {
+                *expr = type_value_to_expr(expr.loc, value);
+                return;
             }
             crate::frontend::visit::walk_expr(self, expr);
         }

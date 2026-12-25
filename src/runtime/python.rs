@@ -8,7 +8,7 @@ use optive_python_abi as abi;
 use parking_lot::Mutex;
 
 use crate::shared::Shared;
-use crate::value::{values_identical, DictMap, ModuleObject, Num, Value, ValueKey};
+use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey, values_identical};
 use crate::vm::Vm;
 use crate::{Result, RuntimeError};
 
@@ -146,12 +146,12 @@ impl PythonObject {
         }
         self.refresh(vm);
         let mut args = args.to_vec();
-        if let Value::Struct(instance) = &args[1] {
-            if instance.def.name == "PythonError" {
-                let original = instance.slots.borrow().get(2).cloned();
-                if let Some(value) = original {
-                    args[1] = value;
-                }
+        if let Value::Struct(instance) = &args[1]
+            && instance.def.name == "PythonError"
+        {
+            let original = instance.slots.borrow().get(2).cloned();
+            if let Some(value) = original {
+                args[1] = value;
             }
         }
         self.invoke(abi::CONTEXT_EXIT, &args)
@@ -391,15 +391,15 @@ fn load_backend_at(base: &Path) -> Result<&'static abi::Backend> {
     if let Some(path) = std::env::var_os("OPTIVE_PYTHON_BACKEND") {
         candidates.push(PathBuf::from(path));
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(
-                dir.join("python")
-                    .join(format!("cp3{}", PYTHON_MINOR.get().copied().unwrap_or(13)))
-                    .join(filename),
-            );
-            candidates.push(dir.join(filename));
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(
+            dir.join("python")
+                .join(format!("cp3{}", PYTHON_MINOR.get().copied().unwrap_or(13)))
+                .join(filename),
+        );
+        candidates.push(dir.join(filename));
     }
     let path = candidates.into_iter().find(|p| p.is_file()).ok_or_else(|| RuntimeError::io_err(
         "Python backend is not installed; build `cargo build -p optive-python` or set OPTIVE_PYTHON_BACKEND"))?;
@@ -423,7 +423,11 @@ fn load_backend_at(base: &Path) -> Result<&'static abi::Backend> {
         ));
     }
     if PYTHON_MINOR.get().copied() != Some(api.python_minor) {
-        return Err(RuntimeError::io_err(format!("Python backend targets 3.{}, but the selected interpreter is 3.{}; rebuild with PYO3_PYTHON", api.python_minor, PYTHON_MINOR.get().copied().unwrap_or(0))));
+        return Err(RuntimeError::io_err(format!(
+            "Python backend targets 3.{}, but the selected interpreter is 3.{}; rebuild with PYO3_PYTHON",
+            api.python_minor,
+            PYTHON_MINOR.get().copied().unwrap_or(0)
+        )));
     }
     let loaded = Loaded {
         api,
@@ -739,32 +743,40 @@ fn root(port: &Port, value: &Value) -> u64 {
     id
 }
 unsafe extern "C" fn host_retain(context: *const c_void, id: u64) {
-    if let Some(root) = (*(context as *const Port)).roots.lock().get_mut(&id) {
-        root.references += 1;
+    unsafe {
+        if let Some(root) = (*(context as *const Port)).roots.lock().get_mut(&id) {
+            root.references += 1;
+        }
     }
 }
 unsafe extern "C" fn host_release(context: *const c_void, id: u64) {
-    let port = &*(context as *const Port);
-    let removed = {
-        let mut roots = port.roots.lock();
-        if let Some(root) = roots.get_mut(&id) {
-            root.references -= 1;
-            if root.references == 0 {
-                roots.remove(&id)
+    unsafe {
+        let port = &*(context as *const Port);
+        let removed = {
+            let mut roots = port.roots.lock();
+            if let Some(root) = roots.get_mut(&id) {
+                root.references -= 1;
+                if root.references == 0 {
+                    roots.remove(&id)
+                } else {
+                    None
+                }
             } else {
                 None
             }
-        } else {
-            None
-        }
-    };
-    drop(removed); // May release Python references; never do this under the registry lock.
+        };
+        drop(removed); // May release Python references; never do this under the registry lock.
+    }
 }
 unsafe extern "C" fn retain_context(context: *const c_void) {
-    Arc::increment_strong_count(context as *const Port);
+    unsafe {
+        Arc::increment_strong_count(context as *const Port);
+    }
 }
 unsafe extern "C" fn release_context(context: *const c_void) {
-    Arc::decrement_strong_count(context as *const Port);
+    unsafe {
+        Arc::decrement_strong_count(context as *const Port);
+    }
 }
 
 struct HostReply {
@@ -774,15 +786,17 @@ struct HostReply {
     python: Option<u64>,
 }
 unsafe extern "C" fn free_host_reply(reply: abi::Reply) {
-    if !reply.owner.is_null() {
-        let owned = Box::from_raw(reply.owner as *mut HostReply);
-        if let Some(id) = owned.python {
-            if let Ok(api) = load_backend() {
+    unsafe {
+        if !reply.owner.is_null() {
+            let owned = Box::from_raw(reply.owner as *mut HostReply);
+            if let Some(id) = owned.python
+                && let Ok(api) = load_backend()
+            {
                 (api.release)(id);
             }
-        }
-        if let (Some(port), Some(id)) = (&owned.port, owned.root) {
-            host_release(Arc::as_ptr(port).cast(), id);
+            if let (Some(port), Some(id)) = (&owned.port, owned.root) {
+                host_release(Arc::as_ptr(port).cast(), id);
+            }
         }
     }
 }
@@ -847,85 +861,87 @@ fn encode(port: &Arc<Port>, value: &Value) -> (abi::Wire, Vec<u8>) {
 }
 
 unsafe fn decode(api: &'static abi::Backend, port: &Arc<Port>, wire: abi::Wire) -> Result<Value> {
-    let text = || String::from_utf8_lossy(wire.bytes()).into_owned();
-    Ok(match wire.tag {
-        abi::NONE => Value::None,
-        abi::BOOL => Value::Bool(wire.integer != 0),
-        abi::INT => Value::Num(Num::Small(wire.integer)),
-        abi::FLOAT => Value::Sized(crate::sized::SizedNum::F64(wire.real)),
-        abi::TEXT => Value::Text(text()),
-        abi::BYTES => Value::Bytes(Arc::new(wire.bytes().to_vec())),
-        abi::BIGINT | abi::RATIONAL => Value::Num(Num::from_literal(&text())?),
-        abi::HOST => port
-            .roots
-            .lock()
-            .get(&wire.handle)
-            .ok_or_else(|| RuntimeError::msg("expired Optive handle"))?
-            .value
-            .clone(),
-        abi::PYTHON => {
-            (api.retain)(wire.handle);
-            let object = Arc::new(PythonObject {
-                handle: wire.handle,
-                api,
-                port: Arc::downgrade(port),
-            });
-            let mut objects = port.objects.lock();
-            // Foreign-only scalar loops need not allocate any Python GC-tracked
-            // objects. Amortize weak-entry cleanup here as well as at GC batches.
-            if objects.len() >= 4096 && objects.len() == objects.capacity() {
-                objects.retain(|entry| entry.strong_count() != 0);
-                if objects.capacity() - objects.len() < 4096 {
-                    objects.reserve(4096);
-                }
-            }
-            objects.push(Arc::downgrade(&object));
-            Value::Python(object)
-        }
-        abi::ERROR => {
-            if wire.handle != 0 && wire.integer == 1 {
-                let exception = decode(
+    unsafe {
+        let text = || String::from_utf8_lossy(wire.bytes()).into_owned();
+        Ok(match wire.tag {
+            abi::NONE => Value::None,
+            abi::BOOL => Value::Bool(wire.integer != 0),
+            abi::INT => Value::Num(Num::Small(wire.integer)),
+            abi::FLOAT => Value::Sized(crate::sized::SizedNum::F64(wire.real)),
+            abi::TEXT => Value::Text(text()),
+            abi::BYTES => Value::Bytes(Arc::new(wire.bytes().to_vec())),
+            abi::BIGINT | abi::RATIONAL => Value::Num(Num::from_literal(&text())?),
+            abi::HOST => port
+                .roots
+                .lock()
+                .get(&wire.handle)
+                .ok_or_else(|| RuntimeError::msg("expired Optive handle"))?
+                .value
+                .clone(),
+            abi::PYTHON => {
+                (api.retain)(wire.handle);
+                let object = Arc::new(PythonObject {
+                    handle: wire.handle,
                     api,
-                    port,
-                    abi::Wire {
-                        tag: abi::PYTHON,
-                        handle: wire.handle,
-                        ..abi::Wire::empty()
-                    },
-                )?;
-                return Err(RuntimeError::foreign(
+                    port: Arc::downgrade(port),
+                });
+                let mut objects = port.objects.lock();
+                // Foreign-only scalar loops need not allocate any Python GC-tracked
+                // objects. Amortize weak-entry cleanup here as well as at GC batches.
+                if objects.len() >= 4096 && objects.len() == objects.capacity() {
+                    objects.retain(|entry| entry.strong_count() != 0);
+                    if objects.capacity() - objects.len() < 4096 {
+                        objects.reserve(4096);
+                    }
+                }
+                objects.push(Arc::downgrade(&object));
+                Value::Python(object)
+            }
+            abi::ERROR => {
+                if wire.handle != 0 && wire.integer == 1 {
+                    let exception = decode(
+                        api,
+                        port,
+                        abi::Wire {
+                            tag: abi::PYTHON,
+                            handle: wire.handle,
+                            ..abi::Wire::empty()
+                        },
+                    )?;
+                    return Err(RuntimeError::foreign(
+                        crate::ExceptionKind::PythonError,
+                        text(),
+                        exception,
+                    ));
+                }
+                if wire.handle != 0 && wire.integer == 2 {
+                    let exception = decode(
+                        api,
+                        port,
+                        abi::Wire {
+                            tag: abi::HOST,
+                            handle: wire.handle,
+                            ..abi::Wire::empty()
+                        },
+                    )?;
+                    let kind = crate::exceptions::kind_of_value(&exception)
+                        .unwrap_or(crate::ExceptionKind::Runtime);
+                    return Err(RuntimeError::foreign(kind, text(), exception));
+                }
+                return Err(RuntimeError::typed(
                     crate::ExceptionKind::PythonError,
                     text(),
-                    exception,
                 ));
             }
-            if wire.handle != 0 && wire.integer == 2 {
-                let exception = decode(
-                    api,
-                    port,
-                    abi::Wire {
-                        tag: abi::HOST,
-                        handle: wire.handle,
-                        ..abi::Wire::empty()
-                    },
-                )?;
-                let kind = crate::exceptions::kind_of_value(&exception)
-                    .unwrap_or(crate::ExceptionKind::Runtime);
-                return Err(RuntimeError::foreign(kind, text(), exception));
+            abi::STOP => return Err(RuntimeError::stop_iteration("Python iterator exhausted")),
+            abi::NOT_IMPLEMENTED => {
+                return Err(RuntimeError::unsupported(
+                    "Python protocol returned NotImplemented",
+                ));
             }
-            return Err(RuntimeError::typed(
-                crate::ExceptionKind::PythonError,
-                text(),
-            ));
-        }
-        abi::STOP => return Err(RuntimeError::stop_iteration("Python iterator exhausted")),
-        abi::NOT_IMPLEMENTED => {
-            return Err(RuntimeError::unsupported(
-                "Python protocol returned NotImplemented",
-            ))
-        }
-        _ => return Err(RuntimeError::msg("invalid Python bridge value tag")),
-    })
+            _ => return Err(RuntimeError::msg("invalid Python bridge value tag")),
+        })
+    }
 }
 
 // Only ABI data and owned native references enter the I/O executor. VM Values
@@ -1052,208 +1068,212 @@ unsafe extern "C" fn host_invoke(
     args: *const abi::Wire,
     count: usize,
 ) -> abi::Reply {
-    Arc::increment_strong_count(host.context as *const Port);
-    let port = Arc::from_raw(host.context as *const Port);
-    CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
-    struct CallbackGuard;
-    impl Drop for CallbackGuard {
-        fn drop(&mut self) {
-            CALLBACK_DEPTH.with(|depth| depth.set(depth.get() - 1));
-        }
-    }
-    let _callback_guard = CallbackGuard;
-    // A bridge-hosted heap can be swept only between boundary calls. Graph
-    // inspection is reentrant while the collector owns the exclusive epoch.
-    if op == abi::COLLECT {
-        let count = collect_idle(&port, true);
-        return abi::Reply {
-            value: abi::Wire {
-                tag: abi::INT,
-                integer: count as i64,
-                ..abi::Wire::empty()
-            },
-            owner: std::ptr::null_mut(),
-        };
-    }
-    let epoch = (op != abi::GRAPH && op != abi::CLOSE).then(|| port.epoch.read());
-    let gc = port.template.lock().gc.clone();
-    struct NativeGuard(Arc<crate::gc::SharedGc>, bool);
-    impl Drop for NativeGuard {
-        fn drop(&mut self) {
-            if self.1 {
-                self.0.ffi_leave();
+    unsafe {
+        Arc::increment_strong_count(host.context as *const Port);
+        let port = Arc::from_raw(host.context as *const Port);
+        CALLBACK_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        struct CallbackGuard;
+        impl Drop for CallbackGuard {
+            fn drop(&mut self) {
+                CALLBACK_DEPTH.with(|depth| depth.set(depth.get() - 1));
             }
         }
-    }
-    if op != abi::GRAPH {
-        gc.ffi_enter();
-    }
-    let _native_guard = NativeGuard(gc, op != abi::GRAPH);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value> {
-        use std::sync::atomic::Ordering;
-        if op == abi::GRAPH {
-            return Ok(Value::Text(graph(&port)));
-        }
-        if op == abi::CLOSE {
-            // Waiting here can deadlock when a Python callback starts another
-            // thread, closes this engine there and joins that thread. Exclusive
-            // admission makes close deterministic across threads and prevents
-            // new calls from racing with teardown.
-            let Some(_epoch) = port.epoch.try_write() else {
-                return Err(RuntimeError::msg(
-                    "cannot close an engine while calls are active",
-                ));
+        let _callback_guard = CallbackGuard;
+        // A bridge-hosted heap can be swept only between boundary calls. Graph
+        // inspection is reentrant while the collector owns the exclusive epoch.
+        if op == abi::COLLECT {
+            let count = collect_idle(&port, true);
+            return abi::Reply {
+                value: abi::Wire {
+                    tag: abi::INT,
+                    integer: count as i64,
+                    ..abi::Wire::empty()
+                },
+                owner: std::ptr::null_mut(),
             };
-            port.closed.store(true, Ordering::Release);
-            let roots = std::mem::take(&mut *port.roots.lock());
-            drop(roots);
-            port.template.lock().clear_python_context();
-            return Ok(Value::None);
         }
-        if port.closed.load(Ordering::Acquire) {
-            return Err(RuntimeError::msg("Optive engine is closed"));
-        }
-        let api = load_backend()?;
-        let wires = if count == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(args, count)
-        };
-        let args = wires
-            .iter()
-            .map(|wire| decode(api, &port, *wire))
-            .collect::<Result<Vec<_>>>()?;
-        // Copy only while holding the template lock. Never hold it while executing code.
-        let mut vm = port.template.lock().fork_python_context();
-        let value = if object == 0 {
-            Value::None
-        } else {
-            port.roots
-                .lock()
-                .get(&object)
-                .ok_or_else(|| RuntimeError::msg("expired Optive object"))?
-                .value
-                .clone()
-        };
-        let result = vm.python_host_operation(op, value, args).map_err(|error| {
-            if error.foreign_value().is_some() {
-                return error;
+        let epoch = (op != abi::GRAPH && op != abi::CLOSE).then(|| port.epoch.read());
+        let gc = port.template.lock().gc.clone();
+        struct NativeGuard(Arc<crate::gc::SharedGc>, bool);
+        impl Drop for NativeGuard {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.ffi_leave();
+                }
             }
-            let Some(exception) = vm.active_exception.as_ref() else {
-                return error;
+        }
+        if op != abi::GRAPH {
+            gc.ffi_enter();
+        }
+        let _native_guard = NativeGuard(gc, op != abi::GRAPH);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value> {
+            use std::sync::atomic::Ordering;
+            if op == abi::GRAPH {
+                return Ok(Value::Text(graph(&port)));
+            }
+            if op == abi::CLOSE {
+                // Waiting here can deadlock when a Python callback starts another
+                // thread, closes this engine there and joins that thread. Exclusive
+                // admission makes close deterministic across threads and prevents
+                // new calls from racing with teardown.
+                let Some(_epoch) = port.epoch.try_write() else {
+                    return Err(RuntimeError::msg(
+                        "cannot close an engine while calls are active",
+                    ));
+                };
+                port.closed.store(true, Ordering::Release);
+                let roots = std::mem::take(&mut *port.roots.lock());
+                drop(roots);
+                port.template.lock().clear_python_context();
+                return Ok(Value::None);
+            }
+            if port.closed.load(Ordering::Acquire) {
+                return Err(RuntimeError::msg("Optive engine is closed"));
+            }
+            let api = load_backend()?;
+            let wires = if count == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(args, count)
             };
-            let original = if crate::exceptions::kind_of_value(exception)
-                == Some(crate::ExceptionKind::PythonError)
-            {
-                if let Value::Struct(instance) = exception {
-                    instance
-                        .slots
-                        .borrow()
-                        .get(2)
-                        .cloned()
-                        .unwrap_or_else(|| exception.clone())
+            let args = wires
+                .iter()
+                .map(|wire| decode(api, &port, *wire))
+                .collect::<Result<Vec<_>>>()?;
+            // Copy only while holding the template lock. Never hold it while executing code.
+            let mut vm = port.template.lock().fork_python_context();
+            let value = if object == 0 {
+                Value::None
+            } else {
+                port.roots
+                    .lock()
+                    .get(&object)
+                    .ok_or_else(|| RuntimeError::msg("expired Optive object"))?
+                    .value
+                    .clone()
+            };
+            let result = vm.python_host_operation(op, value, args).map_err(|error| {
+                if error.foreign_value().is_some() {
+                    return error;
+                }
+                let Some(exception) = vm.active_exception.as_ref() else {
+                    return error;
+                };
+                let original = if crate::exceptions::kind_of_value(exception)
+                    == Some(crate::ExceptionKind::PythonError)
+                {
+                    if let Value::Struct(instance) = exception {
+                        instance
+                            .slots
+                            .borrow()
+                            .get(2)
+                            .cloned()
+                            .unwrap_or_else(|| exception.clone())
+                    } else {
+                        exception.clone()
+                    }
                 } else {
                     exception.clone()
-                }
-            } else {
-                exception.clone()
-            };
-            RuntimeError::foreign(error.kind(), error.message(), original)
-        });
-        if op == abi::LOAD {
-            port.template.lock().module_cache = vm.module_cache.clone();
-        }
-        result
-    }))
-    .unwrap_or_else(|_| Err(RuntimeError::msg("Optive bridge panicked")));
-    let (mut wire, bytes) = match result {
-        Ok(value) => {
-            let encoded = encode(&port, &value);
-            if encoded.0.tag == abi::PYTHON {
-                if let Ok(api) = load_backend() {
+                };
+                RuntimeError::foreign(error.kind(), error.message(), original)
+            });
+            if op == abi::LOAD {
+                port.template.lock().module_cache = vm.module_cache.clone();
+            }
+            result
+        }))
+        .unwrap_or_else(|_| Err(RuntimeError::msg("Optive bridge panicked")));
+        let (mut wire, bytes) = match result {
+            Ok(value) => {
+                let encoded = encode(&port, &value);
+                if encoded.0.tag == abi::PYTHON
+                    && let Ok(api) = load_backend()
+                {
                     (api.retain)(encoded.0.handle);
                 }
+                encoded
             }
-            encoded
-        }
-        Err(error) if op == abi::MAGIC && error.kind() == crate::ExceptionKind::UnsupportedOp => (
-            abi::Wire {
-                tag: abi::NOT_IMPLEMENTED,
-                ..abi::Wire::empty()
-            },
-            vec![],
-        ),
-        Err(error) if error.kind() == crate::ExceptionKind::StopIteration => (
-            abi::Wire {
-                tag: abi::STOP,
-                ..abi::Wire::empty()
-            },
-            vec![],
-        ),
-        Err(error) => {
-            let text = error.to_string().into_bytes();
-            let mut wire = abi::Wire::text(abi::ERROR, &text);
-            wire.status = match error.kind() {
-                crate::ExceptionKind::AttributeError => 1,
-                crate::ExceptionKind::IndexError => 2,
-                crate::ExceptionKind::KeyError => 3,
-                crate::ExceptionKind::TypeError | crate::ExceptionKind::UnsupportedOp => 4,
-                crate::ExceptionKind::ValueError => 5,
-                _ => 0,
-            };
-            let promoted = if error.foreign_value().is_none() {
-                crate::exceptions::make_exception_kind(
-                    &port.template.lock(),
-                    error.kind(),
-                    error.message(),
+            Err(error)
+                if op == abi::MAGIC && error.kind() == crate::ExceptionKind::UnsupportedOp =>
+            {
+                (
+                    abi::Wire {
+                        tag: abi::NOT_IMPLEMENTED,
+                        ..abi::Wire::empty()
+                    },
+                    vec![],
                 )
-                .ok()
-            } else {
-                None
-            };
-            if let Some(value) = error.foreign_value().or(promoted.as_ref()) {
-                match value {
-                    Value::Python(object) => {
-                        wire.integer = 1;
-                        wire.handle = object.handle;
-                        unsafe {
+            }
+            Err(error) if error.kind() == crate::ExceptionKind::StopIteration => (
+                abi::Wire {
+                    tag: abi::STOP,
+                    ..abi::Wire::empty()
+                },
+                vec![],
+            ),
+            Err(error) => {
+                let text = error.to_string().into_bytes();
+                let mut wire = abi::Wire::text(abi::ERROR, &text);
+                wire.status = match error.kind() {
+                    crate::ExceptionKind::AttributeError => 1,
+                    crate::ExceptionKind::IndexError => 2,
+                    crate::ExceptionKind::KeyError => 3,
+                    crate::ExceptionKind::TypeError | crate::ExceptionKind::UnsupportedOp => 4,
+                    crate::ExceptionKind::ValueError => 5,
+                    _ => 0,
+                };
+                let promoted = if error.foreign_value().is_none() {
+                    crate::exceptions::make_exception_kind(
+                        &port.template.lock(),
+                        error.kind(),
+                        error.message(),
+                    )
+                    .ok()
+                } else {
+                    None
+                };
+                if let Some(value) = error.foreign_value().or(promoted.as_ref()) {
+                    match value {
+                        Value::Python(object) => {
+                            wire.integer = 1;
+                            wire.handle = object.handle;
                             (object.api.retain)(object.handle);
                         }
-                    }
-                    _ => {
-                        wire.integer = 2;
-                        wire.handle = root(&port, value);
+                        _ => {
+                            wire.integer = 2;
+                            wire.handle = root(&port, value);
+                        }
                     }
                 }
+                if error.foreign_value().is_none()
+                    && port.closed.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    wire.integer = 3;
+                }
+                (wire, text)
             }
-            if error.foreign_value().is_none()
-                && port.closed.load(std::sync::atomic::Ordering::Acquire)
-            {
-                wire.integer = 3;
-            }
-            (wire, text)
+        };
+        let owned = Box::new(HostReply {
+            bytes,
+            root: (wire.tag == abi::HOST
+                || (wire.tag == abi::ERROR && (wire.integer == 2 || wire.integer == 3)))
+                .then_some(wire.handle)
+                .filter(|id| *id != 0),
+            python: (wire.tag == abi::PYTHON || (wire.tag == abi::ERROR && wire.integer == 1))
+                .then_some(wire.handle),
+            port: Some(port.clone()),
+        });
+        drop(_native_guard);
+        drop(epoch);
+        if op != abi::GRAPH {
+            collect_idle(&port, false);
         }
-    };
-    let owned = Box::new(HostReply {
-        bytes,
-        root: (wire.tag == abi::HOST
-            || (wire.tag == abi::ERROR && (wire.integer == 2 || wire.integer == 3)))
-            .then_some(wire.handle)
-            .filter(|id| *id != 0),
-        python: (wire.tag == abi::PYTHON || (wire.tag == abi::ERROR && wire.integer == 1))
-            .then_some(wire.handle),
-        port: Some(port.clone()),
-    });
-    drop(_native_guard);
-    drop(epoch);
-    if op != abi::GRAPH {
-        collect_idle(&port, false);
-    }
-    wire.data = owned.bytes.as_ptr();
-    wire.len = owned.bytes.len();
-    abi::Reply {
-        value: wire,
-        owner: Box::into_raw(owned).cast(),
+        wire.data = owned.bytes.as_ptr();
+        wire.len = owned.bytes.len();
+        abi::Reply {
+            value: wire,
+            owner: Box::into_raw(owned).cast(),
+        }
     }
 }
 

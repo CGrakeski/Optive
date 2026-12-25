@@ -8,9 +8,11 @@ fn comments_preserve_operator_and_member_token_context() {
         let source = format!("10{comment}-3");
         common::assert_num(&source, "7");
         let spans = optive::lexer::Lexer::new(&source).tokenize_spans();
-        assert!(spans
-            .iter()
-            .any(|(_, _, kind)| *kind == optive::TokenKind::Minus));
+        assert!(
+            spans
+                .iter()
+                .any(|(_, _, kind)| *kind == optive::TokenKind::Minus)
+        );
         let member = format!("(10, 20){comment}.1");
         assert!(common::kinds(&member).contains(&optive::TokenKind::Dot));
     }
@@ -34,10 +36,12 @@ fn range_terminates_when_the_next_step_exceeds_i64_bounds() {
             start.to_string()
         );
         assert!(state.next_value(&mut vm).expect("exhausted").is_none());
-        assert!(state
-            .next_value(&mut vm)
-            .expect("still exhausted")
-            .is_none());
+        assert!(
+            state
+                .next_value(&mut vm)
+                .expect("still exhausted")
+                .is_none()
+        );
         common::assert_list(
             &format!("std.iter.to_list(std.iter.take(std.math.range({start}, {stop}, {step}), 3))"),
             &format!("[{start}]"),

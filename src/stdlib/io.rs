@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_text, fs_exists, fs_remove, submodule};
 
@@ -74,7 +74,7 @@ pub(super) fn io_write_bytes(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "write_bytes: content must be bytes or text",
-            ))
+            ));
         }
     };
     let caps = vm.caps.clone();

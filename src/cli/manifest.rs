@@ -271,15 +271,14 @@ impl Project {
                 ));
             }
             // 纵深防御：能 canonicalize 时再确认未逃出包根（返回值仍用 join 路径，便于相对显示）。
-            if !caps.fs_restricted() {
-                if let (Ok(canon_root), Ok(canon)) = (self.root.canonicalize(), p.canonicalize()) {
-                    if !canon.starts_with(&canon_root) {
-                        return Err(format!(
-                            "entry escapes package root: {entry} (from {})",
-                            self.manifest_path.display()
-                        ));
-                    }
-                }
+            if !caps.fs_restricted()
+                && let (Ok(canon_root), Ok(canon)) = (self.root.canonicalize(), p.canonicalize())
+                && !canon.starts_with(&canon_root)
+            {
+                return Err(format!(
+                    "entry escapes package root: {entry} (from {})",
+                    self.manifest_path.display()
+                ));
             }
             return Ok(p);
         }
@@ -460,14 +459,14 @@ pub fn load_project(manifest_path: &Path) -> Result<Project, String> {
         optive::compiler::module_resolve::validate_package_entry(entry)
             .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     }
-    if let Some(lang) = &manifest.package.language_version {
-        if !optive::versions::language_compatible(lang) {
-            return Err(format!(
-                "{}: language_version `{lang}` is not compatible with this interpreter ({})",
-                manifest_path.display(),
-                optive::versions::LANGUAGE_VERSION
-            ));
-        }
+    if let Some(lang) = &manifest.package.language_version
+        && !optive::versions::language_compatible(lang)
+    {
+        return Err(format!(
+            "{}: language_version `{lang}` is not compatible with this interpreter ({})",
+            manifest_path.display(),
+            optive::versions::LANGUAGE_VERSION
+        ));
     }
     if let Some(req) = &manifest.package.requires_optive {
         match optive::versions::satisfies_requires_optive(req, env!("CARGO_PKG_VERSION")) {
@@ -477,13 +476,13 @@ pub fn load_project(manifest_path: &Path) -> Result<Project, String> {
                     "{}: requires_optive `{req}` is not satisfied by Optive {}",
                     manifest_path.display(),
                     env!("CARGO_PKG_VERSION")
-                ))
+                ));
             }
             Err(e) => {
                 return Err(format!(
                     "{}: invalid requires_optive `{req}`: {e}",
                     manifest_path.display()
-                ))
+                ));
             }
         }
     }

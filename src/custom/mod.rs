@@ -5,7 +5,7 @@ mod keys;
 mod pack;
 mod paths;
 
-pub use active::{active_pack, init_from_env_and_cwd, set_active_pack, ActivePack, TraceDirection};
+pub use active::{ActivePack, TraceDirection, active_pack, init_from_env_and_cwd, set_active_pack};
 pub use keys::{CliMsg, Diag, ErrorKindMsg, ParseMsg, ReplMsg};
 
 /// 按当前激活包渲染人读消息。
@@ -14,8 +14,8 @@ pub fn render(diag: &Diag) -> String {
     active_pack().render_diag(diag)
 }
 pub use pack::{
-    list_installed_ids, load_pack_dir, load_pack_staging, CustomPack, Layout, MessageSpec,
-    PackLoadError,
+    CustomPack, Layout, MessageSpec, PackLoadError, list_installed_ids, load_pack_dir,
+    load_pack_staging,
 };
 pub use paths::{custom_dir, global_config_path};
 
@@ -39,10 +39,10 @@ pub fn resolve_use_chain(cli_override: Option<&str>) -> Vec<String> {
     if let Some(s) = cli_override {
         return parse_use_list(s);
     }
-    if let Ok(s) = std::env::var("OPTIVE_CUSTOM") {
-        if !s.trim().is_empty() {
-            return parse_use_list(&s);
-        }
+    if let Ok(s) = std::env::var("OPTIVE_CUSTOM")
+        && !s.trim().is_empty()
+    {
+        return parse_use_list(&s);
     }
     if let Some(root) = find_project_root() {
         let p = root.join(PROJECT_CUSTOM_FILE);

@@ -13,7 +13,7 @@ mod common;
 use std::fs;
 
 use common::cli::{run_optive, scratch};
-use optive::compiler::module_resolve::{classify_string_module, StringModuleSpec};
+use optive::compiler::module_resolve::{StringModuleSpec, classify_string_module};
 
 fn parts(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_string()).collect()

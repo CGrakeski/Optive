@@ -3,13 +3,13 @@
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
 
-use flate2::{read::GzDecoder, write::GzEncoder, Compression};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_int, expect_text, submodule};
 

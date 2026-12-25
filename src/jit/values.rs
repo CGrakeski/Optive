@@ -58,11 +58,7 @@ pub fn is_int(v: u64) -> bool {
 #[inline]
 #[must_use]
 pub fn encode_bool(b: bool) -> u64 {
-    if b {
-        JIT_TRUE
-    } else {
-        JIT_FALSE
-    }
+    if b { JIT_TRUE } else { JIT_FALSE }
 }
 
 /// `JitVal` → 运行时 `Value`；非法编码返回 `None`。

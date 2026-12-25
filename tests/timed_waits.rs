@@ -192,8 +192,8 @@ caught
 #[test]
 fn host_cancellation_interrupts_idle_main_sleep() {
     use std::sync::{
-        atomic::{AtomicBool, Ordering},
         Arc,
+        atomic::{AtomicBool, Ordering},
     };
     let signal = Arc::new(AtomicBool::new(false));
     let mut vm = Vm::with_workers(1);

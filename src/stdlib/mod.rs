@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{DictMap, ModuleObject, Num, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 pub(crate) use crate::value::value_key_to_value;
 

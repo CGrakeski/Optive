@@ -33,10 +33,10 @@ pub(crate) fn cmd_update(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     }
     let project = manifest::find_project(None)?;
     print_project_header(&project);
-    if let Some(name) = &only {
-        if !project.manifest.dependencies.contains_key(name) {
-            return Err(format!("dependency `{name}` not found in Optive.toml").into());
-        }
+    if let Some(name) = &only
+        && !project.manifest.dependencies.contains_key(name)
+    {
+        return Err(format!("dependency `{name}` not found in Optive.toml").into());
     }
     if dry_run {
         let lines = resolve::dry_run_summary(&project, verbose)?;

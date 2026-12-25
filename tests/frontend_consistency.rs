@@ -11,9 +11,9 @@
 mod common;
 
 use common::assert_text;
-use optive::ast::{Expr, ExprKind, SourceLoc};
-use optive::frontend::visit::{walk_expr, VisitMut};
 use optive::Parser;
+use optive::ast::{Expr, ExprKind, SourceLoc};
+use optive::frontend::visit::{VisitMut, walk_expr};
 
 #[test]
 fn fstring_scanner_ignores_colons_in_comments_and_strings() {
@@ -44,10 +44,11 @@ struct VarFinder<'a> {
 
 impl VisitMut for VarFinder<'_> {
     fn expr(&mut self, expr: &mut Expr) {
-        if let ExprKind::Var(name) = &expr.kind {
-            if name == self.name && self.found.is_none() {
-                self.found = Some(expr.loc);
-            }
+        if let ExprKind::Var(name) = &expr.kind
+            && name == self.name
+            && self.found.is_none()
+        {
+            self.found = Some(expr.loc);
         }
         walk_expr(self, expr);
     }

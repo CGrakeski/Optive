@@ -102,7 +102,7 @@ impl Generator {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn specialize_generic_template_in(
-        mut gen: Self,
+        mut generator: Self,
         template: &GenericFunctionTemplate,
         ctx: &TypeCheckContext,
         cache: &mut HashMap<String, Arc<FunctionObject>>,
@@ -112,10 +112,10 @@ impl Generator {
         return_type: Option<Expr>,
         return_wrapper: Option<Expr>,
     ) -> Result<Arc<FunctionObject>> {
-        gen.program.struct_defs.clone_from(&ctx.struct_defs);
-        gen.program.protocols.clone_from(&ctx.protocols);
-        gen.program.functions.clone_from(cache);
-        let func = gen.compile_function(
+        generator.program.struct_defs.clone_from(&ctx.struct_defs);
+        generator.program.protocols.clone_from(&ctx.protocols);
+        generator.program.functions.clone_from(cache);
+        let func = generator.compile_function(
             &key,
             &params,
             &body,
@@ -196,10 +196,10 @@ impl Generator {
         }
         match &expr.kind {
             ExprKind::Call { callee, .. } => {
-                if let ExprKind::Var(name) = &callee.kind {
-                    if self.program.struct_defs.contains_key(name) {
-                        return Some(Value::type_ref(name.clone()));
-                    }
+                if let ExprKind::Var(name) = &callee.kind
+                    && self.program.struct_defs.contains_key(name)
+                {
+                    return Some(Value::type_ref(name.clone()));
                 }
                 None
             }
@@ -470,24 +470,22 @@ impl Generator {
     }
 
     pub(super) fn gen_return_expr(&mut self, expr: Option<&Expr>) -> Result<()> {
-        if let (Some(e), Some(slots)) = (expr, self.local_slots.as_ref()) {
-            if let ExprKind::Var(name) = &e.kind {
-                if self.current_return_wrapper.is_none() {
-                    if let Some(&slot) = slots.get(name.as_str()) {
-                        if let Some(end) = self.match_expr_ends.last().copied() {
-                            self.emit_handler_exit_cleanups(0);
-                            self.emit_discard_loop_stack_counters(false);
-                            self.codegen.emit(Instruction::LoadFast(slot));
-                            self.codegen.emit(Instruction::Goto(end));
-                        } else {
-                            self.emit_handler_exit_cleanups(0);
-                            self.emit_discard_loop_stack_counters(false);
-                            self.codegen.emit(Instruction::RetFast(slot));
-                        }
-                        return Ok(());
-                    }
-                }
+        if let (Some(e), Some(slots)) = (expr, self.local_slots.as_ref())
+            && let ExprKind::Var(name) = &e.kind
+            && self.current_return_wrapper.is_none()
+            && let Some(&slot) = slots.get(name.as_str())
+        {
+            if let Some(end) = self.match_expr_ends.last().copied() {
+                self.emit_handler_exit_cleanups(0);
+                self.emit_discard_loop_stack_counters(false);
+                self.codegen.emit(Instruction::LoadFast(slot));
+                self.codegen.emit(Instruction::Goto(end));
+            } else {
+                self.emit_handler_exit_cleanups(0);
+                self.emit_discard_loop_stack_counters(false);
+                self.codegen.emit(Instruction::RetFast(slot));
             }
+            return Ok(());
         }
         if let Some(e) = expr {
             self.gen_expr(e)?;
@@ -582,13 +580,13 @@ impl Generator {
 
     /// 宏体内，宏调用实参中的裸标识符在运行时指向宏参数。
     pub(super) fn gen_materialized_ast_expr(&mut self, expr: &Expr) -> Result<()> {
-        if self.macro_depth > 0 {
-            if let ExprKind::Var(name) = &expr.kind {
-                self.codegen.emit(Instruction::Load(name.clone()));
-                self.codegen.emit(Instruction::Load("__ast_clone__".into()));
-                self.codegen.emit(Instruction::Call { argc: 1 });
-                return Ok(());
-            }
+        if self.macro_depth > 0
+            && let ExprKind::Var(name) = &expr.kind
+        {
+            self.codegen.emit(Instruction::Load(name.clone()));
+            self.codegen.emit(Instruction::Load("__ast_clone__".into()));
+            self.codegen.emit(Instruction::Call { argc: 1 });
+            return Ok(());
         }
         self.gen_frozen_ast_expr(expr);
         Ok(())

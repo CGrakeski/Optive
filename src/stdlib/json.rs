@@ -1,8 +1,8 @@
 //! `std.json`：手写 JSON 解析 / 序列化。
 
+use crate::Result;
 use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use crate::shared::Shared;
 
@@ -198,13 +198,13 @@ impl JsonParser<'_> {
                 Some(c) if c < '\u{20}' => {
                     return Err(crate::error::RuntimeError::msg(
                         "json parse: unescaped control character in string",
-                    ))
+                    ));
                 }
                 Some(c) => out.push(c),
                 None => {
                     return Err(crate::error::RuntimeError::msg(
                         "json parse: unterminated string",
-                    ))
+                    ));
                 }
             }
         }
@@ -228,7 +228,7 @@ impl JsonParser<'_> {
             _ => {
                 return Err(crate::error::RuntimeError::msg(format!(
                     "json parse: invalid number at byte {start}"
-                )))
+                )));
             }
         }
         let mut is_float = false;
@@ -297,7 +297,7 @@ impl JsonParser<'_> {
                 _ => {
                     return Err(crate::error::RuntimeError::msg(
                         "json parse: expected ',' or ']'",
-                    ))
+                    ));
                 }
             }
         }
@@ -326,7 +326,7 @@ impl JsonParser<'_> {
                 _ => {
                     return Err(crate::error::RuntimeError::msg(
                         "json parse: expected ',' or '}'",
-                    ))
+                    ));
                 }
             }
         }

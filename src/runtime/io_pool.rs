@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use parking_lot::Mutex;
 
@@ -66,18 +66,20 @@ impl SerialQueue {
         if !state.running {
             let queue = self.clone();
             pool()?
-                .try_send(Box::new(move || loop {
-                    let job = {
-                        let mut state = queue.0.lock();
-                        match state.jobs.pop_front() {
-                            Some(job) => job,
-                            None => {
-                                state.running = false;
-                                return;
+                .try_send(Box::new(move || {
+                    loop {
+                        let job = {
+                            let mut state = queue.0.lock();
+                            match state.jobs.pop_front() {
+                                Some(job) => job,
+                                None => {
+                                    state.running = false;
+                                    return;
+                                }
                             }
-                        }
-                    };
-                    job();
+                        };
+                        job();
+                    }
                 }))
                 .map_err(|e| RuntimeError::io_err(format!("cannot submit native I/O: {e}")))?;
             state.running = true;
@@ -118,11 +120,13 @@ fn pool_for(server: bool) -> Result<&'static mpsc::SyncSender<Job>> {
                     "optive-{}-{index}",
                     if server { "http" } else { "io" }
                 ))
-                .spawn(move || loop {
-                    let job = receiver.lock().recv();
-                    match job {
-                        Ok(job) => job(),
-                        Err(_) => break,
+                .spawn(move || {
+                    loop {
+                        let job = receiver.lock().recv();
+                        match job {
+                            Ok(job) => job(),
+                            Err(_) => break,
+                        }
                     }
                 })
                 .map_err(|error| format!("cannot start I/O worker: {error}"))?;

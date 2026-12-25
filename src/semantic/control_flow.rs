@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use crate::ast::{Block, Expr, ExprKind, LValue, Stmt};
 
+use super::Diagnostic;
 use super::immutable::visit_destruct_defaults;
 use super::type_names::{literal_type_name, type_ann_name, types_compatible};
-use super::Diagnostic;
 
 pub(super) fn check_strong_assignments(
     block: &Block,
@@ -31,16 +31,15 @@ pub(super) fn check_strong_assignments(
             } => {
                 if let (Some(expected), Some(actual)) =
                     (bindings.get(name), literal_type_name(value))
+                    && !types_compatible(expected, actual)
                 {
-                    if !types_compatible(expected, actual) {
-                        diags.push((
-                            value.loc.line,
-                            value.loc.column,
-                            format!(
-                                "cannot assign {actual} to hard variable {name} of type {expected}"
-                            ),
-                        ));
-                    }
+                    diags.push((
+                        value.loc.line,
+                        value.loc.column,
+                        format!(
+                            "cannot assign {actual} to hard variable {name} of type {expected}"
+                        ),
+                    ));
                 }
             }
             Stmt::FuncDecl { params, body, .. } => {
@@ -133,10 +132,10 @@ fn check_strong_child(body: &Block, parent: &HashMap<String, String>, diags: &mu
 
 fn bind_strong_params(params: &[crate::ast::FuncParam], bindings: &mut HashMap<String, String>) {
     for param in params {
-        if param.type_strong {
-            if let Some(ty) = param.type_expr.as_ref().and_then(type_ann_name) {
-                bindings.insert(param.name.clone(), ty);
-            }
+        if param.type_strong
+            && let Some(ty) = param.type_expr.as_ref().and_then(type_ann_name)
+        {
+            bindings.insert(param.name.clone(), ty);
         }
     }
 }
@@ -292,17 +291,16 @@ fn check_loop_control_body(
     diags: &mut Vec<Diagnostic>,
 ) {
     let (function_depth, in_defer) = flow;
-    if let Some(label) = label {
-        if loop_stack
+    if let Some(label) = label
+        && loop_stack
             .iter()
             .any(|active| active.as_deref() == Some(label))
-        {
-            diags.push((
-                location.0,
-                location.1,
-                format!("shadowed loop label `{label}`"),
-            ));
-        }
+    {
+        diags.push((
+            location.0,
+            location.1,
+            format!("shadowed loop label `{label}`"),
+        ));
     }
     let mut nested = loop_stack.to_vec();
     nested.push(label.clone());

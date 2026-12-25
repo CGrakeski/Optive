@@ -1,8 +1,8 @@
 use super::{builtin, expect_function, expect_num_f64, expect_text, submodule, value_to_list};
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 pub(super) fn build_test_module() -> Shared<ModuleObject> {
     submodule(
@@ -77,7 +77,7 @@ fn test_assert_approx(vm: &mut Vm, args: &[Value]) -> Result<Value> {
             _ => {
                 return Err(crate::error::RuntimeError::type_err(
                     "tolerance must be numeric",
-                ))
+                ));
             }
         }
     } else {

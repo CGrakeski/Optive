@@ -5,12 +5,12 @@ use super::*;
 
 impl Vm {
     pub(super) fn alloc_local_frame(&mut self, size: usize) -> Vec<Value> {
-        if let Some(mut frame) = self.local_frame_pool.pop() {
-            if frame.capacity() >= size {
-                frame.clear();
-                frame.resize(size, Value::None);
-                return frame;
-            }
+        if let Some(mut frame) = self.local_frame_pool.pop()
+            && frame.capacity() >= size
+        {
+            frame.clear();
+            frame.resize(size, Value::None);
+            return frame;
         }
         vec![Value::None; size]
     }
@@ -338,13 +338,12 @@ impl Vm {
             }
             return;
         }
-        if let Some(frame) = self.locals_stack.last_mut() {
-            if slot < frame.len() {
-                if let Value::Cell(cell) = &frame[slot] {
-                    *cell.borrow_mut() = val.into_value();
-                    return;
-                }
-            }
+        if let Some(frame) = self.locals_stack.last_mut()
+            && slot < frame.len()
+            && let Value::Cell(cell) = &frame[slot]
+        {
+            *cell.borrow_mut() = val.into_value();
+            return;
         }
         self.local_set(slot, val.into_value());
     }
@@ -436,11 +435,13 @@ impl Vm {
     /// allocation, so overwriting it without running Drop is safe.
     #[inline(always)]
     pub(super) unsafe fn overwrite_lw_int(&mut self, slot: usize, value: i64) {
-        debug_assert!(self.lw_slot_int(slot).is_some());
-        self.lw_slots
-            .as_mut_ptr()
-            .add(self.lw_base + slot)
-            .write(StackVal::Int(value));
+        unsafe {
+            debug_assert!(self.lw_slot_int(slot).is_some());
+            self.lw_slots
+                .as_mut_ptr()
+                .add(self.lw_base + slot)
+                .write(StackVal::Int(value));
+        }
     }
 
     /// Complete a lightweight return sourced from a local slot. Keeping this
@@ -1102,11 +1103,7 @@ impl Vm {
                 self.pc = pc + 1;
                 if self.binop_ints_inplace(|x, y| {
                     let (r, ov) = x.overflowing_add(y);
-                    if ov {
-                        None
-                    } else {
-                        Some(r)
-                    }
+                    if ov { None } else { Some(r) }
                 }) {
                     return HotFlow::Cont;
                 }
@@ -1138,11 +1135,7 @@ impl Vm {
                 self.pc = pc + 1;
                 if self.binop_ints_inplace(|x, y| {
                     let (r, ov) = x.overflowing_sub(y);
-                    if ov {
-                        None
-                    } else {
-                        Some(r)
-                    }
+                    if ov { None } else { Some(r) }
                 }) {
                     return HotFlow::Cont;
                 }
@@ -1158,11 +1151,7 @@ impl Vm {
                 self.pc = pc + 1;
                 if self.binop_ints_inplace(|x, y| {
                     let (r, ov) = x.overflowing_mul(y);
-                    if ov {
-                        None
-                    } else {
-                        Some(r)
-                    }
+                    if ov { None } else { Some(r) }
                 }) {
                     return HotFlow::Cont;
                 }
@@ -1599,19 +1588,18 @@ impl Vm {
                         .script_global_names
                         .get(idx)
                         .is_some_and(|n| !n.is_empty())
+                    && let StackVal::Int(n) = v
                 {
-                    if let StackVal::Int(n) = v {
-                        // SAFETY: idx < script_globals.len(); name non-empty checked above.
-                        unsafe {
-                            *self.script_globals.get_unchecked_mut(idx) = Value::Num(Num::Small(n));
-                        }
-                        if self.mn_parallel {
-                            return self.dispatch_hot_store_global_mn(idx, n);
-                        }
-                        self.sync_local_fn_hot(idx, &Value::Num(Num::Small(n)));
-                        self.script_globals_map_dirty = true;
-                        return HotFlow::Cont;
+                    // SAFETY: idx < script_globals.len(); name non-empty checked above.
+                    unsafe {
+                        *self.script_globals.get_unchecked_mut(idx) = Value::Num(Num::Small(n));
                     }
+                    if self.mn_parallel {
+                        return self.dispatch_hot_store_global_mn(idx, n);
+                    }
+                    self.sync_local_fn_hot(idx, &Value::Num(Num::Small(n)));
+                    self.script_globals_map_dirty = true;
+                    return HotFlow::Cont;
                 }
                 if let Err(e) = self.exec_store_global(idx, v.into_value()) {
                     self.set_hot_error(e);
@@ -1708,22 +1696,22 @@ impl Vm {
             self.set_hot_error(RuntimeError::msg("stack underflow"));
             return HotFlow::Fail;
         }
-        if let Some(Some(f)) = self.local_fn_hot.get(global_idx) {
-            if Self::func_is_hot_callable(f, argc) {
-                let func = f.clone();
-                self.pc = pc + 1;
-                if self.try_elide_ret_fast_call(&func, argc) {
-                    return HotFlow::Cont;
-                }
-                if let Some(flow) = self.try_jit_light_call(&func, argc, pc) {
-                    return flow;
-                }
-                if let Err(e) = self.setup_lightweight_user_call_stack(func, argc) {
-                    self.set_hot_error(e);
-                    return HotFlow::Fail;
-                }
-                return HotFlow::Switched;
+        if let Some(Some(f)) = self.local_fn_hot.get(global_idx)
+            && Self::func_is_hot_callable(f, argc)
+        {
+            let func = f.clone();
+            self.pc = pc + 1;
+            if self.try_elide_ret_fast_call(&func, argc) {
+                return HotFlow::Cont;
             }
+            if let Some(flow) = self.try_jit_light_call(&func, argc, pc) {
+                return flow;
+            }
+            if let Err(e) = self.setup_lightweight_user_call_stack(func, argc) {
+                self.set_hot_error(e);
+                return HotFlow::Fail;
+            }
+            return HotFlow::Switched;
         }
         let func = match self.resolve_global_function_hot(global_idx) {
             Ok(Some(f)) if Self::func_is_hot_callable(&f, argc) => f,

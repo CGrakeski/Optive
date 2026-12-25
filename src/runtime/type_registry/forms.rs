@@ -436,10 +436,10 @@ pub fn type_form_infer(
     let Value::TypeSpec(field) = field_ty else {
         return false;
     };
-    if let Some(form) = lookup_type_form(&field.name) {
-        if let Some(infer) = form.infer {
-            return infer(field_ty, val_ty, inferred);
-        }
+    if let Some(form) = lookup_type_form(&field.name)
+        && let Some(infer) = form.infer
+    {
+        return infer(field_ty, val_ty, inferred);
     }
     let other = field.name.as_str();
     let Some(val_name) = crate::types::type_value_base(val_ty) else {

@@ -156,12 +156,12 @@ pub fn take_color_args(args: &[String]) -> (ColorChoice, Vec<String>) {
             continue;
         }
         if a == "--color" {
-            if i + 1 < args.len() {
-                if let Some(c) = ColorChoice::from_flag(args[i + 1].as_str()) {
-                    choice = c;
-                    i += 2;
-                    continue;
-                }
+            if i + 1 < args.len()
+                && let Some(c) = ColorChoice::from_flag(args[i + 1].as_str())
+            {
+                choice = c;
+                i += 2;
+                continue;
             }
             choice = ColorChoice::Always;
             i += 1;
@@ -181,7 +181,7 @@ fn enable_windows_vt() {
     const STD_ERROR_HANDLE: i32 = -12;
 
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetStdHandle(n_std_handle: i32) -> *mut std::ffi::c_void;
         fn GetConsoleMode(h_console: *mut std::ffi::c_void, lp_mode: *mut u32) -> i32;
         fn SetConsoleMode(h_console: *mut std::ffi::c_void, dw_mode: u32) -> i32;

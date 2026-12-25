@@ -207,10 +207,10 @@ impl Vm {
                 self.active_exception = Some(value.clone());
                 return self.dispatch_to_handler();
             }
-            if let Value::Struct(instance) = &exc {
-                if instance.slots.borrow().len() > 2 {
-                    instance.slots.borrow_mut()[2] = value.clone();
-                }
+            if let Value::Struct(instance) = &exc
+                && instance.slots.borrow().len() > 2
+            {
+                instance.slots.borrow_mut()[2] = value.clone();
             }
         }
         match self.throw_value(exc) {
@@ -282,13 +282,13 @@ impl Vm {
         };
         let exc = traceback::set_exception_traceback(&exc, tb);
         self.active_exception = Some(exc.clone());
-        if let Some(dbg) = &self.debug {
-            if dbg.borrow().exception_raised {
-                let mut st = dbg.borrow_mut();
-                st.request_break(crate::debug::StopReason::Breakpoint);
-                crate::debug::mark_stopped(self, &mut st);
-                self.debug_break_requested = true;
-            }
+        if let Some(dbg) = &self.debug
+            && dbg.borrow().exception_raised
+        {
+            let mut st = dbg.borrow_mut();
+            st.request_break(crate::debug::StopReason::Breakpoint);
+            crate::debug::mark_stopped(self, &mut st);
+            self.debug_break_requested = true;
         }
         if self.dispatch_to_handler()? {
             return Ok(());
@@ -780,14 +780,14 @@ impl Vm {
                             let mut items = l.borrow_mut();
                             // 推导式首个元素到来时按迭代器长度提示预留容量，
                             // 避免 50k 级别 ListAppend 的反复 realloc/copy。
-                            if items.is_empty() && items.capacity() == 0 {
-                                if let Some(hint) = self
+                            if items.is_empty()
+                                && items.capacity() == 0
+                                && let Some(hint) = self
                                     .iterators
                                     .last()
                                     .and_then(|it| iterator_len_hint(&it.state.borrow().kind))
-                                {
-                                    items.reserve(hint.min(1 << 20));
-                                }
+                            {
+                                items.reserve(hint.min(1 << 20));
                             }
                             items.push(val);
                         }
@@ -1527,12 +1527,11 @@ impl Vm {
                     };
                     // NewVar 初值为 none；若 StoreGlobal 曾写错槽，script 槽可能仍是 none。
                     // 回退到 globals / load_name，避免静默导出 none。
-                    if matches!(val, Value::None) {
-                        if let Ok(v) = self.load_name(&name) {
-                            if !matches!(v, Value::None) {
-                                val = v;
-                            }
-                        }
+                    if matches!(val, Value::None)
+                        && let Ok(v) = self.load_name(&name)
+                        && !matches!(v, Value::None)
+                    {
+                        val = v;
                     }
                     exports.borrow_mut().insert(name, val);
                 }

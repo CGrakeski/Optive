@@ -1,13 +1,13 @@
 //! `std.format`：字符串格式化。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{
-    builtin, expect_int, expect_num_f64, expect_text, submodule, value_to_list,
-    DEFAULT_NUM_PRECISION,
+    DEFAULT_NUM_PRECISION, builtin, expect_int, expect_num_f64, expect_text, submodule,
+    value_to_list,
 };
 
 pub(super) fn build_format_module() -> Shared<ModuleObject> {

@@ -97,22 +97,21 @@ impl HotCode {
                 args.push(0);
                 continue;
             }
-            if let Instruction::LoadFastSubImm { slot, imm } = ins {
-                if matches!(code.get(index + 1), Some(Instruction::CallSelf { argc: 1 })) {
-                    ops.push(H_CALL_SELF_FAST_SUB_IMM);
-                    args.push(encode_slot_imm(*slot, *imm));
-                    continue;
-                }
+            if let Instruction::LoadFastSubImm { slot, imm } = ins
+                && matches!(code.get(index + 1), Some(Instruction::CallSelf { argc: 1 }))
+            {
+                ops.push(H_CALL_SELF_FAST_SUB_IMM);
+                args.push(encode_slot_imm(*slot, *imm));
+                continue;
             }
             if let Instruction::LoadFastLtImm { slot, imm } = ins {
                 if let (Some(Instruction::GotoIfNot(target)), Some(Instruction::RetFast(_))) =
                     (code.get(index + 1), code.get(index + 2))
+                    && *target == index + 3
                 {
-                    if *target == index + 3 {
-                        ops.push(H_RET_FAST_IF_LT_IMM);
-                        args.push(encode_slot_imm(*slot, *imm));
-                        continue;
-                    }
+                    ops.push(H_RET_FAST_IF_LT_IMM);
+                    args.push(encode_slot_imm(*slot, *imm));
+                    continue;
                 }
                 if matches!(code.get(index + 1), Some(Instruction::GotoIfNot(_))) {
                     ops.push(H_GOTO_IF_NOT_FAST_LT_IMM);
@@ -136,12 +135,11 @@ impl HotCode {
                     Some(Instruction::LoadFastLtImm { .. }),
                     Some(Instruction::RetFast(return_slot)),
                 ) = (code.get(index.wrapping_sub(1)), code.get(index + 1))
+                    && *target == index + 2
                 {
-                    if *target == index + 2 {
-                        ops.push(H_COLD);
-                        args.push(*return_slot as i64);
-                        continue;
-                    }
+                    ops.push(H_COLD);
+                    args.push(*return_slot as i64);
+                    continue;
                 }
                 if matches!(
                     code.get(index.wrapping_sub(1)),
@@ -152,20 +150,19 @@ impl HotCode {
                     continue;
                 }
             }
-            if matches!(ins, Instruction::RetFast(_)) {
-                if let (
+            if matches!(ins, Instruction::RetFast(_))
+                && let (
                     Some(Instruction::LoadFastLtImm { .. }),
                     Some(Instruction::GotoIfNot(target)),
                 ) = (
                     code.get(index.wrapping_sub(2)),
                     code.get(index.wrapping_sub(1)),
-                ) {
-                    if *target == index + 1 {
-                        ops.push(H_COLD);
-                        args.push(0);
-                        continue;
-                    }
-                }
+                )
+                && *target == index + 1
+            {
+                ops.push(H_COLD);
+                args.push(0);
+                continue;
             }
             let (op, arg) = match ins {
                 Instruction::PushSmall(n) => (H_PUSH_SMALL, *n),

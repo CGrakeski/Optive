@@ -1,9 +1,9 @@
 //! `std.exceptions` 异常层级与链查询。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{DictMap, ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, submodule};
 
@@ -24,7 +24,7 @@ fn exc_bases(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "bases requires exception type name",
-            ))
+            ));
         }
     };
     Ok(match crate::exceptions::direct_base(vm, name) {
@@ -39,7 +39,7 @@ fn exc_chain(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "chain requires exception type name",
-            ))
+            ));
         }
     };
     let chain: Vec<Value> = crate::exceptions::inheritance_chain(vm, name)

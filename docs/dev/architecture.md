@@ -1,6 +1,6 @@
 # 总体架构
 
-Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`crates/python-abi` 定义宿主/后端共享的稳定 ABI，`crates/python` 实现 CPython 扩展后端。Python 互操作通过动态加载独立后端完成，主解释器不链接 `libpython`。
+Optive 是单仓库 Rust 工程（**Rust 2024 edition**）：根包 `optive` 提供解释器库与 CLI，`crates/python-abi` 定义宿主/后端共享的稳定 ABI，`crates/python` 实现 CPython 扩展后端。Python 互操作通过动态加载独立后端完成，主解释器不链接 `libpython`。
 
 ## 目录与模块职责
 

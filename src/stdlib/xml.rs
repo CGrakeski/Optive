@@ -1,9 +1,9 @@
 //! `std.xml` 解析、序列化与转义。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{DictMap, ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_text, submodule};
 
@@ -87,7 +87,7 @@ fn xml_value_to_string(v: &Value, depth: usize) -> Result<String> {
         _ => {
             return Err(crate::error::RuntimeError::value_err(
                 "xml.stringify: missing text field `tag`",
-            ))
+            ));
         }
     };
     if !xml_tag_is_valid(&tag) {

@@ -1,13 +1,13 @@
 //! Channel / Mutex / `RWMutex` / `WaitGroup` / Semaphore / Once / Barrier / Cond
 //! 构造与方法绑定。
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{
-    expect_i64, ChannelInner, IteratorKind, IteratorState, MutexInner, Num, StreamInner,
-    SyncGuardInner, SyncInner, Value,
+    ChannelInner, IteratorKind, IteratorState, MutexInner, Num, StreamInner, SyncGuardInner,
+    SyncInner, Value, expect_i64,
 };
-use crate::Result;
 
 /// 创建方法的辅助宏：克隆捕获变量并包装为具名 `Value::builtin`。
 /// `method!("send", cap, vm, |args| { ... })` 或 `method!(field, cap, vm, |args| { ... })`。
@@ -667,7 +667,7 @@ pub fn construct_channel(args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::type_err(
                 "Channel() takes 0 or 1 numeric capacity argument",
-            ))
+            ));
         }
     };
     Ok(Value::Channel(Shared::new(ChannelInner::new(capacity))))
@@ -690,7 +690,7 @@ pub fn construct_stream(args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::type_err(
                 "Stream() takes 0 or 1 numeric capacity argument",
-            ))
+            ));
         }
     };
     Ok(Value::Stream(Shared::new(StreamInner::Channel(
@@ -740,7 +740,7 @@ pub fn construct_waitgroup(args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::type_err(
                 "WaitGroup() takes 0 or 1 numeric argument",
-            ))
+            ));
         }
     };
     if count < 0 {
@@ -917,7 +917,7 @@ pub fn poll_deadline_ready(deadline: &Value) -> Result<bool> {
         _ => {
             return Err(RuntimeError::type_err(
                 "select sleep deadline expects num milliseconds",
-            ))
+            ));
         }
     };
     let now_ms = std::time::SystemTime::now()

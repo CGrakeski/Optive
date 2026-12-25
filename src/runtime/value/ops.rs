@@ -81,9 +81,9 @@ impl Value {
         name: impl Into<Arc<str>>,
         f: impl Fn(&mut crate::vm::Vm, &[Value]) -> Result<Value> + Send + Sync + 'static,
         keyword_f: impl Fn(&mut crate::vm::Vm, &[Value], &DictMap) -> Result<Value>
-            + Send
-            + Sync
-            + 'static,
+        + Send
+        + Sync
+        + 'static,
     ) -> Self {
         Self::Builtin(Arc::new(BuiltinObject {
             name: name.into(),

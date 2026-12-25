@@ -200,15 +200,15 @@ impl LineHighlightCache {
         };
         {
             let guard = self.inner.borrow();
-            if let Some((src, painted)) = guard.as_ref() {
-                if src == line {
-                    let mut painted = painted.clone();
-                    if trailing != Style::None {
-                        painted.push_str(ansi_prefix(trailing));
-                    }
-                    self.terminal_style.set(trailing);
-                    return Cow::Owned(painted);
+            if let Some((src, painted)) = guard.as_ref()
+                && src == line
+            {
+                let mut painted = painted.clone();
+                if trailing != Style::None {
+                    painted.push_str(ansi_prefix(trailing));
                 }
+                self.terminal_style.set(trailing);
+                return Cow::Owned(painted);
             }
         }
         let painted = highlight_tive_line(line);

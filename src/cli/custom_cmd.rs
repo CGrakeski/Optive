@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use crate::cli::error::usage;
 use crate::cli::manifest::find_project;
 use optive::custom::{
-    self, build_active_from_ids, custom_dir, list_installed_ids, load_pack_dir, load_pack_staging,
-    parse_use_list, read_global_use, read_project_use, set_active_pack, write_global_use,
-    write_project_use, CliMsg, Diag, GLOBAL_CONFIG_FILE, PROJECT_CUSTOM_FILE,
+    self, CliMsg, Diag, GLOBAL_CONFIG_FILE, PROJECT_CUSTOM_FILE, build_active_from_ids, custom_dir,
+    list_installed_ids, load_pack_dir, load_pack_staging, parse_use_list, read_global_use,
+    read_project_use, set_active_pack, write_global_use, write_project_use,
 };
 
 fn t(msg: CliMsg) -> String {
@@ -71,15 +71,15 @@ fn cmd_show() {
         |p| p.join(GLOBAL_CONFIG_FILE),
     );
     println!("Global: {}", g.display());
-    if let Ok(ids) = read_global_use() {
-        if !ids.is_empty() {
-            println!("  use = {ids:?}");
-        }
+    if let Ok(ids) = read_global_use()
+        && !ids.is_empty()
+    {
+        println!("  use = {ids:?}");
     }
-    if let Ok(s) = std::env::var("OPTIVE_CUSTOM") {
-        if !s.trim().is_empty() {
-            println!("OPTIVE_CUSTOM: {s}");
-        }
+    if let Ok(s) = std::env::var("OPTIVE_CUSTOM")
+        && !s.trim().is_empty()
+    {
+        println!("OPTIVE_CUSTOM: {s}");
     }
 }
 

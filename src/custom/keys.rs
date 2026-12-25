@@ -182,19 +182,29 @@ impl CliMsg {
             Self::HelpUsageHeader => "Usage:",
             Self::HelpRepl => "  Optive                         Start interactive REPL",
             Self::HelpRunScript => "  Optive <script.tive>           Run a script",
-            Self::HelpRunCode => "  Optive -c <code>               Run code from argument (multi-line OK)",
+            Self::HelpRunCode => {
+                "  Optive -c <code>               Run code from argument (multi-line OK)"
+            }
             Self::HelpNew => "  Optive new <ProjectName>       Create a new project",
-            Self::HelpInit => "  Optive init                    Initialize the empty current directory",
-            Self::HelpRun => "  Optive run [path] [-- args...]   Ensure deps (strict lock) + run entry",
+            Self::HelpInit => {
+                "  Optive init                    Initialize the empty current directory"
+            }
+            Self::HelpRun => {
+                "  Optive run [path] [-- args...]   Ensure deps (strict lock) + run entry"
+            }
             Self::HelpUp => "  Optive up [path] [-- args...]    update + run",
             Self::HelpAdd => "  Optive add <url|pack[@ver]>    Add git or index pack dependency",
             Self::HelpSearch => "  Optive search [query]          Search pack names in the index",
             Self::HelpRemove => "  Optive remove <name>           Remove dependency",
             Self::HelpUpdate => "  Optive update [name] [--dry-run] [-v]",
-            Self::HelpPublish => "  Optive publish <version>       Tag HEAD (vX.Y.Z) and optional push",
+            Self::HelpPublish => {
+                "  Optive publish <version>       Tag HEAD (vX.Y.Z) and optional push"
+            }
             Self::HelpCache => "  Optive cache gc [--dry-run]    Remove orphan packs",
             Self::HelpDeps => "  Optive deps [-v]               List project dependencies",
-            Self::HelpDepsDoctor => "  Optive deps doctor [-v]        Diagnose deps / lock / orphans",
+            Self::HelpDepsDoctor => {
+                "  Optive deps doctor [-v]        Diagnose deps / lock / orphans"
+            }
             Self::HelpEnv => "  Optive env                     Print OPTIVE_HOME and paths",
             Self::HelpChange => "  Optive change track_latest=...   Toggle tip-following (warns)",
             Self::HelpFmt => "  Optive fmt [path] [--check] [-o|--out]  Format a file or project",
@@ -202,17 +212,27 @@ impl CliMsg {
             Self::HelpTest => {
                 "  Optive test [path] [--cover] [--filter P] [--jobs N] [--junit F] [--lcov F] [--cobertura F] [--cover-min N] [-- args...]"
             }
-            Self::HelpCheck => {
-                "  Optive check [path] [options]   Project static analysis (no VM)"
+            Self::HelpCheck => "  Optive check [path] [options]   Project static analysis (no VM)",
+            Self::HelpLsp => {
+                "  Optive lsp                     Language server (diagnostics, rename, tokens)"
             }
-            Self::HelpLsp => "  Optive lsp                     Language server (diagnostics, rename, tokens)",
-            Self::HelpDap => "  Optive dap                     Debug adapter (stdio DAP; breakpoints / fibers)",
-            Self::HelpIndex => "  Optive index sync              Fetch the package index (default: GitHub Optindex)",
+            Self::HelpDap => {
+                "  Optive dap                     Debug adapter (stdio DAP; breakpoints / fibers)"
+            }
+            Self::HelpIndex => {
+                "  Optive index sync              Fetch the package index (default: GitHub Optindex)"
+            }
             Self::HelpIndexChange => "  Optive index change <url>      Set index git remote + sync",
             Self::HelpCustom => "  Optive custom ...                Manage customization packs",
-            Self::HelpCapsHeader => "Runtime capability flags (apply to run / up / debug / test / <script> / -c):",
-            Self::HelpQuiet => "  --quiet                  Silence Project / Running status lines (stderr)",
-            Self::HelpSandbox => "  --sandbox[=DIR]          No network, no env, no FFI; fs limited to DIR (default: cwd)",
+            Self::HelpCapsHeader => {
+                "Runtime capability flags (apply to run / up / debug / test / <script> / -c):"
+            }
+            Self::HelpQuiet => {
+                "  --quiet                  Silence Project / Running status lines (stderr)"
+            }
+            Self::HelpSandbox => {
+                "  --sandbox[=DIR]          No network, no env, no FFI; fs limited to DIR (default: cwd)"
+            }
             Self::HelpNoNetwork => "  --no-network            Disable std.http / std.net",
             Self::HelpNoFfi => {
                 "  --no-ffi                Disable C.frompath / extern (not with --allow-ffi)"
@@ -220,9 +240,15 @@ impl CliMsg {
             Self::HelpAllowFfi => {
                 "  --allow-ffi             Permit FFI (not with --no-ffi; does not change filesystem sandboxing)"
             }
-            Self::HelpAllowPath => "  --allow-path DIR         Allow fs access under DIR (repeatable; combines with --sandbox)",
-            Self::HelpTrustDeps => "  --trust-deps             Let dependencies inherit host capabilities",
-            Self::HelpAllowDepNetwork => "  --allow-dep-network      Allow network from dependency code",
+            Self::HelpAllowPath => {
+                "  --allow-path DIR         Allow fs access under DIR (repeatable; combines with --sandbox)"
+            }
+            Self::HelpTrustDeps => {
+                "  --trust-deps             Let dependencies inherit host capabilities"
+            }
+            Self::HelpAllowDepNetwork => {
+                "  --allow-dep-network      Allow network from dependency code"
+            }
             Self::HelpAllowDepEnv => "  --allow-dep-env          Allow env from dependency code",
             Self::HelpAllowDepProcess => {
                 "  --allow-dep-process      Allow std.os.run/capture from dependency code"
@@ -231,13 +257,27 @@ impl CliMsg {
             Self::HelpH => "  Optive -h, --help              Show this help",
             Self::HelpV => "  Optive -V, --version           Show version",
             Self::HelpEnvHeader => "Env:",
-            Self::HelpOptiveHome => "  OPTIVE_HOME              Global pack/ + index.db + index.url root",
-            Self::HelpLocalDeps => "  OPTIVE_USE_LOCAL_DEPS=1  Debug: install into project deps/ (unmarked dirs need OPTIVE_ALLOW_UNVERIFIED_FIXTURE=1)",
-            Self::HelpOptiveCustomEnv => "  OPTIVE_CUSTOM=a,b        Override active customization packs",
-            Self::HelpOptiveIndexUrl => "  OPTIVE_INDEX_URL         Override package index git remote (default: github.com/CGrakeski/Optindex)",
-            Self::HelpOptiveIndexPin => "  OPTIVE_INDEX_PIN         Require index HEAD to equal this full commit id",
-            Self::HelpOptiveIndexPolicy => "  OPTIVE_INDEX_POLICY      Index trust: off (default), signed, or strict",
-            Self::HelpFiles => "Files: Optive.toml, Optive.lock, Optive.cache, .optive/bc (bytecode), Custom.toml",
+            Self::HelpOptiveHome => {
+                "  OPTIVE_HOME              Global pack/ + index.db + index.url root"
+            }
+            Self::HelpLocalDeps => {
+                "  OPTIVE_USE_LOCAL_DEPS=1  Debug: install into project deps/ (unmarked dirs need OPTIVE_ALLOW_UNVERIFIED_FIXTURE=1)"
+            }
+            Self::HelpOptiveCustomEnv => {
+                "  OPTIVE_CUSTOM=a,b        Override active customization packs"
+            }
+            Self::HelpOptiveIndexUrl => {
+                "  OPTIVE_INDEX_URL         Override package index git remote (default: github.com/CGrakeski/Optindex)"
+            }
+            Self::HelpOptiveIndexPin => {
+                "  OPTIVE_INDEX_PIN         Require index HEAD to equal this full commit id"
+            }
+            Self::HelpOptiveIndexPolicy => {
+                "  OPTIVE_INDEX_POLICY      Index trust: off (default), signed, or strict"
+            }
+            Self::HelpFiles => {
+                "Files: Optive.toml, Optive.lock, Optive.cache, .optive/bc (bytecode), Custom.toml"
+            }
             Self::CustomChanging => "Changing...",
             Self::CustomDone => "Done.",
             Self::CustomAdded => "Added Custom Pack:",

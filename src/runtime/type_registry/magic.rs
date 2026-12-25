@@ -1,9 +1,9 @@
 //! 原始类型 magic（方法表操作数）与 printf 风格 `%` 字符串格式化。
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::value::{Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::primitive::value_primitive_type;
 
@@ -50,7 +50,7 @@ pub(super) fn primitive_len_of(v: &Value) -> Result<Value> {
             return Err(RuntimeError::type_err(format!(
                 "object of type '{}' has no __len__",
                 other.type_name()
-            )))
+            )));
         }
     };
     Ok(Value::Num(Num::Small(n as i64)))

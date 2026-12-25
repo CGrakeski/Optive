@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::Result;
 use crate::builtins;
 use crate::error::RuntimeError;
 use crate::exceptions;
@@ -12,11 +13,10 @@ use crate::traceback;
 use crate::type_registry;
 use crate::types::{self, type_value_display};
 use crate::value::{
-    compare_values, values_identical, BuiltinFn, ChannelInner, DictMap, DispatchTable, FrozenValue,
-    GeneratorTryFrame, IteratorKind, IteratorState, LocalConstState, ModuleObject, MutexInner, Num,
-    TaskInner, TaskState, Value, ValueKey,
+    BuiltinFn, ChannelInner, DictMap, DispatchTable, FrozenValue, GeneratorTryFrame, IteratorKind,
+    IteratorState, LocalConstState, ModuleObject, MutexInner, Num, TaskInner, TaskState, Value,
+    ValueKey, compare_values, values_identical,
 };
-use crate::Result;
 
 use crate::scheduler::{self, MnScheduler};
 use crate::shared::{Shared, SharedMap, SharedTable, SyncCell};
@@ -172,7 +172,7 @@ enum JitHeavyOutcome {
 
 /// 解释器栈槽 → [crate::jit::values] 内联值；堆值返回 `None`（不能进入 JIT）。
 fn stackval_to_jitval(sv: &StackVal) -> Option<u64> {
-    use crate::jit::values::{encode_bool, encode_int, JIT_NONE};
+    use crate::jit::values::{JIT_NONE, encode_bool, encode_int};
     match sv {
         StackVal::Empty => Some(JIT_NONE),
         StackVal::Bool(b) => Some(encode_bool(*b)),
@@ -183,7 +183,7 @@ fn stackval_to_jitval(sv: &StackVal) -> Option<u64> {
 
 /// [crate::jit::values] 内联值 → 解释器栈槽；非法编码返回 `None`。
 fn jitval_to_stackval(v: u64) -> Option<StackVal> {
-    use crate::jit::values::{decode_int, is_int, JIT_FALSE, JIT_NONE, JIT_TRUE};
+    use crate::jit::values::{JIT_FALSE, JIT_NONE, JIT_TRUE, decode_int, is_int};
     if is_int(v) {
         return Some(StackVal::Int(decode_int(v)));
     }
@@ -1281,13 +1281,14 @@ impl Vm {
             return;
         }
         // STW 失败后冷却：避免 tracked_count 仍超阈时反复打满 begin_stw 超时。
-        if let Some(until) = self.gc_auto_cooldown_until {
-            if std::time::Instant::now() < until && count <= self.gc_auto_cooldown_hold_count {
-                if requested {
-                    self.mn.request_gc();
-                }
-                return;
+        if let Some(until) = self.gc_auto_cooldown_until
+            && std::time::Instant::now() < until
+            && count <= self.gc_auto_cooldown_hold_count
+        {
+            if requested {
+                self.mn.request_gc();
             }
+            return;
         }
         self.gc_collect();
     }
@@ -1522,8 +1523,8 @@ impl Vm {
         for env in self.jit.frame_envs.iter().flatten() {
             worklist.extend(env.globals.borrow().values().cloned());
         }
-        if let Some(gen) = &self.active_generator {
-            worklist.push(Value::Iterator(gen.clone()));
+        if let Some(generator) = &self.active_generator {
+            worklist.push(Value::Iterator(generator.clone()));
         }
         if let Some(v) = &self.pending_gen_yield {
             worklist.push(v.clone());

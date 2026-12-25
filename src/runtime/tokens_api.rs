@@ -3,7 +3,7 @@
 
 use crate::error::RuntimeError;
 use crate::frontend::lexer::{is_ident_continue, is_ident_start};
-use crate::frontend::token::{keyword_or_ident, Token, TokenKind};
+use crate::frontend::token::{Token, TokenKind, keyword_or_ident};
 use crate::value::{Num, Value};
 use std::sync::Arc;
 
@@ -112,7 +112,7 @@ pub fn num(vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
             return Err(err(format!(
                 "std.tokens.num: 需要 num，收到 {}",
                 other.type_name()
-            )))
+            )));
         }
     };
     Ok(gen_token(TokenKind::NumLiteral, format!("{n}")))

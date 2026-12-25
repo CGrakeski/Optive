@@ -570,10 +570,10 @@ impl JitIr {
                 ));
             }
             for inst in &block.insts {
-                if let Some(def) = inst.def() {
-                    if def.0 >= self.reg_count {
-                        return Err(format!("{} defines out-of-range {def}", block.id));
-                    }
+                if let Some(def) = inst.def()
+                    && def.0 >= self.reg_count
+                {
+                    return Err(format!("{} defines out-of-range {def}", block.id));
                 }
                 let mut error = None;
                 inst.for_each_use(|reg| {
@@ -584,18 +584,18 @@ impl JitIr {
                 if let Some(error) = error {
                     return Err(error);
                 }
-                if let Some(bail) = inst.bailout() {
-                    if bail.0 as usize >= self.deopts.len() {
-                        return Err(format!("{} references unknown {bail}", block.id));
-                    }
+                if let Some(bail) = inst.bailout()
+                    && bail.0 as usize >= self.deopts.len()
+                {
+                    return Err(format!("{} references unknown {bail}", block.id));
                 }
-                if let IrInst::LoadSlot { slot, .. } | IrInst::StoreSlot { slot, .. } = inst {
-                    if *slot >= slot_limit {
-                        return Err(format!(
-                            "{} slot {slot} out of range (limit {slot_limit})",
-                            block.id
-                        ));
-                    }
+                if let IrInst::LoadSlot { slot, .. } | IrInst::StoreSlot { slot, .. } = inst
+                    && *slot >= slot_limit
+                {
+                    return Err(format!(
+                        "{} slot {slot} out of range (limit {slot_limit})",
+                        block.id
+                    ));
                 }
             }
             let mut use_error = None;
@@ -607,10 +607,10 @@ impl JitIr {
             if let Some(error) = use_error {
                 return Err(error);
             }
-            if let Terminator::Bailout(bail) = &block.terminator {
-                if bail.0 as usize >= self.deopts.len() {
-                    return Err(format!("{} references unknown {bail}", block.id));
-                }
+            if let Terminator::Bailout(bail) = &block.terminator
+                && bail.0 as usize >= self.deopts.len()
+            {
+                return Err(format!("{} references unknown {bail}", block.id));
             }
             for target in block.terminator.block_targets() {
                 if self.block(target).is_none() {

@@ -470,10 +470,12 @@ impl Vm {
         argc: usize,
     ) -> u64 {
         use crate::jit::values::JitCallTarget;
-        if let Some((fid, cached_kind, cached_argc, ptr)) = self.jit.last_target {
-            if fid == compiled.func_id && cached_kind == kind && cached_argc == argc as u64 {
-                return ptr;
-            }
+        if let Some((fid, cached_kind, cached_argc, ptr)) = self.jit.last_target
+            && fid == compiled.func_id
+            && cached_kind == kind
+            && cached_argc == argc as u64
+        {
+            return ptr;
         }
         let target = JitCallTarget {
             entry: compiled.entry as usize as u64,
@@ -1194,7 +1196,7 @@ impl Vm {
         argc: usize,
     ) -> u64 {
         use crate::jit::values::{
-            JitCallTarget, JIT_CALL_IC_SIZE, JIT_FRAME_GLOBAL_HEAVY, JIT_FRAME_GLOBAL_LIGHT,
+            JIT_CALL_IC_SIZE, JIT_FRAME_GLOBAL_HEAVY, JIT_FRAME_GLOBAL_LIGHT, JitCallTarget,
         };
         self.jit.ic_misses = self.jit.ic_misses.saturating_add(1);
         let depth = unsafe { (*ctx).depth as usize };

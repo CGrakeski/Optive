@@ -978,9 +978,11 @@ variant Outcome {
         assert!(top_level.iter().any(|m| m.contains("yield is only valid")));
 
         let deferred = msgs("func f() { defer { return 1 } }\n");
-        assert!(deferred
-            .iter()
-            .any(|m| m.contains("cannot leave a defer body")));
+        assert!(
+            deferred
+                .iter()
+                .any(|m| m.contains("cannot leave a defer body"))
+        );
     }
 
     #[test]
@@ -988,17 +990,21 @@ variant Outcome {
         let import_program = Parser::parse("import \"definitely_missing.tive\" as m\nprint(m)\n")
             .expect("parse import");
         let import_diags = analyze_in(&import_program, "file:///tmp/main.tive", &HashMap::new());
-        assert!(import_diags
-            .iter()
-            .any(|(_, _, m)| m.contains("cannot resolve module")));
+        assert!(
+            import_diags
+                .iter()
+                .any(|(_, _, m)| m.contains("cannot resolve module"))
+        );
 
         let use_program =
             Parser::parse("use \"definitely_missing.tive\".{ value }\nprint(value)\n")
                 .expect("parse use");
         let use_diags = analyze_in(&use_program, "file:///tmp/main.tive", &HashMap::new());
-        assert!(use_diags
-            .iter()
-            .any(|(_, _, m)| m.contains("cannot resolve module")));
+        assert!(
+            use_diags
+                .iter()
+                .any(|(_, _, m)| m.contains("cannot resolve module"))
+        );
     }
 
     #[test]

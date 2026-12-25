@@ -32,17 +32,17 @@ fn build_sleep_dll() -> PathBuf {
 use std::thread;
 use std::time::Duration;
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn sleep_ms_a(ms: u32) {
     thread::sleep(Duration::from_millis(ms as u64));
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn sleep_ms_b(ms: u32) {
     thread::sleep(Duration::from_millis(ms as u64));
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn sleep_ms(ms: u32) {
     thread::sleep(Duration::from_millis(ms as u64));
 }

@@ -10,10 +10,10 @@
 
 use num_bigint::BigInt;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::value::Value;
 use crate::vm::Vm;
-use crate::Result;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Align {
@@ -329,11 +329,7 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
                         )
                     })?;
                     let s = int_core(&i, &spec);
-                    if spec.group {
-                        group_thousands(&s)
-                    } else {
-                        s
-                    }
+                    if spec.group { group_thousands(&s) } else { s }
                 }
                 Some(t @ ('x' | 'X' | 'o' | 'b')) => {
                     let i = n.to_integer_bigint().ok_or_else(|| {
@@ -344,7 +340,7 @@ pub(crate) fn format_value_with_spec(v: &Value, spec_text: &str) -> Result<Strin
                     })?;
                     int_core(&i, &spec)
                 }
-                Some('f' | 'e' | 'g') => {
+                Some('e'..='g') => {
                     let x = n
                         .to_f64_checked()
                         .map_err(|_| spec_err(spec_text, "value out of float range"))?;

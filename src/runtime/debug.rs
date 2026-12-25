@@ -6,10 +6,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::value::{TaskInner, TaskState, Value};
 use crate::vm::{ErrorStackFrame, Vm};
-use crate::Result;
 
 use crate::shared::Shared;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,10 +251,12 @@ pub fn should_pause(vm: &mut Vm, state: &mut DebugState) -> bool {
     let func_name = vm.debug_current_func_name();
 
     // 同一指令不重断
-    if let Some((lf, ll, lp)) = &state.last_stop {
-        if *lf == file && *ll == line && *lp == pc {
-            return false;
-        }
+    if let Some((lf, ll, lp)) = &state.last_stop
+        && *lf == file
+        && *ll == line
+        && *lp == pc
+    {
+        return false;
     }
 
     // 离开上次停下的行 → 解除行断点抑制（让循环下一轮能再断）
@@ -265,12 +267,11 @@ pub fn should_pause(vm: &mut Vm, state: &mut DebugState) -> bool {
         }
     }
     // 也用 last_visited 兜底：只要执行过别的行就解除
-    if let Some((vf, vl)) = &state.last_visited {
-        if let Some((sf, sl)) = &state.bp_skip_line {
-            if *sf != *vf || *sl != *vl {
-                state.bp_skip_line = None;
-            }
-        }
+    if let Some((vf, vl)) = &state.last_visited
+        && let Some((sf, sl)) = &state.bp_skip_line
+        && (*sf != *vf || *sl != *vl)
+    {
+        state.bp_skip_line = None;
     }
     state.last_visited = Some((file.clone(), line));
 
@@ -323,57 +324,56 @@ pub fn should_pause(vm: &mut Vm, state: &mut DebugState) -> bool {
         }
 
         // 3) 行断点：条件 / 日志
-        if let Some(bp) = find_line_bp(state, &file, line) {
-            if state.bp_skip_line.is_none() {
-                let cond = bp.condition.clone();
-                let log = bp.log.clone();
-                if let Some(log_expr) = log {
-                    match eval_in_paused_vm(vm, &log_expr) {
-                        Ok(v) => println!("[blog {}:{}] {}", file, line, v.display_string()),
-                        Err(e) => println!("[blog {}:{}] error: {}", file, line, e.message()),
-                    }
-                    // 纯日志断点：打印后继续（若同时有条件则仍可停）
-                    if cond.is_none() {
-                        state.bp_skip_line = Some((file.clone(), line));
-                        state.last_func_name = func_name;
-                        return false;
-                    }
+        if let Some(bp) = find_line_bp(state, &file, line)
+            && state.bp_skip_line.is_none()
+        {
+            let cond = bp.condition.clone();
+            let log = bp.log.clone();
+            if let Some(log_expr) = log {
+                match eval_in_paused_vm(vm, &log_expr) {
+                    Ok(v) => println!("[blog {}:{}] {}", file, line, v.display_string()),
+                    Err(e) => println!("[blog {}:{}] error: {}", file, line, e.message()),
                 }
-                let cond_ok = if let Some(c) = cond {
-                    match eval_in_paused_vm(vm, &c) {
-                        Ok(v) => v.is_truthy(),
-                        Err(e) => {
-                            println!("[break {}:{}] condition error: {}", file, line, e.message());
-                            false
-                        }
-                    }
-                } else {
-                    true
-                };
-                if cond_ok {
-                    state.stop_reason = Some(StopReason::Breakpoint);
+                // 纯日志断点：打印后继续（若同时有条件则仍可停）
+                if cond.is_none() {
                     state.bp_skip_line = Some((file.clone(), line));
                     state.last_func_name = func_name;
-                    return true;
+                    return false;
                 }
+            }
+            let cond_ok = if let Some(c) = cond {
+                match eval_in_paused_vm(vm, &c) {
+                    Ok(v) => v.is_truthy(),
+                    Err(e) => {
+                        println!("[break {}:{}] condition error: {}", file, line, e.message());
+                        false
+                    }
+                }
+            } else {
+                true
+            };
+            if cond_ok {
+                state.stop_reason = Some(StopReason::Breakpoint);
+                state.bp_skip_line = Some((file.clone(), line));
+                state.last_func_name = func_name;
+                return true;
             }
         }
 
         // 4) 函数断点：刚进入匹配函数时停一次
-        if entered_func && state.armed_func_bp.is_none() {
-            if let Some(name) = &func_name {
-                if let Some(bp) = state
-                    .function_breakpoints
-                    .iter()
-                    .find(|bp| func_bp_matches(bp, name))
-                    .cloned()
-                {
-                    state.armed_func_bp = Some(bp);
-                    state.stop_reason = Some(StopReason::Breakpoint);
-                    state.last_func_name.clone_from(&func_name);
-                    return true;
-                }
-            }
+        if entered_func
+            && state.armed_func_bp.is_none()
+            && let Some(name) = &func_name
+            && let Some(bp) = state
+                .function_breakpoints
+                .iter()
+                .find(|bp| func_bp_matches(bp, name))
+                .cloned()
+        {
+            state.armed_func_bp = Some(bp);
+            state.stop_reason = Some(StopReason::Breakpoint);
+            state.last_func_name.clone_from(&func_name);
+            return true;
         }
     }
 

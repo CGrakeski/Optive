@@ -29,7 +29,10 @@ use optive::vm::Vm;
 
 fn main() {
     // 避免 make_cycles 中途触发 auto-gc，保证 cleared ≈ heap。
-    env::set_var("OPTIVE_GC_THRESHOLD", "100000000");
+    // SAFETY: this standalone benchmark sets its process environment before spawning its VM.
+    unsafe {
+        env::set_var("OPTIVE_GC_THRESHOLD", "100000000");
+    }
 
     let mode = GcMode::from_env();
     let with_load = env::args().any(|a| a == "--load");

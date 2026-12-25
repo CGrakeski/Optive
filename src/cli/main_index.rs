@@ -135,21 +135,30 @@ mod tests {
             std::env::temp_dir().join(format!("optive_index_url_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
-        std::env::set_var("OPTIVE_HOME", &tmp);
-        std::env::remove_var("OPTIVE_INDEX_URL");
+        // SAFETY: serialized by ENV_LOCK; restores all overrides before returning.
+        unsafe {
+            std::env::set_var("OPTIVE_HOME", &tmp);
+            std::env::remove_var("OPTIVE_INDEX_URL");
+        }
 
         set_index_url("https://example.com/optindex.git").unwrap();
         let (url, source) = resolve_index_url().unwrap();
         assert_eq!(url, "https://example.com/optindex.git");
         assert_eq!(source, IndexUrlSource::File);
 
-        std::env::set_var("OPTIVE_INDEX_URL", "file:///tmp/other-index");
+        // SAFETY: serialized by ENV_LOCK.
+        unsafe {
+            std::env::set_var("OPTIVE_INDEX_URL", "file:///tmp/other-index");
+        }
         let (url, source) = resolve_index_url().unwrap();
         assert_eq!(url, "file:///tmp/other-index");
         assert_eq!(source, IndexUrlSource::Env);
 
-        std::env::remove_var("OPTIVE_INDEX_URL");
-        std::env::remove_var("OPTIVE_HOME");
+        // SAFETY: cleanup for the variables above.
+        unsafe {
+            std::env::remove_var("OPTIVE_INDEX_URL");
+            std::env::remove_var("OPTIVE_HOME");
+        }
         let _ = fs::remove_dir_all(&tmp);
     }
 
@@ -160,14 +169,20 @@ mod tests {
             std::env::temp_dir().join(format!("optive_index_url_default_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
-        std::env::set_var("OPTIVE_HOME", &tmp);
-        std::env::remove_var("OPTIVE_INDEX_URL");
+        // SAFETY: serialized by ENV_LOCK; restores all overrides before returning.
+        unsafe {
+            std::env::set_var("OPTIVE_HOME", &tmp);
+            std::env::remove_var("OPTIVE_INDEX_URL");
+        }
 
         let (url, src) = resolve_index_url().unwrap();
         assert_eq!(url, DEFAULT_INDEX_URL);
         assert_eq!(src, IndexUrlSource::Default);
 
-        std::env::remove_var("OPTIVE_HOME");
+        // SAFETY: cleanup for the variable above.
+        unsafe {
+            std::env::remove_var("OPTIVE_HOME");
+        }
         let _ = fs::remove_dir_all(&tmp);
     }
 

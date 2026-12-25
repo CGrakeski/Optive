@@ -309,11 +309,11 @@ fn patch_pushes(
         match ins {
             Instruction::Push(Value::Function(f)) => {
                 if f.source.is_some() {
-                    if let Some(u) = functions.get(&f.name) {
-                        if !Arc::ptr_eq(f, u) {
-                            *ins = Instruction::Push(Value::Function(u.clone()));
-                            changed = true;
-                        }
+                    if let Some(u) = functions.get(&f.name)
+                        && !Arc::ptr_eq(f, u)
+                    {
+                        *ins = Instruction::Push(Value::Function(u.clone()));
+                        changed = true;
                     }
                     continue;
                 }

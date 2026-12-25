@@ -205,10 +205,11 @@ fn yaml_parse() {
     let v = value("std.yaml.parse(\"x: 1\")");
     match v {
         Value::Dict(d) => {
-            assert!(d
-                .borrow()
-                .get(&optive::value::ValueKey::Text("x".into()))
-                .is_some());
+            assert!(
+                d.borrow()
+                    .get(&optive::value::ValueKey::Text("x".into()))
+                    .is_some()
+            );
         }
         other => panic!("{}", other.display_string()),
     }

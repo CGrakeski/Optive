@@ -120,9 +120,10 @@ fn trusted_dependency_still_cannot_write_its_source() {
     let err = dep
         .write("test write", temp.path().join("changed.tive"), "no")
         .unwrap_err();
-    assert!(err
-        .to_string()
-        .contains("installed package source is immutable"));
+    assert!(
+        err.to_string()
+            .contains("installed package source is immutable")
+    );
 }
 
 #[test]

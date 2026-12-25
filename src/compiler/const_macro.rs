@@ -206,27 +206,27 @@ fn expand_stmt_list(ctx: &mut Expander<'_>, stmts: &mut Vec<LocatedStmt>) -> Res
         // 语句位置的宏调用（splice 需要列表级访问）。
         let line = stmts[i].line;
         let column = stmts[i].column;
-        if let Stmt::Expr(expr) = &mut stmts[i].stmt {
-            if let ExprKind::MacroCall { name, tokens, .. } = &expr.kind {
-                // 只展开 const macro；运行期宏调用留给 codegen 的 eval 路径。
-                if ctx.funcs.contains_key(name) {
-                    let product = ctx.expand_call(name, tokens, line, column)?;
-                    match product {
-                        MacroProduct::Expr(e) => {
-                            stmts[i].stmt = Stmt::Expr(e);
-                        }
-                        MacroProduct::Stmt(s) => {
-                            stmts[i].stmt = *s;
-                        }
-                        MacroProduct::Block(b) => {
-                            // 语句块产物：原地 splice；continue 让 splice 后的
-                            // 当前位重新处理（产物仍可能含 const 调用）。
-                            let tail = stmts.split_off(i + 1);
-                            stmts.pop();
-                            stmts.extend(b);
-                            stmts.extend(tail);
-                            continue;
-                        }
+        if let Stmt::Expr(expr) = &mut stmts[i].stmt
+            && let ExprKind::MacroCall { name, tokens, .. } = &expr.kind
+        {
+            // 只展开 const macro；运行期宏调用留给 codegen 的 eval 路径。
+            if ctx.funcs.contains_key(name) {
+                let product = ctx.expand_call(name, tokens, line, column)?;
+                match product {
+                    MacroProduct::Expr(e) => {
+                        stmts[i].stmt = Stmt::Expr(e);
+                    }
+                    MacroProduct::Stmt(s) => {
+                        stmts[i].stmt = *s;
+                    }
+                    MacroProduct::Block(b) => {
+                        // 语句块产物：原地 splice；continue 让 splice 后的
+                        // 当前位重新处理（产物仍可能含 const 调用）。
+                        let tail = stmts.split_off(i + 1);
+                        stmts.pop();
+                        stmts.extend(b);
+                        stmts.extend(tail);
+                        continue;
                     }
                 }
             }
@@ -444,14 +444,14 @@ fn expand_expr(ctx: &mut Expander<'_>, expr: &mut Expr) -> Result<()> {
                 },
                 MacroProduct::Block(b) => {
                     // quote 模板总是产 Block 语法：单表达式块在表达式位置解包。
-                    if b.len() == 1 {
-                        if let Stmt::Expr(inner) = &b[0].stmt {
-                            let mut inner = inner.clone();
-                            expand_expr(ctx, &mut inner)?;
-                            expr.kind = inner.kind;
-                            expr.loc = inner.loc;
-                            return Ok(());
-                        }
+                    if b.len() == 1
+                        && let Stmt::Expr(inner) = &b[0].stmt
+                    {
+                        let mut inner = inner.clone();
+                        expand_expr(ctx, &mut inner)?;
+                        expr.kind = inner.kind;
+                        expr.loc = inner.loc;
+                        return Ok(());
                     }
                     return Err(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
                 }

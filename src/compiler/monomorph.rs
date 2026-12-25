@@ -65,10 +65,12 @@ pub fn infer_type_args_from_arg_exprs(
             inferred.insert(tp, ty);
         }
     }
-    if inferred.is_empty() && type_params.len() == 1 && !args.is_empty() {
-        if let Some(ty) = infer_arg(&args[0].value) {
-            inferred.insert(type_params[0].0.clone(), ty);
-        }
+    if inferred.is_empty()
+        && type_params.len() == 1
+        && !args.is_empty()
+        && let Some(ty) = infer_arg(&args[0].value)
+    {
+        inferred.insert(type_params[0].0.clone(), ty);
     }
     let mut out = Vec::with_capacity(type_params.len());
     for (name, _) in type_params {
@@ -162,15 +164,13 @@ struct TypeNames<'a>(&'a HashMap<String, String>);
 
 impl VisitMut for TypeNames<'_> {
     fn expr(&mut self, expr: &mut Expr) {
-        if let ExprKind::Member { object, field } = &expr.kind {
-            if field == "__name__" {
-                if let ExprKind::Var(name) = &object.kind {
-                    if let Some(replacement) = self.0.get(name) {
-                        expr.kind = ExprKind::String(replacement.clone());
-                        return;
-                    }
-                }
-            }
+        if let ExprKind::Member { object, field } = &expr.kind
+            && field == "__name__"
+            && let ExprKind::Var(name) = &object.kind
+            && let Some(replacement) = self.0.get(name)
+        {
+            expr.kind = ExprKind::String(replacement.clone());
+            return;
         }
         if let ExprKind::Var(name) = &mut expr.kind {
             if let Some(replacement) = self.0.get(name) {

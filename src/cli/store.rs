@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
 use super::git_ops;
@@ -132,14 +132,13 @@ impl Store {
             "ALTER TABLE packs ADD COLUMN tree_id TEXT",
             "ALTER TABLE packs ADD COLUMN content_digest TEXT",
         ] {
-            if let Err(err) = conn.execute(sql, []) {
-                if !err
+            if let Err(err) = conn.execute(sql, [])
+                && !err
                     .to_string()
                     .to_ascii_lowercase()
                     .contains("duplicate column")
-                {
-                    return Err(err.into());
-                }
+            {
+                return Err(err.into());
             }
         }
         Ok(Self { conn, home })
@@ -266,11 +265,11 @@ impl Store {
     }
 
     pub fn delete_pack(&mut self, id: &str) -> Result<(), Box<dyn std::error::Error>> {
-        if let Some(rec) = self.lookup(id)? {
-            if rec.path.exists() {
-                fs::remove_dir_all(&rec.path)
-                    .map_err(|e| format!("cannot remove pack {}: {e}", rec.path.display()))?;
-            }
+        if let Some(rec) = self.lookup(id)?
+            && rec.path.exists()
+        {
+            fs::remove_dir_all(&rec.path)
+                .map_err(|e| format!("cannot remove pack {}: {e}", rec.path.display()))?;
         }
         self.conn
             .execute("DELETE FROM packs WHERE id = ?1", params![id])?;
@@ -288,25 +287,25 @@ pub fn ensure_pack(
     let source = normalize_git_url(source);
     let commit = normalize_commit_id(commit)?;
     let id = content_id(&source, &commit);
-    if let Some(rec) = store.lookup(&id)? {
-        if rec.path.is_dir() {
-            validate_record(&rec, &source, &commit, expected)?;
-            validate_checkout_source(&rec.path, &source)?;
-            // checkout 前先验证当前缓存内容，污染缓存不得由 checkout 静默“修好”。
-            let before = inspect_pack(&rec.path, &source, &commit)?;
-            validate_identity(&before, expected, Some(&rec))?;
-            git_ops::checkout_rev(&rec.path, &commit)?;
-            let after = inspect_pack(&rec.path, &source, &commit)?;
-            validate_identity(&after, expected, Some(&rec))?;
-            store.touch_access(&id)?;
-            return Ok(MaterializedPack {
-                identity: after,
-                path: rec.path,
-                fresh: false,
-            });
-        }
-        // index 有、pack 无 → 重装
+    if let Some(rec) = store.lookup(&id)?
+        && rec.path.is_dir()
+    {
+        validate_record(&rec, &source, &commit, expected)?;
+        validate_checkout_source(&rec.path, &source)?;
+        // checkout 前先验证当前缓存内容，污染缓存不得由 checkout 静默“修好”。
+        let before = inspect_pack(&rec.path, &source, &commit)?;
+        validate_identity(&before, expected, Some(&rec))?;
+        git_ops::checkout_rev(&rec.path, &commit)?;
+        let after = inspect_pack(&rec.path, &source, &commit)?;
+        validate_identity(&after, expected, Some(&rec))?;
+        store.touch_access(&id)?;
+        return Ok(MaterializedPack {
+            identity: after,
+            path: rec.path,
+            fresh: false,
+        });
     }
+    // index 有、pack 无 → 重装
 
     let target = store.pack_abs(&id);
     if target.exists() {
@@ -346,19 +345,19 @@ pub fn ensure_pack(
     // 并发下另一进程可能已装好：丢弃临时目录，但仍按同样规则验证赢家。
     if target.exists() {
         let _ = fs::remove_dir_all(&tmp);
-        if let Some(rec) = store.lookup(&id)? {
-            if rec.path.is_dir() {
-                validate_record(&rec, &source, &commit, expected)?;
-                validate_checkout_source(&rec.path, &source)?;
-                let winner = inspect_pack(&rec.path, &source, &commit)?;
-                validate_identity(&winner, expected, Some(&rec))?;
-                store.touch_access(&id)?;
-                return Ok(MaterializedPack {
-                    identity: winner,
-                    path: rec.path,
-                    fresh: false,
-                });
-            }
+        if let Some(rec) = store.lookup(&id)?
+            && rec.path.is_dir()
+        {
+            validate_record(&rec, &source, &commit, expected)?;
+            validate_checkout_source(&rec.path, &source)?;
+            let winner = inspect_pack(&rec.path, &source, &commit)?;
+            validate_identity(&winner, expected, Some(&rec))?;
+            store.touch_access(&id)?;
+            return Ok(MaterializedPack {
+                identity: winner,
+                path: rec.path,
+                fresh: false,
+            });
         }
         return Err(format!(
             "cache race left untrusted pack at {}; remove it and retry",
@@ -499,18 +498,14 @@ fn validate_record(
         )
         .into());
     }
-    if let Some(expected) = expected {
-        if record.tree != expected.tree || record.content_digest != expected.content_digest {
-            return Err(format!(
-                "cache metadata mismatch for {}: lock expects tree {} / digest {}, store has {} / {}",
-                record.id,
-                expected.tree,
-                expected.content_digest,
-                record.tree,
-                record.content_digest
-            )
-            .into());
-        }
+    if let Some(expected) = expected
+        && (record.tree != expected.tree || record.content_digest != expected.content_digest)
+    {
+        return Err(format!(
+            "cache metadata mismatch for {}: lock expects tree {} / digest {}, store has {} / {}",
+            record.id, expected.tree, expected.content_digest, record.tree, record.content_digest
+        )
+        .into());
     }
     Ok(())
 }
@@ -598,14 +593,14 @@ fn validate_identity(
             .into());
         }
     }
-    if let Some(record) = record {
-        if identity.tree != record.tree || identity.content_digest != record.content_digest {
-            return Err(format!(
+    if let Some(record) = record
+        && (identity.tree != record.tree || identity.content_digest != record.content_digest)
+    {
+        return Err(format!(
                 "cache integrity mismatch for {}: materialized tree/digest differ from store metadata; remove the cached pack",
                 identity.id
             )
             .into());
-        }
     }
     Ok(())
 }

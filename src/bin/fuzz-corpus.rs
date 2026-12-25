@@ -2,7 +2,7 @@
 use optive::{
     bc_cache,
     bundle::{BundleImage, BundleModule},
-    module_interface::{interface_digest_of, ModuleInterface},
+    module_interface::{ModuleInterface, interface_digest_of},
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = std::path::PathBuf::from(

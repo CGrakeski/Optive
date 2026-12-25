@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::Result;
 use crate::ast::{
     BinaryOp, Block, CatchPattern, DelTarget, DestructElem, DestructPattern, Expr, ExprKind,
     FStringPart, ForItem, FuncParam, LValue, Pattern, PatternElem, Program, ProtocolMember,
@@ -11,8 +12,7 @@ use crate::ast::{
 use crate::compiler::const_effect;
 use crate::compiler::module_interface;
 use crate::error::RuntimeError;
-use crate::value::{compare_values, FrozenValue, Num, Value, ValueKey};
-use crate::Result;
+use crate::value::{FrozenValue, Num, Value, ValueKey, compare_values};
 
 const MAX_CONST_STEPS: usize = 100_000;
 const MAX_CONST_DEPTH: usize = 256;
@@ -594,16 +594,16 @@ impl ConstContext {
             args: fingerprint_args(&args)?,
         };
         for (param, value) in function.params.iter().zip(&args) {
-            if param.type_strong {
-                if let Some(annotation) = &param.type_expr {
-                    check_const_contract(
-                        value,
-                        annotation,
-                        &format!("parameter '{}'", param.name),
-                        loc,
-                        state,
-                    )?;
-                }
+            if param.type_strong
+                && let Some(annotation) = &param.type_expr
+            {
+                check_const_contract(
+                    value,
+                    annotation,
+                    &format!("parameter '{}'", param.name),
+                    loc,
+                    state,
+                )?;
             }
         }
         if let Some(value) = state.memo.get(&key) {
@@ -646,10 +646,10 @@ impl ConstContext {
         state.leave();
         state.active.remove(&key);
         let value = result?;
-        if function.return_strong {
-            if let Some(annotation) = &function.return_type {
-                check_const_contract(&value, annotation, "return", loc, state)?;
-            }
+        if function.return_strong
+            && let Some(annotation) = &function.return_type
+        {
+            check_const_contract(&value, annotation, "return", loc, state)?;
         }
         state.memo.insert(key, value.clone());
         Ok(value)
@@ -907,10 +907,8 @@ impl ConstContext {
                 Flow::Normal => {}
             }
         }
-        if !broken {
-            if let Some(else_block) = blocks.else_block {
-                return self.exec_block(else_block, locals, state);
-            }
+        if !broken && let Some(else_block) = blocks.else_block {
+            return self.exec_block(else_block, locals, state);
         }
         Ok(Flow::Normal)
     }
@@ -1173,10 +1171,10 @@ impl EvalState {
                 .join(" <- ");
             parts.push(format!("call stack: {stack}"));
         }
-        if let Some((name, count)) = self.counts.iter().max_by_key(|(_, count)| *count) {
-            if *count > 1 {
-                parts.push(format!("hottest call `{name}` ({count} steps)"));
-            }
+        if let Some((name, count)) = self.counts.iter().max_by_key(|(_, count)| *count)
+            && *count > 1
+        {
+            parts.push(format!("hottest call `{name}` ({count} steps)"));
         }
         RuntimeError::msg(parts.join("; "))
     }
@@ -1222,7 +1220,7 @@ fn iterate(value: &Value, loc: SourceLoc, state: &EvalState) -> Result<Vec<Value
             return Err(state.error(
                 loc,
                 "compile-time for can iterate tuple, text, bytes, or frozen collections",
-            ))
+            ));
         }
     })
 }
@@ -1571,10 +1569,10 @@ fn slice_items<T: Clone>(
     let mut out = Vec::new();
     let mut index = start;
     while if step > 0 { index < end } else { index > end } {
-        if let Ok(at) = usize::try_from(index) {
-            if let Some(item) = items.get(at) {
-                out.push(item.clone());
-            }
+        if let Ok(at) = usize::try_from(index)
+            && let Some(item) = items.get(at)
+        {
+            out.push(item.clone());
         }
         index += step;
     }

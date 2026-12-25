@@ -1,10 +1,10 @@
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::hot_code;
 use crate::opcode::{FunctionObject, Instruction, ModuleGlobalEnv};
 use crate::std_modules;
 use crate::value::{ModuleObject, Value};
 use crate::vm::{DepPackage, ModuleId, Vm};
-use crate::Result;
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -362,11 +362,11 @@ fn finish_compiled_module(
 
     let mut export_map = exports.borrow().clone();
     for (name, val) in &mut export_map {
-        if matches!(val, Value::None) {
-            if let Some(f) = new_functions.get(name.as_str()) {
-                *val = Value::Function(f.clone());
-                continue;
-            }
+        if matches!(val, Value::None)
+            && let Some(f) = new_functions.get(name.as_str())
+        {
+            *val = Value::Function(f.clone());
+            continue;
         }
         *val = rebind_export_value(val, &module_env);
     }
@@ -462,34 +462,34 @@ fn load_user_module(vm: &mut Vm, module_name: &str) -> Result<Value> {
     }
 
     // 2) 当前包内相对包根的模块（依赖包或根项目）
-    if let Some(root) = vm.package_root.clone() {
-        if let Some(file_path) = locate_under_root(&vm.caps, &root, &path_components)? {
-            return load_file_as_module(
-                vm,
-                module_name,
-                last,
-                &file_path,
-                vm.current_package_id.clone(),
-                Some(root),
-            );
-        }
+    if let Some(root) = vm.package_root.clone()
+        && let Some(file_path) = locate_under_root(&vm.caps, &root, &path_components)?
+    {
+        return load_file_as_module(
+            vm,
+            module_name,
+            last,
+            &file_path,
+            vm.current_package_id.clone(),
+            Some(root),
+        );
     }
 
     // 3) 根包：传统搜索路径（项目本地模块）
-    if vm.current_package_id == "__root__" {
-        if let Ok(file_path) = locate_module_file(&vm.caps, &path_components) {
-            let import_base = file_path
-                .parent()
-                .map_or_else(|| vm.import_base.clone(), std::path::Path::to_path_buf);
-            return load_file_as_module(
-                vm,
-                module_name,
-                last,
-                &file_path,
-                "__root__".into(),
-                vm.package_root.clone().or(Some(import_base)),
-            );
-        }
+    if vm.current_package_id == "__root__"
+        && let Ok(file_path) = locate_module_file(&vm.caps, &path_components)
+    {
+        let import_base = file_path
+            .parent()
+            .map_or_else(|| vm.import_base.clone(), std::path::Path::to_path_buf);
+        return load_file_as_module(
+            vm,
+            module_name,
+            last,
+            &file_path,
+            "__root__".into(),
+            vm.package_root.clone().or(Some(import_base)),
+        );
     }
 
     // 4) 未声明依赖
@@ -668,13 +668,13 @@ fn secure_package_path(package_root: &Path, relative: &Path, strict: bool) -> Re
             crate::caps::FsAccess::Read,
         );
     }
-    if let (Ok(root), Ok(resolved)) = (package_root.canonicalize(), candidate.canonicalize()) {
-        if !resolved.starts_with(root) {
-            return Err(RuntimeError::msg(format!(
-                "package entry escapes package root: {}",
-                relative.display()
-            )));
-        }
+    if let (Ok(root), Ok(resolved)) = (package_root.canonicalize(), candidate.canonicalize())
+        && !resolved.starts_with(root)
+    {
+        return Err(RuntimeError::msg(format!(
+            "package entry escapes package root: {}",
+            relative.display()
+        )));
     }
     Ok(candidate)
 }
@@ -827,10 +827,9 @@ pub fn load_string_module(vm: &mut Vm, path: &str) -> Result<Value> {
     // 不能写成点号标识符；字符串若不像文件路径则按依赖模块解析。
     if let crate::compiler::module_resolve::StringModuleSpec::Package(parts) =
         crate::compiler::module_resolve::classify_string_module(path)
+        && !parts.is_empty()
     {
-        if !parts.is_empty() {
-            return find_module_segments(vm, &parts);
-        }
+        return find_module_segments(vm, &parts);
     }
     if let Some(loaded) = try_load_bundle_file(vm, path)? {
         return Ok(loaded);
@@ -891,10 +890,10 @@ fn try_load_bundle_segments(
     let Some(bundle) = vm.bundle.clone() else {
         return Ok(None);
     };
-    if let Some(package_id) = bundle.binding(&vm.current_package_id, parts[0]) {
-        if let Some(relative) = bundle.resolve_module(package_id, &parts[1..]) {
-            return load_bundle_module(vm, module_name, last, package_id, &relative).map(Some);
-        }
+    if let Some(package_id) = bundle.binding(&vm.current_package_id, parts[0])
+        && let Some(relative) = bundle.resolve_module(package_id, &parts[1..])
+    {
+        return load_bundle_module(vm, module_name, last, package_id, &relative).map(Some);
     }
     if let Some(relative) = bundle.resolve_module(&vm.current_package_id, parts) {
         let package_id = vm.current_package_id.clone();

@@ -4,12 +4,12 @@ use std::collections::HashSet;
 
 use crate::ast::{Block, Expr, ExprKind, LValue, LocatedStmt, Stmt, Visibility};
 
+use super::Diagnostic;
 use super::control_flow::check_control_flow;
 use super::immutable::{destruct_binding_names, visit_destruct_defaults};
 use super::type_names::{literal_type_name, type_ann_name, types_compatible};
 use super::unreachable::stmt_definitely_exits;
 use super::unused::walk_block_uses;
-use super::Diagnostic;
 
 pub(super) fn collect_type_names(stmts: &Block) -> HashSet<String> {
     let mut names = HashSet::new();
@@ -124,10 +124,8 @@ fn walk_stmt_extra(
             init,
             ..
         } => {
-            if *type_strong {
-                if let (Some(ty), Some(init)) = (type_expr, init) {
-                    check_hard_assign(ty, init, diags);
-                }
+            if *type_strong && let (Some(ty), Some(init)) = (type_expr, init) {
+                check_hard_assign(ty, init, diags);
             }
             if let Some(init) = init {
                 walk_expr_extra(init, scope, types, diags);
@@ -182,10 +180,8 @@ fn walk_stmt_extra(
                 walk_expr_extra(return_wrapper, scope, types, diags);
             }
             unused_in_function(params, body, diags);
-            if *return_strong {
-                if let Some(rt) = return_type {
-                    check_hard_returns(rt, body, st.line, st.column, diags);
-                }
+            if *return_strong && let Some(rt) = return_type {
+                check_hard_returns(rt, body, st.line, st.column, diags);
             }
             walk_block_extra(body, &inner, types, diags);
         }
@@ -213,10 +209,8 @@ fn walk_stmt_extra(
                 walk_expr_extra(return_wrapper, scope, types, diags);
             }
             if let Some(body) = body {
-                if *return_strong {
-                    if let Some(return_type) = return_type {
-                        check_hard_returns(return_type, body, st.line, st.column, diags);
-                    }
+                if *return_strong && let Some(return_type) = return_type {
+                    check_hard_returns(return_type, body, st.line, st.column, diags);
                 }
                 let mut inner = scope.clone();
                 for param in params {
@@ -363,10 +357,10 @@ fn walk_stmt_extra(
                     walk_expr_extra(type_expr, scope, types, diags);
                 }
                 if let Some(default) = &field.default_expr {
-                    if field.type_strong {
-                        if let Some(type_expr) = &field.type_expr {
-                            check_hard_assign(type_expr, default, diags);
-                        }
+                    if field.type_strong
+                        && let Some(type_expr) = &field.type_expr
+                    {
+                        check_hard_assign(type_expr, default, diags);
                     }
                     walk_expr_extra(default, scope, types, diags);
                 }
@@ -390,10 +384,10 @@ fn walk_stmt_extra(
                 if let Some(return_wrapper) = &m.return_wrapper {
                     walk_expr_extra(return_wrapper, scope, types, diags);
                 }
-                if m.return_strong {
-                    if let Some(return_type) = &m.return_type {
-                        check_hard_returns(return_type, &m.body, st.line, st.column, diags);
-                    }
+                if m.return_strong
+                    && let Some(return_type) = &m.return_type
+                {
+                    check_hard_returns(return_type, &m.body, st.line, st.column, diags);
                 }
                 walk_block_extra(&m.body, &inner, types, diags);
             }
@@ -658,13 +652,15 @@ fn check_parameter_list(
         }
         variadic += usize::from(param.is_variadic);
         kw_variadic += usize::from(param.is_kwvariadic);
-        if param.type_strong {
-            if let (Some(type_expr), Some(default)) = (&param.type_expr, &param.default_expr) {
-                let expected = type_ann_name(type_expr);
-                let actual = literal_type_name(default);
-                if let (Some(expected), Some(actual)) = (expected, actual) {
-                    if !types_compatible(&expected, actual) {
-                        diags.push((
+        if param.type_strong
+            && let (Some(type_expr), Some(default)) = (&param.type_expr, &param.default_expr)
+        {
+            let expected = type_ann_name(type_expr);
+            let actual = literal_type_name(default);
+            if let (Some(expected), Some(actual)) = (expected, actual)
+                && !types_compatible(&expected, actual)
+            {
+                diags.push((
                             default.loc.line,
                             default.loc.column,
                             format!(
@@ -672,8 +668,6 @@ fn check_parameter_list(
                                 param.name
                             ),
                         ));
-                    }
-                }
             }
         }
     }
@@ -821,14 +815,14 @@ fn check_hard_returns(
         ..
     }) = tail
     {
-        if let Some(actual) = literal_type_name(expr) {
-            if !types_compatible(&ann, actual) {
-                diags.push((
-                    expr.loc.line,
-                    expr.loc.column,
-                    format!("cannot return {actual} from hard type {ann}"),
-                ));
-            }
+        if let Some(actual) = literal_type_name(expr)
+            && !types_compatible(&ann, actual)
+        {
+            diags.push((
+                expr.loc.line,
+                expr.loc.column,
+                format!("cannot return {actual} from hard type {ann}"),
+            ));
         }
         return;
     }
@@ -847,14 +841,14 @@ fn check_hard_returns_in_block(ann: &str, body: &Block, diags: &mut Vec<Diagnost
     for st in body {
         match &st.stmt {
             Stmt::Return(Some(expr)) => {
-                if let Some(actual) = literal_type_name(expr) {
-                    if !types_compatible(ann, actual) {
-                        diags.push((
-                            expr.loc.line,
-                            expr.loc.column,
-                            format!("cannot return {actual} from hard type {ann}"),
-                        ));
-                    }
+                if let Some(actual) = literal_type_name(expr)
+                    && !types_compatible(ann, actual)
+                {
+                    diags.push((
+                        expr.loc.line,
+                        expr.loc.column,
+                        format!("cannot return {actual} from hard type {ann}"),
+                    ));
                 }
             }
             Stmt::Return(None) if !types_compatible(ann, "nonetype") => diags.push((
@@ -964,10 +958,8 @@ fn walk_expr_extra(
             if let Some(return_wrapper) = return_wrapper {
                 walk_expr_extra(return_wrapper, scope, types, diags);
             }
-            if *return_strong {
-                if let Some(return_type) = return_type {
-                    check_hard_returns(return_type, body, expr.loc.line, expr.loc.column, diags);
-                }
+            if *return_strong && let Some(return_type) = return_type {
+                check_hard_returns(return_type, body, expr.loc.line, expr.loc.column, diags);
             }
             walk_block_extra(body, &inner, types, diags);
         }
@@ -1154,20 +1146,19 @@ fn walk_expr_extra(
 }
 
 fn check_constant_failure(expr: &Expr, diags: &mut Vec<Diagnostic>) {
-    if let ExprKind::Binary { op, right, .. } = &expr.kind {
-        if matches!(op, crate::ast::BinaryOp::Div | crate::ast::BinaryOp::Mod)
-            && const_number(right).is_some_and(|number| number.is_zero())
-        {
-            diags.push((
-                right.loc.line,
-                right.loc.column,
-                match op {
-                    crate::ast::BinaryOp::Div => "division by constant zero",
-                    _ => "modulo by constant zero",
-                }
-                .into(),
-            ));
-        }
+    if let ExprKind::Binary { op, right, .. } = &expr.kind
+        && matches!(op, crate::ast::BinaryOp::Div | crate::ast::BinaryOp::Mod)
+        && const_number(right).is_some_and(|number| number.is_zero())
+    {
+        diags.push((
+            right.loc.line,
+            right.loc.column,
+            match op {
+                crate::ast::BinaryOp::Div => "division by constant zero",
+                _ => "modulo by constant zero",
+            }
+            .into(),
+        ));
     }
     if let ExprKind::Index { object, index } = &expr.kind {
         let Some(index_value) = const_number(index).and_then(|number| number.to_i64()) else {

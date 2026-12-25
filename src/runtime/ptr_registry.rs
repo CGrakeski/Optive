@@ -5,11 +5,11 @@ use std::sync::LazyLock;
 
 use parking_lot::Mutex;
 
-use crate::error::RuntimeError;
-use crate::ffi::{abi_size_align, AbiType};
-use crate::value::builtin_repr;
-use crate::value::Value;
 use crate::Result;
+use crate::error::RuntimeError;
+use crate::ffi::{AbiType, abi_size_align};
+use crate::value::Value;
+use crate::value::builtin_repr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PtrKind {

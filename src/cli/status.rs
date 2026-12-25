@@ -22,10 +22,10 @@ pub(crate) fn print_project_header(project: &Project) {
         ),
     };
     color::status_line(&headline);
-    if let Some(desc) = &project.manifest.package.description {
-        if !desc.is_empty() {
-            color::status_line(desc);
-        }
+    if let Some(desc) = &project.manifest.package.description
+        && !desc.is_empty()
+    {
+        color::status_line(desc);
     }
 }
 

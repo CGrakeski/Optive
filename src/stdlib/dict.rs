@@ -1,8 +1,8 @@
 //! `std.dict`：字典操作。
 
+use crate::Result;
 use crate::value::{DictMap, ModuleObject, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use crate::shared::Shared;
 

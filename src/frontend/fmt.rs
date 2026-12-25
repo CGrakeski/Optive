@@ -11,7 +11,7 @@
 use crate::ast::{
     BinaryOp, CallArg, CatchPattern, DelTarget, DestructElem, DestructPattern, Expr, ExprKind,
     FStringPart, ForItem, FuncParam, LValue, LocatedStmt, ModuleRef, Pattern, PatternElem, Program,
-    ProtocolMember, Stmt, UnaryOp, Visibility, RET_WRAPPER_VAL,
+    ProtocolMember, RET_WRAPPER_VAL, Stmt, UnaryOp, Visibility,
 };
 use crate::error::ParseError;
 use crate::parser::Parser;

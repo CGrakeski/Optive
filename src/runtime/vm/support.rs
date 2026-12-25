@@ -79,7 +79,7 @@ pub(super) fn index_value(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<Value
             crate::runtime::python::check_access(vm)?;
             object.invoke(optive_python_abi::INDEX, std::slice::from_ref(index))
         }
-        (Value::TypeRef(ref type_name), idx)
+        (Value::TypeRef(type_name), idx)
             if types::is_generic_type_formable(vm, type_name)
                 || crate::type_registry::is_type_form(type_name)
                 || crate::ptr_registry::is_ptr_type_name(type_name) =>
@@ -589,20 +589,20 @@ pub(super) fn type_spec_attr(
     type_args: &[Value],
     field: &str,
 ) -> Result<Value> {
-    if let Some(vdef) = vm.variant_defs.get(name) {
-        if vdef.cases.iter().any(|c| c.name == field) {
-            let struct_name = crate::enum_variant::case_struct_name(name, field);
-            let generic_args = type_args.to_vec();
-            return Ok(Value::builtin(field, move |vm, args| {
-                make_struct(
-                    vm,
-                    &struct_name,
-                    args.to_vec(),
-                    Some(generic_args.clone()),
-                    DictMap::new(),
-                )
-            }));
-        }
+    if let Some(vdef) = vm.variant_defs.get(name)
+        && vdef.cases.iter().any(|c| c.name == field)
+    {
+        let struct_name = crate::enum_variant::case_struct_name(name, field);
+        let generic_args = type_args.to_vec();
+        return Ok(Value::builtin(field, move |vm, args| {
+            make_struct(
+                vm,
+                &struct_name,
+                args.to_vec(),
+                Some(generic_args.clone()),
+                DictMap::new(),
+            )
+        }));
     }
     if vm.struct_defs.contains_key(name) {
         return Err(RuntimeError::attr_err(format!(
@@ -653,7 +653,7 @@ pub(super) fn get_attr(vm: &mut Vm, obj: &Value, field: &str) -> Result<Value> {
         Value::Dispatch(table) if field == "__dispatch__" => {
             Ok(Value::List(table.borrow().handlers.clone()))
         }
-        Value::TypeRef(ref type_name) => resolve_type_ref_attr(vm, type_name, field),
+        Value::TypeRef(type_name) => resolve_type_ref_attr(vm, type_name, field),
         Value::Text(s) => type_registry::get_text_method(s, field),
         Value::TypeSpec(spec) => type_spec_attr(vm, &spec.name, &spec.args, field),
         Value::EnumMember(m) if field == "__value__" => Ok(Value::Num(
@@ -798,27 +798,26 @@ pub(super) fn set_field(vm: &mut Vm, obj: &Value, field: &str, val: Value) -> Re
                 "field {field} is not mutable"
             )));
         }
-        if let Some(info) = s.def.field_types.get(idx) {
-            if info.strict {
-                if let Some(ref ty_expr) = info.type_expr {
-                    let subs: std::collections::HashMap<String, Value> = s
-                        .def
-                        .type_params
-                        .iter()
-                        .zip(s.generic_args.iter())
-                        .map(|((p, _), v)| (p.clone(), v.clone()))
-                        .collect();
-                    let subbed = types::substitute_type_annotation(ty_expr, &subs);
-                    let resolved = types::eval_type_annotation(vm, &subbed)?;
-                    if let Some(detail) = types::type_check_error(vm, &val, &resolved) {
-                        let msg = format!("field '{field}': {detail}");
-                        let exc = exceptions::make_exception(vm, "TypeError", msg)?;
-                        vm.throw_value(exc)?;
-                        return Ok(());
-                    }
-                    types::seal_container_contract(vm, &val, &resolved);
-                }
+        if let Some(info) = s.def.field_types.get(idx)
+            && info.strict
+            && let Some(ref ty_expr) = info.type_expr
+        {
+            let subs: std::collections::HashMap<String, Value> = s
+                .def
+                .type_params
+                .iter()
+                .zip(s.generic_args.iter())
+                .map(|((p, _), v)| (p.clone(), v.clone()))
+                .collect();
+            let subbed = types::substitute_type_annotation(ty_expr, &subs);
+            let resolved = types::eval_type_annotation(vm, &subbed)?;
+            if let Some(detail) = types::type_check_error(vm, &val, &resolved) {
+                let msg = format!("field '{field}': {detail}");
+                let exc = exceptions::make_exception(vm, "TypeError", msg)?;
+                vm.throw_value(exc)?;
+                return Ok(());
             }
+            types::seal_container_contract(vm, &val, &resolved);
         }
         s.slots.borrow_mut()[idx] = val;
         if let Some(state) = constructing {
@@ -917,11 +916,11 @@ pub(super) fn make_struct(
                     let value = args
                         .get(index)
                         .or_else(|| kwargs.get(&ValueKey::Text(param.name.clone())));
-                    if let (Some(value), Some(annotation)) = (value, &param.type_expr) {
-                        if let Some(ty) = types::static_type_value_from_expr(annotation) {
-                            let actual = types::value_to_type_value(vm, value);
-                            types::infer_from_field_type_inner(&ty, &actual, &mut inferred);
-                        }
+                    if let (Some(value), Some(annotation)) = (value, &param.type_expr)
+                        && let Some(ty) = types::static_type_value_from_expr(annotation)
+                    {
+                        let actual = types::value_to_type_value(vm, value);
+                        types::infer_from_field_type_inner(&ty, &actual, &mut inferred);
                     }
                 }
             }
@@ -934,11 +933,10 @@ pub(super) fn make_struct(
                     .field_types
                     .get(index)
                     .and_then(|info| info.type_expr.as_ref())
+                    && let Some(ty) = types::static_type_value_from_expr(annotation)
                 {
-                    if let Some(ty) = types::static_type_value_from_expr(annotation) {
-                        let actual = types::value_to_type_value(vm, value);
-                        types::infer_from_field_type_inner(&ty, &actual, &mut inferred);
-                    }
+                    let actual = types::value_to_type_value(vm, value);
+                    types::infer_from_field_type_inner(&ty, &actual, &mut inferred);
                 }
             }
         }
@@ -1015,30 +1013,30 @@ pub(super) fn make_struct(
                 return Ok(Value::None);
             }
         }
-        if let Some((_, initialized)) = vm.struct_constructions.last() {
-            if let Some(index) = initialized.iter().position(|ready| !ready) {
-                return Err(RuntimeError::type_err(format!(
-                    "struct {name} constructor did not initialize field '{}'",
-                    def.fields[index]
-                )));
-            }
+        if let Some((_, initialized)) = vm.struct_constructions.last()
+            && let Some(index) = initialized.iter().position(|ready| !ready)
+        {
+            return Err(RuntimeError::type_err(format!(
+                "struct {name} constructor did not initialize field '{}'",
+                def.fields[index]
+            )));
         }
         // Strong contracts apply to the finished instance, not its temporary
         // empty slots before __init__ has assigned them.
         let finished_slots = instance.slots.borrow().clone();
         for (index, item) in finished_slots.iter().enumerate() {
-            if let Some(info) = def.field_types.get(index).filter(|info| info.strict) {
-                if let Some(annotation) = &info.type_expr {
-                    let annotation = types::substitute_type_annotation(annotation, &subs);
-                    let ty = types::eval_type_annotation(vm, &annotation)?;
-                    if let Some(detail) = types::type_check_error(vm, item, &ty) {
-                        return Err(RuntimeError::type_err(format!(
-                            "field '{}': {detail}",
-                            def.fields[index]
-                        )));
-                    }
-                    types::seal_container_contract(vm, item, &ty);
+            if let Some(info) = def.field_types.get(index).filter(|info| info.strict)
+                && let Some(annotation) = &info.type_expr
+            {
+                let annotation = types::substitute_type_annotation(annotation, &subs);
+                let ty = types::eval_type_annotation(vm, &annotation)?;
+                if let Some(detail) = types::type_check_error(vm, item, &ty) {
+                    return Err(RuntimeError::type_err(format!(
+                        "field '{}': {detail}",
+                        def.fields[index]
+                    )));
                 }
+                types::seal_container_contract(vm, item, &ty);
             }
         }
         Ok(value)

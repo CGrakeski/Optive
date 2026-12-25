@@ -251,84 +251,75 @@ fn token_index(source: &str, hi: usize) -> FileIndex {
                 | TokenKind::KwFor
                 | TokenKind::KwCatch
         );
-        if bind {
-            if let Some(n) = tokens.get(i + 1) {
-                if n.kind == TokenKind::Identifier {
-                    let kind = match t.kind {
-                        TokenKind::KwFunc | TokenKind::KwGen => KIND_FUNC,
-                        TokenKind::KwStruct | TokenKind::KwEnum | TokenKind::KwVariant => {
-                            KIND_CLASS
-                        }
-                        _ => KIND_VAR,
-                    };
-                    let mut params = Vec::new();
-                    if kind == KIND_FUNC
-                        && tokens.get(i + 2).map(|x| x.kind) == Some(TokenKind::LParen)
-                    {
-                        let mut j = i + 3;
-                        while j < tokens.len() && tokens[j].kind != TokenKind::RParen {
-                            if tokens[j].kind == TokenKind::Identifier {
-                                params.push((
-                                    tokens[j].value.clone(),
-                                    tokens[j].line,
-                                    tokens[j].column,
-                                ));
-                            }
-                            if tokens[j].kind == TokenKind::LBrace {
-                                break;
-                            }
-                            j += 1;
-                        }
+        if bind
+            && let Some(n) = tokens.get(i + 1)
+            && n.kind == TokenKind::Identifier
+        {
+            let kind = match t.kind {
+                TokenKind::KwFunc | TokenKind::KwGen => KIND_FUNC,
+                TokenKind::KwStruct | TokenKind::KwEnum | TokenKind::KwVariant => KIND_CLASS,
+                _ => KIND_VAR,
+            };
+            let mut params = Vec::new();
+            if kind == KIND_FUNC && tokens.get(i + 2).map(|x| x.kind) == Some(TokenKind::LParen) {
+                let mut j = i + 3;
+                while j < tokens.len() && tokens[j].kind != TokenKind::RParen {
+                    if tokens[j].kind == TokenKind::Identifier {
+                        params.push((tokens[j].value.clone(), tokens[j].line, tokens[j].column));
                     }
-                    let detail = if kind == KIND_FUNC {
-                        format!(
-                            "func {}({})",
-                            n.value,
-                            params
-                                .iter()
-                                .map(|(p, _, _)| p.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    } else {
-                        n.value.clone()
-                    };
-                    for (p, pl, pc) in &params {
-                        symbols.push(Symbol {
-                            name: p.clone(),
-                            kind: KIND_VAR,
-                            detail: format!("param {p}"),
-                            line: *pl,
-                            col: *pc,
-                            scope_lo: n.line,
-                            scope_hi: hi,
-                            container: None,
-                            ty: Ty::Unknown,
-                            imported_from: None,
-                            module_spec: None,
-                            exported: false,
-                        });
+                    if tokens[j].kind == TokenKind::LBrace {
+                        break;
                     }
-                    symbols.push(Symbol {
-                        name: n.value.clone(),
-                        kind,
-                        detail,
-                        line: n.line,
-                        col: n.column,
-                        scope_lo: 1,
-                        scope_hi: hi,
-                        container: None,
-                        ty: if kind == KIND_FUNC {
-                            Ty::Func
-                        } else {
-                            Ty::Unknown
-                        },
-                        imported_from: None,
-                        module_spec: None,
-                        exported: kind == KIND_FUNC || kind == KIND_CLASS,
-                    });
+                    j += 1;
                 }
             }
+            let detail = if kind == KIND_FUNC {
+                format!(
+                    "func {}({})",
+                    n.value,
+                    params
+                        .iter()
+                        .map(|(p, _, _)| p.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            } else {
+                n.value.clone()
+            };
+            for (p, pl, pc) in &params {
+                symbols.push(Symbol {
+                    name: p.clone(),
+                    kind: KIND_VAR,
+                    detail: format!("param {p}"),
+                    line: *pl,
+                    col: *pc,
+                    scope_lo: n.line,
+                    scope_hi: hi,
+                    container: None,
+                    ty: Ty::Unknown,
+                    imported_from: None,
+                    module_spec: None,
+                    exported: false,
+                });
+            }
+            symbols.push(Symbol {
+                name: n.value.clone(),
+                kind,
+                detail,
+                line: n.line,
+                col: n.column,
+                scope_lo: 1,
+                scope_hi: hi,
+                container: None,
+                ty: if kind == KIND_FUNC {
+                    Ty::Func
+                } else {
+                    Ty::Unknown
+                },
+                imported_from: None,
+                module_spec: None,
+                exported: kind == KIND_FUNC || kind == KIND_CLASS,
+            });
         }
         if t.kind == TokenKind::Identifier {
             uses.push((t.value.clone(), t.line, t.column));
@@ -445,10 +436,10 @@ fn last_sym(idx: &mut FileIndex) -> Option<&mut Symbol> {
 }
 
 fn mark_export(idx: &mut FileIndex, vis: Visibility) {
-    if vis == Visibility::Exported {
-        if let Some(s) = last_sym(idx) {
-            s.exported = true;
-        }
+    if vis == Visibility::Exported
+        && let Some(s) = last_sym(idx)
+    {
+        s.exported = true;
     }
 }
 
@@ -1572,17 +1563,17 @@ pub fn infer_expr_in(expr: &Expr, idx: Option<&FileIndex>) -> Ty {
             .unwrap_or(Ty::Unknown),
         ExprKind::TypeConvert { type_expr, .. } => ty_from_ann(type_expr).unwrap_or(Ty::Unknown),
         ExprKind::Call { callee, .. } => {
-            if let Some(path) = expr_path(callee) {
-                if let Some(ty) = crate::api_registry::std_call_type(&path) {
-                    return Ty::Struct(ty.to_string());
-                }
+            if let Some(path) = expr_path(callee)
+                && let Some(ty) = crate::api_registry::std_call_type(&path)
+            {
+                return Ty::Struct(ty.to_string());
             }
             if let ExprKind::Member { object, field } = &callee.kind {
                 let recv = infer_expr_in(object, idx);
-                if let Ty::Struct(n) = &recv {
-                    if let Some(ty) = crate::api_registry::handle_method_result(n, field) {
-                        return Ty::Struct(ty.to_string());
-                    }
+                if let Ty::Struct(n) = &recv
+                    && let Some(ty) = crate::api_registry::handle_method_result(n, field)
+                {
+                    return Ty::Struct(ty.to_string());
                 }
             }
             match &callee.kind {
@@ -1606,11 +1597,7 @@ pub fn infer_expr_in(expr: &Expr, idx: Option<&FileIndex>) -> Ty {
         } => {
             let t = infer_expr_in(then_expr, idx);
             let e = infer_expr_in(else_expr, idx);
-            if t == e {
-                t
-            } else {
-                Ty::Unknown
-            }
+            if t == e { t } else { Ty::Unknown }
         }
         ExprKind::DoFunc { .. } => Ty::Func,
         _ => Ty::Unknown,

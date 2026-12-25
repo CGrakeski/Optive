@@ -76,10 +76,12 @@ impl Wire {
     /// # Safety
     /// The wire must have been supplied by a live ABI call with a valid byte slice.
     pub unsafe fn bytes<'a>(&self) -> &'a [u8] {
-        if self.len == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(self.data, self.len)
+        unsafe {
+            if self.len == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(self.data, self.len)
+            }
         }
     }
 }

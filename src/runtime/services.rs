@@ -5,8 +5,8 @@ use crate::{
 };
 use parking_lot::Mutex;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc, Weak,
+    atomic::{AtomicUsize, Ordering},
 };
 
 #[derive(Clone)]

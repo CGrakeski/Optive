@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use rustc_hash::FxHashMap;
 
+use crate::Result;
 use crate::ast::{
     BinaryOp, Block, CallArg, CatchClause, CatchPattern, DelTarget, DestructElem, DestructPattern,
     EnumMemberDecl, EnumMethodDecl, Expr, ExprKind, FStringPart, ForItem, FuncParam, LValue,
-    LocatedStmt, MatchCase, ModuleRef, Pattern, PatternElem, Program, SelectCase, SourceLoc, Stmt,
-    UnaryOp, VariantCaseDecl, Visibility, RET_WRAPPER_VAL,
+    LocatedStmt, MatchCase, ModuleRef, Pattern, PatternElem, Program, RET_WRAPPER_VAL, SelectCase,
+    SourceLoc, Stmt, UnaryOp, VariantCaseDecl, Visibility,
 };
 use crate::error::RuntimeError;
 use crate::free_vars;
@@ -19,7 +20,6 @@ use crate::protocol::{self, TypeCheckContext};
 use crate::runtime_ast;
 use crate::types::type_value_display;
 use crate::value::{FieldTypeInfo, Num, StructDef, Value};
-use crate::Result;
 
 use crate::shared::Shared;
 
@@ -411,11 +411,11 @@ impl Generator {
     }
 
     fn emit_load_temp(&mut self, name: &str) {
-        if let Some(slots) = &self.local_slots {
-            if let Some(&slot) = slots.get(name) {
-                self.codegen.emit(Instruction::LoadFast(slot));
-                return;
-            }
+        if let Some(slots) = &self.local_slots
+            && let Some(&slot) = slots.get(name)
+        {
+            self.codegen.emit(Instruction::LoadFast(slot));
+            return;
         }
         self.codegen.emit(Instruction::Load(name.to_string()));
     }
@@ -516,11 +516,11 @@ impl Generator {
 
     fn emit_store_name(&mut self, name: &str) {
         if self.current_func.is_some() {
-            if let Some(slots) = &self.local_slots {
-                if let Some(&slot) = slots.get(name) {
-                    self.codegen.emit(Instruction::StoreFast(slot));
-                    return;
-                }
+            if let Some(slots) = &self.local_slots
+                && let Some(&slot) = slots.get(name)
+            {
+                self.codegen.emit(Instruction::StoreFast(slot));
+                return;
             }
             if self.captured_names.contains(name) {
                 self.codegen.emit(Instruction::Store(name.to_string()));
@@ -756,11 +756,11 @@ impl Generator {
         program: &Program,
         lexical_bindings: &[String],
     ) -> Result<CompiledProgram> {
-        let mut gen = Self::new();
+        let mut generator = Self::new();
         if !lexical_bindings.is_empty() {
-            gen.block_depth = 1;
+            generator.block_depth = 1;
         }
-        gen.compile(program)
+        generator.compile(program)
     }
 
     /// Runtime evaluation shares ordinary function codegen. Returning the
@@ -770,16 +770,16 @@ impl Generator {
         captured: HashMap<String, Value>,
         environment: Option<&Arc<crate::opcode::ModuleGlobalEnv>>,
     ) -> Result<(FunctionObject, CompiledProgram)> {
-        let mut gen = Self::new();
+        let mut generator = Self::new();
         if let Some(env) = environment {
             for (slot, name) in env.global_names.iter().enumerate() {
                 if !name.is_empty() {
-                    gen.global_index.insert(name.clone(), slot);
+                    generator.global_index.insert(name.clone(), slot);
                 }
             }
-            gen.next_global_sym = env.global_names.len();
+            generator.next_global_sym = env.global_names.len();
         }
-        let mut func = gen.compile_function(
+        let mut func = generator.compile_function(
             "<eval>",
             &[],
             body,
@@ -804,7 +804,7 @@ impl Generator {
             env.finalized = original.finalized;
         }
         func.refresh_hot_call_argc();
-        Ok((func, gen.program))
+        Ok((func, generator.program))
     }
 
     /// Give a native body the same return-expression semantics and lexical
@@ -814,15 +814,15 @@ impl Generator {
         original: &FunctionObject,
         native: Value,
     ) -> Result<FunctionObject> {
-        let mut gen = Self::new();
+        let mut generator = Self::new();
         if let Some(env) = &original.module_env {
             for (slot, name) in env.global_names.iter().enumerate() {
                 if !name.is_empty() {
-                    gen.global_index.insert(name.clone(), slot);
+                    generator.global_index.insert(name.clone(), slot);
                 }
             }
-            gen.next_global_sym = env.global_names.len();
-            gen.program.global_names.clone_from(&env.global_names);
+            generator.next_global_sym = env.global_names.len();
+            generator.program.global_names.clone_from(&env.global_names);
         }
         // NUL cannot occur in a source identifier, so this capture cannot
         // shadow a name used by the user's return expression.
@@ -854,7 +854,7 @@ impl Generator {
             column: loc.column,
             stmt: Stmt::Return(Some(call)),
         }];
-        let mut func = gen.compile_function(
+        let mut func = generator.compile_function(
             &original.name,
             &original.params,
             &body,
@@ -961,9 +961,9 @@ mod tests {
 
     #[test]
     fn specialize_generic_template_reports_slot_conflict() {
-        let mut gen = Generator::new();
-        assert_eq!(gen.global_slot("first"), 0);
-        gen.ensure_global_name_at(0, "second");
+        let mut generator = Generator::new();
+        assert_eq!(generator.global_slot("first"), 0);
+        generator.ensure_global_name_at(0, "second");
 
         let template = GenericFunctionTemplate {
             name: "id".into(),
@@ -985,7 +985,7 @@ mod tests {
         };
         let mut cache = HashMap::new();
         let Err(err) = Generator::specialize_generic_template_in(
-            gen,
+            generator,
             &template,
             &ctx,
             &mut cache,

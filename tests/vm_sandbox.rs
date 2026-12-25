@@ -264,18 +264,22 @@ fn scoped_dependency_root_is_read_only() {
         dep_grant: DepGrant::none(),
         immutable_roots: Vec::new(),
     };
-    assert!(caps
-        .resolve_fs_path("read", dep.join("module.tive"), FsAccess::Read)
-        .is_ok());
-    assert!(caps
-        .resolve_fs_path("write", dep.join("created.txt"), FsAccess::Write)
-        .is_err());
-    assert!(caps
-        .resolve_fs_path("write", project.join("created.txt"), FsAccess::Write)
-        .is_ok());
-    assert!(caps
-        .resolve_fs_path("rename", &deps_parent, FsAccess::Write)
-        .is_err());
+    assert!(
+        caps.resolve_fs_path("read", dep.join("module.tive"), FsAccess::Read)
+            .is_ok()
+    );
+    assert!(
+        caps.resolve_fs_path("write", dep.join("created.txt"), FsAccess::Write)
+            .is_err()
+    );
+    assert!(
+        caps.resolve_fs_path("write", project.join("created.txt"), FsAccess::Write)
+            .is_ok()
+    );
+    assert!(
+        caps.resolve_fs_path("rename", &deps_parent, FsAccess::Write)
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(project);
 }
 
@@ -424,11 +428,12 @@ fn sandbox_rejects_windows_symlink_when_supported() {
     let link = root.join("secret.txt");
     if symlink_file(&target, &link).is_ok() {
         let caps = Capabilities::sandbox(vec![root.clone()]);
-        assert!(caps
-            .resolve_fs_path("read", &link, FsAccess::Read)
-            .expect_err("link must fail")
-            .message()
-            .contains("reparse point"));
+        assert!(
+            caps.resolve_fs_path("read", &link, FsAccess::Read)
+                .expect_err("link must fail")
+                .message()
+                .contains("reparse point")
+        );
     }
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(outside);
@@ -438,8 +443,8 @@ fn sandbox_rejects_windows_symlink_when_supported() {
 #[test]
 fn handle_read_resists_concurrent_symlink_rename_swap() {
     use std::os::unix::fs::symlink;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let root = fresh_sandbox_dir("race_root");
     let outside = fresh_sandbox_dir("race_outside");
@@ -480,8 +485,8 @@ fn handle_read_resists_concurrent_symlink_rename_swap() {
 #[test]
 fn handle_read_resists_windows_symlink_rename_swap_when_supported() {
     use std::os::windows::fs::symlink_file;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let root = fresh_sandbox_dir("win_race_root");
     let outside = fresh_sandbox_dir("win_race_outside");
@@ -532,12 +537,14 @@ fn dependency_default_denies_network_env_ffi_and_root_is_read_only() {
     assert!(dep.check_env("setenv").is_err());
     assert!(dep.check_process("os.run").is_err());
     assert!(dep.check_ffi("frompath").is_err());
-    assert!(dep
-        .resolve_fs_path("read", dep_root.join("mod.tive"), FsAccess::Read)
-        .is_ok());
-    assert!(dep
-        .resolve_fs_path("write", dep_root.join("out.txt"), FsAccess::Write)
-        .is_err());
+    assert!(
+        dep.resolve_fs_path("read", dep_root.join("mod.tive"), FsAccess::Read)
+            .is_ok()
+    );
+    assert!(
+        dep.resolve_fs_path("write", dep_root.join("out.txt"), FsAccess::Write)
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(dep_root);
 }
 
@@ -566,12 +573,14 @@ fn dependency_network_grant_alone_keeps_ffi_and_env_blocked() {
     assert!(dep.check_network("get").is_ok());
     assert!(dep.check_ffi("frompath").is_err());
     assert!(dep.check_env("setenv").is_err());
-    assert!(dep
-        .resolve_fs_path("read", dep_root.join("mod.tive"), FsAccess::Read)
-        .is_ok());
-    assert!(dep
-        .resolve_fs_path("write", dep_root.join("out.txt"), FsAccess::Write)
-        .is_err());
+    assert!(
+        dep.resolve_fs_path("read", dep_root.join("mod.tive"), FsAccess::Read)
+            .is_ok()
+    );
+    assert!(
+        dep.resolve_fs_path("write", dep_root.join("out.txt"), FsAccess::Write)
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(dep_root);
 }
 
@@ -588,17 +597,23 @@ fn transitive_dependency_keeps_denied_grants_and_sees_only_own_root() {
     assert!(caps_b.check_ffi("frompath").is_err());
     assert!(caps_b.check_env("setenv").is_err());
     // 可读 B 根。
-    assert!(caps_b
-        .resolve_fs_path("read", dep_b.join("mod.tive"), FsAccess::Read)
-        .is_ok());
+    assert!(
+        caps_b
+            .resolve_fs_path("read", dep_b.join("mod.tive"), FsAccess::Read)
+            .is_ok()
+    );
     // 不可读 A 根：B 的只读根只含 B 自己。
-    assert!(caps_b
-        .resolve_fs_path("read", dep_a.join("mod.tive"), FsAccess::Read)
-        .is_err());
+    assert!(
+        caps_b
+            .resolve_fs_path("read", dep_a.join("mod.tive"), FsAccess::Read)
+            .is_err()
+    );
     // B 根仍只读。
-    assert!(caps_b
-        .resolve_fs_path("write", dep_b.join("out.txt"), FsAccess::Write)
-        .is_err());
+    assert!(
+        caps_b
+            .resolve_fs_path("write", dep_b.join("out.txt"), FsAccess::Write)
+            .is_err()
+    );
     let _ = std::fs::remove_dir_all(dep_a);
     let _ = std::fs::remove_dir_all(dep_b);
 }

@@ -8,7 +8,7 @@ pub(crate) mod workspace;
 use std::collections::HashMap;
 use std::io::{self, Write};
 
-use serde_json::{json, Value as Json};
+use serde_json::{Value as Json, json};
 
 use crate::error::ParseError;
 use crate::fmt::format_source;
@@ -17,15 +17,15 @@ use crate::parser::Parser;
 use crate::token::{Token, TokenKind};
 
 use crate::api_registry::{
-    handle_member_sig, handle_members, is_std_export, is_std_spec, split_std_spec, std_export_doc,
-    std_export_sig, std_module, std_module_doc, Signature, BUILTINS, PREDEFINED_GLOBALS, SNIPPETS,
-    STD_EXPORTS, STD_MODULES,
+    BUILTINS, PREDEFINED_GLOBALS, SNIPPETS, STD_EXPORTS, STD_MODULES, Signature, handle_member_sig,
+    handle_members, is_std_export, is_std_spec, split_std_spec, std_export_doc, std_export_sig,
+    std_module, std_module_doc,
 };
 use crate::token::KEYWORDS;
 use symbols::{
-    import_path_for_name, index_program, index_source, infer_receiver_from_index, parse_for_lsp,
     FileIndex, KIND_CLASS, KIND_FIELD, KIND_FUNC, KIND_KEYWORD, KIND_METHOD, KIND_MODULE,
-    KIND_SNIPPET, KIND_VAR,
+    KIND_SNIPPET, KIND_VAR, import_path_for_name, index_program, index_source,
+    infer_receiver_from_index, parse_for_lsp,
 };
 use workspace::{
     find_export, load_index, load_module, path_to_uri, resolve_doc, resolve_import_file,
@@ -352,15 +352,14 @@ pub fn completion_in(
         return Json::Array(items);
     }
     if !parent.is_empty() {
-        if let Some(mod_sym) = idx.def_of(&parent, line_1).or_else(|| idx.any_def(&parent)) {
-            if let Some(spec) = &mod_sym.module_spec {
-                if let Some((_, tidx)) = load_index(uri, spec, docs) {
-                    for s in tidx.exports() {
-                        push(&s.name, s.kind, &s.detail, "0", None);
-                    }
-                    return Json::Array(items);
-                }
+        if let Some(mod_sym) = idx.def_of(&parent, line_1).or_else(|| idx.any_def(&parent))
+            && let Some(spec) = &mod_sym.module_spec
+            && let Some((_, tidx)) = load_index(uri, spec, docs)
+        {
+            for s in tidx.exports() {
+                push(&s.name, s.kind, &s.detail, "0", None);
             }
+            return Json::Array(items);
         }
         if let Some(ty) = infer_receiver_from_index(&idx, &parent) {
             for s in idx.members_of(&ty) {
@@ -436,10 +435,10 @@ pub fn hover_in(
     if let Some(m) = std_module(&typed) {
         return hover_md(&std_module_doc(m));
     }
-    if let Some((m, Some(exp))) = split_std_spec(&typed) {
-        if is_std_export(m, exp) {
-            return hover_md(&std_export_doc(m, exp));
-        }
+    if let Some((m, Some(exp))) = split_std_spec(&typed)
+        && is_std_export(m, exp)
+    {
+        return hover_md(&std_export_doc(m, exp));
     }
     if let Some((_, doc)) = BUILTINS.iter().find(|(n, _)| *n == typed) {
         return hover_md(doc);
@@ -457,14 +456,12 @@ pub fn hover_in(
                 return hover_md(sig);
             }
         }
-        if let Some(mod_sym) = idx.any_def(parent) {
-            if let Some(spec) = &mod_sym.module_spec {
-                if let Some((_, tidx)) = load_index(uri, spec, docs) {
-                    if let Some(e) = find_export(&tidx, name) {
-                        return hover_md(&format!("{}  ({spec})", e.detail));
-                    }
-                }
-            }
+        if let Some(mod_sym) = idx.any_def(parent)
+            && let Some(spec) = &mod_sym.module_spec
+            && let Some((_, tidx)) = load_index(uri, spec, docs)
+            && let Some(e) = find_export(&tidx, name)
+        {
+            return hover_md(&format!("{}  ({spec})", e.detail));
         }
     }
     if let Some(s) = idx.def_of(&typed, line_1).or_else(|| idx.any_def(&typed)) {
@@ -472,10 +469,10 @@ pub fn hover_in(
             if let Some((m, _)) = split_std_spec(spec) {
                 return hover_md(&std_export_doc(m, exp));
             }
-            if let Some((_, tidx)) = load_index(uri, spec, docs) {
-                if let Some(e) = find_export(&tidx, exp) {
-                    return hover_md(&format!("{}  ({spec})", e.detail));
-                }
+            if let Some((_, tidx)) = load_index(uri, spec, docs)
+                && let Some(e) = find_export(&tidx, exp)
+            {
+                return hover_md(&format!("{}  ({spec})", e.detail));
             }
         }
         return hover_md(&s.detail);
@@ -553,58 +550,47 @@ fn definition_name(
     let (idx, line_1) = source_index(source, lsp_line);
 
     if let Some((parent, exp)) = typed.rsplit_once('.') {
-        if let Some(ty) = infer_receiver_from_index(&idx, parent) {
-            if let Some(m) = idx.members_of(&ty).into_iter().find(|s| s.name == exp) {
-                return location_json(uri, m.line.saturating_sub(1), m.col.saturating_sub(1));
-            }
+        if let Some(ty) = infer_receiver_from_index(&idx, parent)
+            && let Some(m) = idx.members_of(&ty).into_iter().find(|s| s.name == exp)
+        {
+            return location_json(uri, m.line.saturating_sub(1), m.col.saturating_sub(1));
         }
-        if !parent.starts_with("std") {
-            if let Some(mod_sym) = idx.any_def(parent) {
-                if let Some(spec) = &mod_sym.module_spec {
-                    if let Some((turi, tidx)) = load_index(uri, spec, docs) {
-                        if let Some(e) = find_export(&tidx, exp) {
-                            return location_json(
-                                &turi,
-                                e.line.saturating_sub(1),
-                                e.col.saturating_sub(1),
-                            );
-                        }
-                        return location_json(&turi, 0, 0);
-                    }
-                }
+        if !parent.starts_with("std")
+            && let Some(mod_sym) = idx.any_def(parent)
+            && let Some(spec) = &mod_sym.module_spec
+            && let Some((turi, tidx)) = load_index(uri, spec, docs)
+        {
+            if let Some(e) = find_export(&tidx, exp) {
+                return location_json(&turi, e.line.saturating_sub(1), e.col.saturating_sub(1));
             }
+            return location_json(&turi, 0, 0);
         }
     }
 
-    if let Some(program) = parse_for_lsp(source) {
-        if let Some(spec) = import_path_for_name(&program, name) {
-            if let Some((turi, _)) = load_module(uri, spec, docs) {
-                return location_json(&turi, 0, 0);
-            }
-            if let Some(resolved) = resolve_import_file(uri, spec) {
-                return location_json(&path_to_uri(&resolved), 0, 0);
-            }
+    if let Some(program) = parse_for_lsp(source)
+        && let Some(spec) = import_path_for_name(&program, name)
+    {
+        if let Some((turi, _)) = load_module(uri, spec, docs) {
+            return location_json(&turi, 0, 0);
+        }
+        if let Some(resolved) = resolve_import_file(uri, spec) {
+            return location_json(&path_to_uri(&resolved), 0, 0);
         }
     }
     if let Some(s) = idx.def_of(name, line_1).or_else(|| idx.any_def(name)) {
-        if let Some((spec, exp)) = &s.imported_from {
-            if !is_std_spec(spec) {
-                if let Some((turi, tidx)) = load_index(uri, spec, docs) {
-                    if let Some(e) = find_export(&tidx, exp) {
-                        return location_json(
-                            &turi,
-                            e.line.saturating_sub(1),
-                            e.col.saturating_sub(1),
-                        );
-                    }
-                    return location_json(&turi, 0, 0);
-                }
+        if let Some((spec, exp)) = &s.imported_from
+            && !is_std_spec(spec)
+            && let Some((turi, tidx)) = load_index(uri, spec, docs)
+        {
+            if let Some(e) = find_export(&tidx, exp) {
+                return location_json(&turi, e.line.saturating_sub(1), e.col.saturating_sub(1));
             }
+            return location_json(&turi, 0, 0);
         }
-        if let Some(spec) = &s.module_spec {
-            if let Some((turi, _)) = load_module(uri, spec, docs) {
-                return location_json(&turi, 0, 0);
-            }
+        if let Some(spec) = &s.module_spec
+            && let Some((turi, _)) = load_module(uri, spec, docs)
+        {
+            return location_json(&turi, 0, 0);
         }
         return location_json(uri, s.line.saturating_sub(1), s.col.saturating_sub(1));
     }
@@ -645,23 +631,19 @@ pub fn references_in(
 
     collect_file_refs(source, uri, &typed, last, &mut push_loc);
 
-    if let Some((parent, exp)) = typed.rsplit_once('.') {
-        if let Some(mod_sym) = idx.any_def(parent) {
-            if let Some(spec) = &mod_sym.module_spec {
-                if let Some((turi, tsrc)) = load_module(uri, spec, docs) {
-                    collect_file_refs(&tsrc, &turi, exp, exp, &mut push_loc);
-                }
-            }
-        }
+    if let Some((parent, exp)) = typed.rsplit_once('.')
+        && let Some(mod_sym) = idx.any_def(parent)
+        && let Some(spec) = &mod_sym.module_spec
+        && let Some((turi, tsrc)) = load_module(uri, spec, docs)
+    {
+        collect_file_refs(&tsrc, &turi, exp, exp, &mut push_loc);
     }
-    if let Some(s) = idx.any_def(last) {
-        if let Some((spec, exp)) = &s.imported_from {
-            if !is_std_spec(spec) {
-                if let Some((turi, tsrc)) = load_module(uri, spec, docs) {
-                    collect_file_refs(&tsrc, &turi, exp, exp, &mut push_loc);
-                }
-            }
-        }
+    if let Some(s) = idx.any_def(last)
+        && let Some((spec, exp)) = &s.imported_from
+        && !is_std_spec(spec)
+        && let Some((turi, tsrc)) = load_module(uri, spec, docs)
+    {
+        collect_file_refs(&tsrc, &turi, exp, exp, &mut push_loc);
     }
     for (duri, dsrc) in docs {
         if duri == uri {
@@ -778,14 +760,12 @@ fn resolve_signature(
                 return sig.to_string();
             }
         }
-        if let Some(mod_sym) = idx.any_def(parent) {
-            if let Some(spec) = &mod_sym.module_spec {
-                if let Some((_, tidx)) = load_index(uri, spec, docs) {
-                    if let Some(e) = find_export(&tidx, exp) {
-                        return e.detail.clone();
-                    }
-                }
-            }
+        if let Some(mod_sym) = idx.any_def(parent)
+            && let Some(spec) = &mod_sym.module_spec
+            && let Some((_, tidx)) = load_index(uri, spec, docs)
+            && let Some(e) = find_export(&tidx, exp)
+        {
+            return e.detail.clone();
         }
     }
     if let Some(s) = idx.any_def(name) {
@@ -796,10 +776,10 @@ fn resolve_signature(
                 }
                 return std_export_doc(m, exp);
             }
-            if let Some((_, tidx)) = load_index(uri, spec, docs) {
-                if let Some(e) = find_export(&tidx, exp) {
-                    return e.detail.clone();
-                }
+            if let Some((_, tidx)) = load_index(uri, spec, docs)
+                && let Some(e) = find_export(&tidx, exp)
+            {
+                return e.detail.clone();
             }
         }
         if s.kind == KIND_CLASS {
@@ -903,10 +883,10 @@ fn call_context(source: &str, lsp_line: usize, lsp_col: usize) -> Option<(String
                 stack.pop();
             }
             TokenKind::Comma => {
-                if let Some(frame) = stack.last_mut() {
-                    if frame.delimiter == Delimiter::Paren {
-                        frame.commas = frame.commas.saturating_add(1);
-                    }
+                if let Some(frame) = stack.last_mut()
+                    && frame.delimiter == Delimiter::Paren
+                {
+                    frame.commas = frame.commas.saturating_add(1);
                 }
             }
             _ => {}
@@ -1129,18 +1109,19 @@ fn walk_expr_calls(
                         }
                         continue;
                     }
-                    if let Some(pname) = names.get(pi) {
-                        if pname != "..." && !pname.is_empty() {
-                            out.push(json!({
-                                "position": {
-                                    "line": a.value.loc.line.saturating_sub(1),
-                                    "character": a.value.loc.column.saturating_sub(1)
-                                },
-                                "label": format!("{pname} ="),
-                                "kind": 2,
-                                "paddingRight": true
-                            }));
-                        }
+                    if let Some(pname) = names.get(pi)
+                        && pname != "..."
+                        && !pname.is_empty()
+                    {
+                        out.push(json!({
+                            "position": {
+                                "line": a.value.loc.line.saturating_sub(1),
+                                "character": a.value.loc.column.saturating_sub(1)
+                            },
+                            "label": format!("{pname} ="),
+                            "kind": 2,
+                            "paddingRight": true
+                        }));
                     }
                     pi += 1;
                 }
@@ -1845,57 +1826,71 @@ mod tests {
     #[test]
     fn diagnostics_validate_question_context_and_channel() {
         let outside = diagnostics("Result.Ok(1)?\n", "x.tive");
-        assert!(outside
-            .iter()
-            .any(|(_, _, message)| message.contains("enclosing function")));
+        assert!(
+            outside
+                .iter()
+                .any(|(_, _, message)| message.contains("enclosing function"))
+        );
 
         let wrong_channel = diagnostics(
             "use std.variants.{ Result, Option }\nfunc f() -> Result { return Option.Some(1)? }\n",
             "x.tive",
         );
-        assert!(wrong_channel
-            .iter()
-            .any(|(_, _, message)| message.contains("cannot propagate Option")));
+        assert!(
+            wrong_channel
+                .iter()
+                .any(|(_, _, message)| message.contains("cannot propagate Option"))
+        );
 
         let wrong_operand = diagnostics(
             "use std.variants.{ Result }\nfunc f() -> Result { return 1? }\n",
             "x.tive",
         );
-        assert!(wrong_operand
-            .iter()
-            .any(|(_, _, message)| message.contains("operand has type num")));
+        assert!(
+            wrong_operand
+                .iter()
+                .any(|(_, _, message)| message.contains("operand has type num"))
+        );
 
         let nested_in_slice = diagnostics(
             "use std.variants.{ Result }\nfunc f() -> Result { return [1, 2][1? :] }\n",
             "x.tive",
         );
-        assert!(nested_in_slice
-            .iter()
-            .any(|(_, _, message)| message.contains("operand has type num")));
+        assert!(
+            nested_in_slice
+                .iter()
+                .any(|(_, _, message)| message.contains("operand has type num"))
+        );
 
         let anonymous_generator = diagnostics(
             "use std.variants.{ Result }\nlet f = do() -> Result { yield 1\nreturn Result.Ok(1)? }\n",
             "x.tive",
         );
-        assert!(anonymous_generator
-            .iter()
-            .any(|(_, _, message)| message.contains("generator")));
+        assert!(
+            anonymous_generator
+                .iter()
+                .any(|(_, _, message)| message.contains("generator"))
+        );
 
         let nested_in_assignment_target = diagnostics(
             "use std.variants.{ Result }\nfunc f() -> Result { var xs = [1]\nxs[1?] = 2\nreturn Result.Ok(2) }\n",
             "x.tive",
         );
-        assert!(nested_in_assignment_target
-            .iter()
-            .any(|(_, _, message)| message.contains("operand has type num")));
+        assert!(
+            nested_in_assignment_target
+                .iter()
+                .any(|(_, _, message)| message.contains("operand has type num"))
+        );
 
         let nested_in_del_target = diagnostics(
             "use std.variants.{ Result }\nfunc f() -> Result { var xs = [1]\ndel xs[1?]\nreturn Result.Ok(2) }\n",
             "x.tive",
         );
-        assert!(nested_in_del_target
-            .iter()
-            .any(|(_, _, message)| message.contains("operand has type num")));
+        assert!(
+            nested_in_del_target
+                .iter()
+                .any(|(_, _, message)| message.contains("operand has type num"))
+        );
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! 提升等全部留给解释器按原字节码重新执行，保证语义单一来源。
 
 use super::ir::RuntimeSymbol;
-use super::values::{jitval_to_value, value_to_jitval, JitCtx, JIT_BAIL};
+use super::values::{JIT_BAIL, JitCtx, jitval_to_value, value_to_jitval};
 use crate::runtime::vm::Vm;
 
 /// helper 导出符号名。

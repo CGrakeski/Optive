@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Num, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_int, expect_text, submodule, value_to_list};
 
@@ -684,7 +684,7 @@ fn text_from_chars(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
             _ => {
                 return Err(crate::error::RuntimeError::type_err(format!(
                     "from_chars: item {i} must be text"
-                )))
+                )));
             }
         };
         if t.chars().count() != 1 {
@@ -731,7 +731,7 @@ fn text_from_bytes(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(crate::error::RuntimeError::type_err(
                 "from_bytes: argument must be bytes or text",
-            ))
+            ));
         }
     };
     let s = String::from_utf8(bytes).map_err(|e| {

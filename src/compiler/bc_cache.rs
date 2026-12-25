@@ -8,11 +8,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 
+use crate::Result;
 use crate::ast::{BinaryOp, Expr, ExprKind, FuncParam, ProtocolMember, SourceLoc, UnaryOp};
 use crate::hot_code::HotCode;
 use crate::opcode::{
@@ -21,10 +22,9 @@ use crate::opcode::{
 use crate::protocol::ProtocolDef;
 use crate::shared::SyncCell;
 use crate::value::{
-    value_key_to_value, EnumDef, EnumMemberInfo, FieldTypeInfo, FrozenValue, Num, StructDef, Value,
-    ValueKey, VariantCaseDef, VariantDef,
+    EnumDef, EnumMemberInfo, FieldTypeInfo, FrozenValue, Num, StructDef, Value, ValueKey,
+    VariantCaseDef, VariantDef, value_key_to_value,
 };
-use crate::Result;
 
 const MAGIC: &[u8; 4] = b"TIVC";
 const FORMAT: u16 = crate::versions::BYTECODE_FORMAT_VERSION;
@@ -379,7 +379,7 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
         _ => {
             return Err(crate::RuntimeError::msg(
                 "invalid cooperative cancellation flag",
-            ))
+            ));
         }
     };
     let display_name = match read_u8(r)? {
@@ -2241,10 +2241,12 @@ RESULTS
 "#;
         let prog = crate::compile(src).expect("compile const program");
         assert!(!prog.functions.contains_key("square"));
-        assert!(!prog
-            .code
-            .iter()
-            .any(|ins| matches!(ins, Instruction::Call { .. })));
+        assert!(
+            !prog
+                .code
+                .iter()
+                .any(|ins| matches!(ins, Instruction::Call { .. }))
+        );
 
         let dir = std::env::temp_dir().join(format!(
             "optive_const_tivc_{}_{}",
@@ -2379,7 +2381,10 @@ macro identity(tokens) {
         ));
         let _ = fs::create_dir_all(&dir);
         let prev = std::env::var("OPTIVE_BC_DIR").ok();
-        std::env::set_var("OPTIVE_BC_DIR", &dir);
+        // SAFETY: serialized by ENV; this test restores or removes the variable at the end.
+        unsafe {
+            std::env::set_var("OPTIVE_BC_DIR", &dir);
+        }
         reset_stats();
         let src = "func add(a, b) { a + b }\nadd(2, 3)\n";
         let file = dir.join("hit.tive");
@@ -2401,9 +2406,12 @@ macro identity(tokens) {
             hits2 > hits,
             "second run should hit cache (hits {hits} -> {hits2})"
         );
-        match prev {
-            Some(p) => std::env::set_var("OPTIVE_BC_DIR", p),
-            None => std::env::remove_var("OPTIVE_BC_DIR"),
+        // SAFETY: restores the previous environment value for this test.
+        unsafe {
+            match prev {
+                Some(p) => std::env::set_var("OPTIVE_BC_DIR", p),
+                None => std::env::remove_var("OPTIVE_BC_DIR"),
+            }
         }
         let _ = fs::remove_dir_all(&dir);
     }

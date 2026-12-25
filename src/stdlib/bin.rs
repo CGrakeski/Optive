@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Num, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{builtin, expect_arity, expect_bytes, expect_text, float_from_f64, submodule};
 
@@ -190,12 +190,11 @@ fn int_of(op: &str, field: Field, v: &Value) -> Result<i64> {
             if let Some(i) = n.to_i64() {
                 return Ok(i);
             }
-            if let Num::Rat(r) = n {
-                if r.denom() == &num_traits::One::one() {
-                    if let Some(i) = r.numer().to_i64() {
-                        return Ok(i);
-                    }
-                }
+            if let Num::Rat(r) = n
+                && r.denom() == &num_traits::One::one()
+                && let Some(i) = r.numer().to_i64()
+            {
+                return Ok(i);
             }
             Err(err(format!("got {}", v.print_string())))
         }

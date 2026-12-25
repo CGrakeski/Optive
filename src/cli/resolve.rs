@@ -9,7 +9,7 @@ use super::cache::ProjectCache;
 use super::git_ops;
 use super::home;
 use super::lock::{self, LockEdge, LockFile, ROOT_PARENT};
-use super::manifest::{read_deps_if_exists, Dependency, Project, RevSpec};
+use super::manifest::{Dependency, Project, RevSpec, read_deps_if_exists};
 use super::registry;
 use super::store::{self, Store};
 
@@ -167,13 +167,13 @@ fn ensure_graph_inner(
     let existing_lock = LockFile::load(&project.lock_path()).map_err(ResolveError::from)?;
     let mut cache = ProjectCache::load(&project.cache_path());
 
-    if opts.mode == ResolveMode::Run {
-        if let Some(ref lock) = existing_lock {
-            if !lock.matches_root_intent(&project.manifest) {
-                return Err(ResolveError::LockStale);
-            }
-            return ensure_from_lock(project, lock, &mut cache);
+    if opts.mode == ResolveMode::Run
+        && let Some(ref lock) = existing_lock
+    {
+        if !lock.matches_root_intent(&project.manifest) {
+            return Err(ResolveError::LockStale);
         }
+        return ensure_from_lock(project, lock, &mut cache);
     }
 
     ensure_from_queue(project, opts, existing_lock.as_ref(), &mut cache)
@@ -205,37 +205,35 @@ fn ensure_from_queue(
     let mut local_name_ids: FxHashMap<String, String> = FxHashMap::default();
 
     for (name, dep) in &project.manifest.dependencies {
-        if let Some(ref only) = opts.only_root_dep {
-            if name != only {
-                // update <name>：其它根依赖整棵子树按 lock 原样物化，不 tip-fetch。
-                if opts.mode == ResolveMode::Update {
-                    if let Some(lock) = existing_lock {
-                        if let Some(edge) = lock
-                            .edges
-                            .iter()
-                            .find(|e| e.parent == ROOT_PARENT && e.name == *name)
-                        {
-                            if !lock::dependency_matches_lock_edge(dep, edge) {
-                                return Err(ResolveError::LockIntentChanged(name.clone()));
-                            }
-                            materialize_lock_subtree(
-                                project,
-                                lock,
-                                edge,
-                                dry,
-                                &mut store,
-                                cache,
-                                &mut binding,
-                                &mut dep_map,
-                                &mut report,
-                                &mut local_name_ids,
-                            )?;
-                            continue;
-                        }
-                    }
-                    // 有 only 过滤器但无 lock / 无该边：仍按 toml 解析该根（进 queue）。
+        if let Some(ref only) = opts.only_root_dep
+            && name != only
+        {
+            // update <name>：其它根依赖整棵子树按 lock 原样物化，不 tip-fetch。
+            if opts.mode == ResolveMode::Update
+                && let Some(lock) = existing_lock
+                && let Some(edge) = lock
+                    .edges
+                    .iter()
+                    .find(|e| e.parent == ROOT_PARENT && e.name == *name)
+            {
+                if !lock::dependency_matches_lock_edge(dep, edge) {
+                    return Err(ResolveError::LockIntentChanged(name.clone()));
                 }
+                materialize_lock_subtree(
+                    project,
+                    lock,
+                    edge,
+                    dry,
+                    &mut store,
+                    cache,
+                    &mut binding,
+                    &mut dep_map,
+                    &mut report,
+                    &mut local_name_ids,
+                )?;
+                continue;
             }
+            // 有 only 过滤器但无 lock / 无该边：仍按 toml 解析该根（进 queue）。
         }
         queue.push_back((ROOT_PARENT.to_string(), name.clone(), dep.clone()));
     }

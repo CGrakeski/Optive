@@ -8,7 +8,7 @@
 )]
 //! lexer/parser fuzz 冒烟：固定种子 + 时间预算，不引入 libfuzzer。
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 fn feed(data: &[u8]) {

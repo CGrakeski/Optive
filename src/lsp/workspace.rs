@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 
-use super::symbols::{index_source, FileIndex, Symbol};
+use super::symbols::{FileIndex, Symbol, index_source};
 
 static WORKSPACE_ROOTS: OnceLock<RwLock<Vec<PathBuf>>> = OnceLock::new();
 static DOC_INDEX: OnceLock<RwLock<HashMap<String, FileIndex>>> = OnceLock::new();
@@ -22,20 +22,20 @@ pub fn configure_roots(params: &serde_json::Value) {
 
 fn roots_from_params(params: &serde_json::Value) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(uri) = params.get("rootUri").and_then(serde_json::Value::as_str) {
-        if let Some(path) = uri_to_path(uri) {
-            roots.push(path);
-        }
+    if let Some(uri) = params.get("rootUri").and_then(serde_json::Value::as_str)
+        && let Some(path) = uri_to_path(uri)
+    {
+        roots.push(path);
     }
     if let Some(folders) = params
         .get("workspaceFolders")
         .and_then(serde_json::Value::as_array)
     {
         for folder in folders {
-            if let Some(uri) = folder.get("uri").and_then(serde_json::Value::as_str) {
-                if let Some(path) = uri_to_path(uri) {
-                    roots.push(path);
-                }
+            if let Some(uri) = folder.get("uri").and_then(serde_json::Value::as_str)
+                && let Some(path) = uri_to_path(uri)
+            {
+                roots.push(path);
             }
         }
     }
@@ -57,10 +57,10 @@ pub fn load_module(
     if spec.is_empty() || is_std_spec(spec) {
         return None;
     }
-    if let Some(joined) = join_uri(from_uri, spec) {
-        if let Some(found) = lookup_docs(docs, &joined) {
-            return Some(found);
-        }
+    if let Some(joined) = join_uri(from_uri, spec)
+        && let Some(found) = lookup_docs(docs, &joined)
+    {
+        return Some(found);
     }
     if let Some(path) = resolve_import_file(from_uri, spec) {
         let uri = path_to_uri(&path);
@@ -129,11 +129,7 @@ fn normalize_slash_path(p: &str) -> String {
         out.push(part);
     }
     let body = out.join("/");
-    if leading {
-        format!("/{body}")
-    } else {
-        body
-    }
+    if leading { format!("/{body}") } else { body }
 }
 
 /// 按 URI 取已打开文档；路径规范化后也能对上 Windows 盘符 / 百分号编码。
@@ -148,10 +144,10 @@ fn lookup_docs(docs: &HashMap<String, String>, uri: &str) -> Option<(String, Str
     }
     let want = uri_to_path(uri)?;
     for (u, t) in docs {
-        if let Some(p) = uri_to_path(u) {
-            if same_path(&p, &want) {
-                return Some((u.clone(), t.clone()));
-            }
+        if let Some(p) = uri_to_path(u)
+            && same_path(&p, &want)
+        {
+            return Some((u.clone(), t.clone()));
         }
     }
     None
@@ -268,14 +264,14 @@ fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) =
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) =
                 u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or(""), 16)
-            {
-                out.push(v as char);
-                i += 3;
-                continue;
-            }
+        {
+            out.push(v as char);
+            i += 3;
+            continue;
         }
         out.push(b[i] as char);
         i += 1;
@@ -340,11 +336,10 @@ mod tests {
         std::fs::write(root.join("inside.tive"), "export let x = 1\n").unwrap();
         std::fs::write(&outside, "export let secret = 1\n").unwrap();
 
-        assert!(workspace_checked_with_roots(
-            root.join("inside.tive"),
-            std::slice::from_ref(&root)
-        )
-        .is_some());
+        assert!(
+            workspace_checked_with_roots(root.join("inside.tive"), std::slice::from_ref(&root))
+                .is_some()
+        );
         assert!(workspace_checked_with_roots(outside, &[root]).is_none());
         let _ = std::fs::remove_dir_all(base);
     }

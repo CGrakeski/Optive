@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use super::color;
 use super::home;
 use super::lock::{LockEdge, LockFile, ROOT_PARENT};
-use super::manifest::{find_project, Project, RevSpec};
+use super::manifest::{Project, RevSpec, find_project};
 use super::store::Store;
 
 pub fn print_env() {
@@ -106,33 +106,31 @@ pub fn doctor(verbose: bool) -> Result<i32, Box<dyn std::error::Error>> {
     }
 
     // 孤儿 pack
-    if !home::use_local_deps() {
-        if let Ok(store) = Store::open() {
-            let orphans = store.list_orphans()?;
-            let mut total: u64 = 0;
-            for o in &orphans {
-                total += dir_size(&o.path);
-            }
-            if orphans.is_empty() {
-                println!("orphans: 0");
-            } else {
-                println!(
-                    "orphans: {} packages ({})",
-                    orphans.len(),
-                    format_size(total)
-                );
-                println!(
-                    "  hint: Optive cache gc --dry-run  (preview)  or  Optive cache gc  (clean)"
-                );
-                if verbose {
-                    for o in &orphans {
-                        println!(
-                            "  - {} {} ({})",
-                            o.id,
-                            o.path.display(),
-                            format_size(dir_size(&o.path))
-                        );
-                    }
+    if !home::use_local_deps()
+        && let Ok(store) = Store::open()
+    {
+        let orphans = store.list_orphans()?;
+        let mut total: u64 = 0;
+        for o in &orphans {
+            total += dir_size(&o.path);
+        }
+        if orphans.is_empty() {
+            println!("orphans: 0");
+        } else {
+            println!(
+                "orphans: {} packages ({})",
+                orphans.len(),
+                format_size(total)
+            );
+            println!("  hint: Optive cache gc --dry-run  (preview)  or  Optive cache gc  (clean)");
+            if verbose {
+                for o in &orphans {
+                    println!(
+                        "  - {} {} ({})",
+                        o.id,
+                        o.path.display(),
+                        format_size(dir_size(&o.path))
+                    );
                 }
             }
         }
@@ -216,7 +214,11 @@ fn doctor_project(
         println!(
             "sandbox: {} project dependenc{} default to read-only package roots without network/env/FFI; pass --trust-deps to grant host capabilities",
             project.manifest.dependencies.len(),
-            if project.manifest.dependencies.len() == 1 { "y" } else { "ies" }
+            if project.manifest.dependencies.len() == 1 {
+                "y"
+            } else {
+                "ies"
+            }
         );
     }
     Ok(())
@@ -342,35 +344,31 @@ pub fn list_deps(verbose: bool) -> Result<(), Box<dyn std::error::Error>> {
         println!("    {}  {}", color::dim("mode"), color::dim(&mode));
         println!("    {}  {}", color::dim("git"), dep.git);
         println!("    {}  {}", color::dim("path"), path_disp);
-        if verbose {
-            if let Some(e) = edge {
-                println!("    {}  {}", color::dim("id"), short_id(&e.package_id));
-            }
+        if verbose && let Some(e) = edge {
+            println!("    {}  {}", color::dim("id"), short_id(&e.package_id));
         }
         println!();
     }
 
-    if verbose {
-        if let Some(lock) = &lock {
-            let transitive: Vec<_> = lock
-                .edges
-                .iter()
-                .filter(|e| e.parent != ROOT_PARENT)
-                .collect();
-            if !transitive.is_empty() {
-                println!("{}", color::dim("Transitive"));
-                for e in transitive {
-                    let parent = short_id(&e.parent);
-                    println!(
-                        "  {} → {}  {}  {}",
-                        color::dim(&parent),
-                        color::purple(&e.name),
-                        short_rev(&e.commit),
-                        color::dim(&short_git(&e.source))
-                    );
-                }
-                println!();
+    if verbose && let Some(lock) = &lock {
+        let transitive: Vec<_> = lock
+            .edges
+            .iter()
+            .filter(|e| e.parent != ROOT_PARENT)
+            .collect();
+        if !transitive.is_empty() {
+            println!("{}", color::dim("Transitive"));
+            for e in transitive {
+                let parent = short_id(&e.parent);
+                println!(
+                    "  {} → {}  {}  {}",
+                    color::dim(&parent),
+                    color::purple(&e.name),
+                    short_rev(&e.commit),
+                    color::dim(&short_git(&e.source))
+                );
             }
+            println!();
         }
     }
 

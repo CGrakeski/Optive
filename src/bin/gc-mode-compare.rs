@@ -132,10 +132,10 @@ fn run_mode(
 fn arg_usize(flag: &str, default: usize) -> usize {
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
-        if a == flag {
-            if let Some(v) = args.next() {
-                return v.parse().unwrap_or(default);
-            }
+        if a == flag
+            && let Some(v) = args.next()
+        {
+            return v.parse().unwrap_or(default);
         }
     }
     default

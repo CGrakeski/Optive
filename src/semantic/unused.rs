@@ -4,8 +4,8 @@ use std::collections::HashSet;
 
 use crate::ast::{Block, Expr, ExprKind, LValue, Stmt};
 
-use super::immutable::visit_destruct_defaults;
 use super::Diagnostic;
+use super::immutable::visit_destruct_defaults;
 
 pub(super) fn unused_imports(stmts: &Block, diags: &mut Vec<Diagnostic>) {
     let mut imports: Vec<(String, usize, usize)> = Vec::new();

@@ -9,8 +9,8 @@ use crate::compiler::module_interface::{
     self, canonical_json_bytes, const_value_json, digest_bytes,
 };
 use crate::compiler::module_resolve::{
-    self, classify_string_module, import_bind_name, locate_file_import, locate_package_entry,
-    locate_package_module, StringModuleSpec,
+    self, StringModuleSpec, classify_string_module, import_bind_name, locate_file_import,
+    locate_package_entry, locate_package_module,
 };
 use crate::parser::Parser;
 use crate::value::Value;

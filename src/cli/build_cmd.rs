@@ -9,7 +9,7 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::build_options::{parse_options, BuildOptions, TargetSpec};
+use super::build_options::{BuildOptions, TargetSpec, parse_options};
 use super::deps;
 use super::error::usage;
 use super::lock::ROOT_PARENT;
@@ -20,11 +20,11 @@ use optive::bc_cache;
 use optive::compiler::bundle::{BundleBinding, BundleImage, BundleModule};
 use optive::compiler::const_eval::{CompileTimeModule, ConstContext, ConstImports};
 use optive::compiler::module_interface::{
-    self, compile_time_values, interface_digest_of, ModuleInterface, INTERFACE_FORMAT,
+    self, INTERFACE_FORMAT, ModuleInterface, compile_time_values, interface_digest_of,
 };
 use optive::compiler::module_resolve::{
-    self, classify_string_module, import_bind_name, is_builtin_root, locate_file_import,
-    locate_package_entry, locate_package_module, StringModuleSpec,
+    self, StringModuleSpec, classify_string_module, import_bind_name, is_builtin_root,
+    locate_file_import, locate_package_entry, locate_package_module,
 };
 
 #[derive(Serialize)]
@@ -349,13 +349,11 @@ fn cargo_executable(stdout: &[u8]) -> Option<String> {
                 .pointer("/target/name")
                 .and_then(serde_json::Value::as_str)
                 == Some("Optive")
-        {
-            if let Some(executable) = message
+            && let Some(executable) = message
                 .get("executable")
                 .and_then(serde_json::Value::as_str)
-            {
-                return Some(executable.to_string());
-            }
+        {
+            return Some(executable.to_string());
         }
     }
     None
@@ -596,22 +594,21 @@ fn make_bundle_image(
         entry_module: String::new(),
         ..BundleImage::default()
     };
-    if let Some(root) = roots.get(ROOT_PARENT) {
-        if let Some(file) = locate_package_entry(
+    if let Some(root) = roots.get(ROOT_PARENT)
+        && let Some(file) = locate_package_entry(
             root,
             &project.manifest.package.name,
             project.manifest.package.entry.as_deref(),
             |path| Ok::<_, String>(path.is_file()),
-        )? {
-            if let Ok(key) = find_module_key(ROOT_PARENT.to_string(), &file, modules) {
-                image.entry_module = key.relative;
-            }
-        }
+        )?
+        && let Ok(key) = find_module_key(ROOT_PARENT.to_string(), &file, modules)
+    {
+        image.entry_module = key.relative;
     }
-    if image.entry_module.is_empty() {
-        if let Some(key) = modules.keys().find(|key| key.package_id == ROOT_PARENT) {
-            image.entry_module = key.relative.clone();
-        }
+    if image.entry_module.is_empty()
+        && let Some(key) = modules.keys().find(|key| key.package_id == ROOT_PARENT)
+    {
+        image.entry_module = key.relative.clone();
     }
     for ((parent, name), binding) in dep_map {
         image.bindings.push(BundleBinding {
@@ -625,12 +622,11 @@ fn make_bundle_image(
         let declared = declared_entry(root)?;
         if let Some(file) = locate_package_entry(root, package_id, declared.as_deref(), |path| {
             Ok::<_, String>(path.is_file())
-        })? {
-            if let Ok(key) = find_module_key(package_id.clone(), &file, modules) {
-                image
-                    .package_entries
-                    .insert(package_id.clone(), key.relative);
-            }
+        })? && let Ok(key) = find_module_key(package_id.clone(), &file, modules)
+        {
+            image
+                .package_entries
+                .insert(package_id.clone(), key.relative);
         }
     }
     for (key, interface) in interfaces {
@@ -902,14 +898,13 @@ fn reachable_modules(
     package_name: &str,
 ) -> Result<BTreeSet<ModuleKey>, Box<dyn std::error::Error>> {
     let mut starts = Vec::new();
-    if let Some(root) = roots.get(ROOT_PARENT) {
-        if let Some(file) = locate_package_entry(root, package_name, declared_entry, |path| {
+    if let Some(root) = roots.get(ROOT_PARENT)
+        && let Some(file) = locate_package_entry(root, package_name, declared_entry, |path| {
             Ok::<_, String>(path.is_file())
-        })? {
-            if let Ok(key) = find_module_key(ROOT_PARENT.to_string(), &file, modules) {
-                starts.push(key);
-            }
-        }
+        })?
+        && let Ok(key) = find_module_key(ROOT_PARENT.to_string(), &file, modules)
+    {
+        starts.push(key);
     }
     if starts.is_empty() {
         starts.extend(

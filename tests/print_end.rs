@@ -107,10 +107,12 @@ fn signature_and_check_expose_end_without_rejecting_empty_print() {
         "print(1, end=\"!\")",
         "func print(end) {}\nprint(42)",
     ] {
-        assert!(optive::semantic::names::analyze_program(
-            &optive::parser::Parser::parse(source).unwrap()
-        )
-        .is_empty());
+        assert!(
+            optive::semantic::names::analyze_program(
+                &optive::parser::Parser::parse(source).unwrap()
+            )
+            .is_empty()
+        );
     }
     assert!(!optive::lsp::diagnostics("print(end=42)", "print.tive").is_empty());
     assert!(!optive::lsp::diagnostics("print(sep=\"\")", "print.tive").is_empty());

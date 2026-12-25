@@ -11,7 +11,7 @@ use crate::ast::{
 };
 use crate::compiler::const_eval::ConstContext;
 use crate::fmt;
-use crate::value::{value_key_to_value, FrozenValue, Num, Value, ValueKey};
+use crate::value::{FrozenValue, Num, Value, ValueKey, value_key_to_value};
 
 pub const INTERFACE_FORMAT: u32 = crate::versions::INTERFACE_FORMAT_VERSION;
 
@@ -353,10 +353,10 @@ pub fn compile_time_values(
 ) -> Result<std::collections::BTreeMap<String, Value>, String> {
     let mut values = std::collections::BTreeMap::new();
     for export in exports {
-        if export.compile_time {
-            if let Some(encoded) = &export.value {
-                values.insert(export.name.clone(), const_value_from_json(encoded)?);
-            }
+        if export.compile_time
+            && let Some(encoded) = &export.value
+        {
+            values.insert(export.name.clone(), const_value_from_json(encoded)?);
         }
     }
     Ok(values)
@@ -566,7 +566,7 @@ pub fn const_value_json(value: &Value) -> Result<serde_json::Value, String> {
             return Err(format!(
                 "const interface cannot encode {}",
                 other.type_name()
-            ))
+            ));
         }
     })
 }

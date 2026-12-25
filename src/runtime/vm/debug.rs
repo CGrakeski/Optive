@@ -67,20 +67,18 @@ impl Vm {
 
     pub fn debug_store_local(&mut self, name: &str, value: Value) -> bool {
         for i in (0..self.name_to_slot.len()).rev() {
-            if let Some(map) = &self.name_to_slot[i] {
-                if let Some(&slot) = map.get(name) {
-                    if let Some(locals) = self.locals_stack.get_mut(i) {
-                        if slot < locals.len() {
-                            match &locals[slot] {
-                                Value::Cell(c) => {
-                                    *c.borrow_mut() = value;
-                                }
-                                _ => locals[slot] = value,
-                            }
-                            return true;
-                        }
+            if let Some(map) = &self.name_to_slot[i]
+                && let Some(&slot) = map.get(name)
+                && let Some(locals) = self.locals_stack.get_mut(i)
+                && slot < locals.len()
+            {
+                match &locals[slot] {
+                    Value::Cell(c) => {
+                        *c.borrow_mut() = value;
                     }
+                    _ => locals[slot] = value,
                 }
+                return true;
             }
         }
         false
@@ -167,15 +165,15 @@ impl Vm {
                 let mut pairs: Vec<_> = map.iter().collect();
                 pairs.sort_by(|a, b| a.0.cmp(b.0));
                 for (name, &slot) in pairs {
-                    if let Some(locals) = self.locals_stack.get(i) {
-                        if let Some(v) = locals.get(slot) {
-                            let val = match v {
-                                Value::Cell(c) => c.borrow().clone(),
-                                other => other.clone(),
-                            };
-                            if !out.iter().any(|(n, _)| n == name) {
-                                out.push((name.clone(), val));
-                            }
+                    if let Some(locals) = self.locals_stack.get(i)
+                        && let Some(v) = locals.get(slot)
+                    {
+                        let val = match v {
+                            Value::Cell(c) => c.borrow().clone(),
+                            other => other.clone(),
+                        };
+                        if !out.iter().any(|(n, _)| n == name) {
+                            out.push((name.clone(), val));
                         }
                     }
                 }
@@ -195,10 +193,10 @@ impl Vm {
                 }
             }
             for ins in func.body.iter() {
-                if let crate::opcode::Instruction::BindFast { name, .. } = ins {
-                    if seen.insert(name.clone()) {
-                        names.push(name.clone());
-                    }
+                if let crate::opcode::Instruction::BindFast { name, .. } = ins
+                    && seen.insert(name.clone())
+                {
+                    names.push(name.clone());
                 }
             }
         }
@@ -229,23 +227,21 @@ impl Vm {
                     if let crate::opcode::Instruction::BindFast {
                         slot: s, name: n, ..
                     } = ins
+                        && n == name
                     {
-                        if n == name {
-                            slot = Some(*s);
-                            break;
-                        }
+                        slot = Some(*s);
+                        break;
                     }
                 }
             }
-            if let Some(s) = slot {
-                if let Some(locals) = self.locals_stack.last() {
-                    if let Some(v) = locals.get(s) {
-                        return Ok(match v {
-                            Value::Cell(c) => c.borrow().clone(),
-                            other => other.clone(),
-                        });
-                    }
-                }
+            if let Some(s) = slot
+                && let Some(locals) = self.locals_stack.last()
+                && let Some(v) = locals.get(s)
+            {
+                return Ok(match v {
+                    Value::Cell(c) => c.borrow().clone(),
+                    other => other.clone(),
+                });
             }
         }
         self.load_name(name)
@@ -293,17 +289,17 @@ impl Vm {
             // 把值换成 Cell 写回原槽，eval 内的赋值经 Cell 透传给调用者。
             let mut mapped: Option<(usize, usize)> = None;
             for (fi, entry) in self.name_to_slot.iter().enumerate().rev() {
-                if let Some(map) = entry {
-                    if let Some(&slot) = map.get(name.as_str()) {
-                        if self
-                            .locals_stack
-                            .get(fi)
-                            .is_some_and(|frame| slot < frame.len())
-                        {
-                            mapped = Some((fi, slot));
-                        }
-                        break;
+                if let Some(map) = entry
+                    && let Some(&slot) = map.get(name.as_str())
+                {
+                    if self
+                        .locals_stack
+                        .get(fi)
+                        .is_some_and(|frame| slot < frame.len())
+                    {
+                        mapped = Some((fi, slot));
                     }
+                    break;
                 }
             }
             if let Some((fi, slot)) = mapped {

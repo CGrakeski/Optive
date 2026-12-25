@@ -2012,16 +2012,17 @@ match (value) {
     let (code, stdout, stderr) = run_optive(&["check", "--json"], &root);
     assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON diagnostics");
-    assert!(json
-        .as_array()
-        .is_some_and(
-            |diagnostics| diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic["code"] == "W3001"
-                    && diagnostic["message"]
-                        .as_str()
-                        .is_some_and(|message| message.contains("missing: Err")))
-        ));
+    assert!(
+        json.as_array()
+            .is_some_and(
+                |diagnostics| diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic["code"] == "W3001"
+                        && diagnostic["message"]
+                            .as_str()
+                            .is_some_and(|message| message.contains("missing: Err")))
+            )
+    );
 
     let (code, stdout, stderr) = run_optive(&["check", "--deny-warnings"], &root);
     assert_eq!(code, 1, "stdout={stdout}\nstderr={stderr}");
@@ -2049,10 +2050,12 @@ fn check_rejects_unknown_loop_labels_before_codegen() {
     let (code, stdout, stderr) = run_optive(&["check", "--json"], &root);
     assert_eq!(code, 1, "stdout={stdout}\nstderr={stderr}");
     let json: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON diagnostics");
-    assert!(json.as_array().is_some_and(|diagnostics| diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic["code"] == "E6002"
-            && diagnostic["message"] == "unknown loop label `misspelled`")));
+    assert!(json.as_array().is_some_and(|diagnostics| {
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic["code"] == "E6002"
+                && diagnostic["message"] == "unknown loop label `misspelled`"
+        })
+    }));
 }
 
 #[test]

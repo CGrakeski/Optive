@@ -1,4 +1,4 @@
-use optive::{run_source_in_vm, vm::Vm, ExceptionKind};
+use optive::{ExceptionKind, run_source_in_vm, vm::Vm};
 
 fn evaluate(source: &str) -> String {
     run_source_in_vm(&mut Vm::with_workers(1), source, "<integer-fusions>")
@@ -58,9 +58,12 @@ fn fused_branches_handle_every_predicate_and_mutating_bounds() {
             ("==", a == b),
             ("!=", a != b),
         ] {
-            assert_eq!(evaluate(&format!(
-                "func compare(a,b) {{ if (a {op} b) {{ true }} else {{ false }} }}\ncompare({a},{b})"
-            )), expected.to_string());
+            assert_eq!(
+                evaluate(&format!(
+                    "func compare(a,b) {{ if (a {op} b) {{ true }} else {{ false }} }}\ncompare({a},{b})"
+                )),
+                expected.to_string()
+            );
         }
     }
     assert_eq!(
@@ -84,12 +87,29 @@ fn shared_cells_and_noninteger_protocols_keep_their_semantics() {
         "3"
     );
     assert_eq!(
-        evaluate("func factory() { var out=[]\nfunc update(a) { out=a*2\nout }\nfunc read() { out }\n[update,read] }\nlet f=factory()\nf[0](5)\nf[1]()"),
+        evaluate(
+            "func factory() { var out=[]\nfunc update(a) { out=a*2\nout }\nfunc read() { out }\n[update,read] }\nlet f=factory()\nf[0](5)\nf[1]()"
+        ),
         "10"
     );
-    assert_eq!(evaluate("func factory() { var x=7\nfunc advance() { x=x*3\nx=(x+1)%13\nx }\nadvance }\nvar advance=factory()\n[advance(),advance(),advance()]"), "[9, 2, 7]");
-    assert_eq!(evaluate("func f() { var n=5\nvar i=0\nfunc shrink() { n=n-1 }\nwhile(i<n) { i=i+1\nshrink() }\n[i,n] }\nf()"), "[3, 2]");
-    assert_eq!(evaluate("struct Box { var value\nfunc __mul__(self,n) { self.value*n } }\nfunc f(a,b) { var out=0\nout=a*b\nout }\nf(Box(7),3)"), "21");
+    assert_eq!(
+        evaluate(
+            "func factory() { var x=7\nfunc advance() { x=x*3\nx=(x+1)%13\nx }\nadvance }\nvar advance=factory()\n[advance(),advance(),advance()]"
+        ),
+        "[9, 2, 7]"
+    );
+    assert_eq!(
+        evaluate(
+            "func f() { var n=5\nvar i=0\nfunc shrink() { n=n-1 }\nwhile(i<n) { i=i+1\nshrink() }\n[i,n] }\nf()"
+        ),
+        "[3, 2]"
+    );
+    assert_eq!(
+        evaluate(
+            "struct Box { var value\nfunc __mul__(self,n) { self.value*n } }\nfunc f(a,b) { var out=0\nout=a*b\nout }\nf(Box(7),3)"
+        ),
+        "21"
+    );
     assert_eq!(
         evaluate("func f(a,b) { var out=0\nout=a*b\nout }\nf(1.5,2)"),
         "3"

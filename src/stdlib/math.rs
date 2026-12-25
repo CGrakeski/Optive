@@ -3,10 +3,10 @@
 use num_bigint::BigInt;
 use num_traits::Zero;
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{IteratorState, ModuleObject, Num, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 use super::{
     builtin, expect_arity, expect_int, expect_num_f64, expect_num_value, float_from_f64, submodule,
@@ -416,7 +416,7 @@ pub(super) fn math_range(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         n => {
             return Err(crate::error::RuntimeError::type_err(format!(
                 "range requires 1 to 3 arguments, got {n}"
-            )))
+            )));
         }
     };
     Ok(IteratorState::from_range(start, stop, stride).into_value())

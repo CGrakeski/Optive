@@ -1,8 +1,8 @@
 //! `std.os`：环境、进程与工作目录。
 
+use crate::Result;
 use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
-use crate::Result;
 
 use crate::shared::Shared;
 
@@ -36,7 +36,11 @@ pub(super) fn os_setenv(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     vm.caps.check_env("setenv")?;
     let key = expect_text("setenv", args, 0)?;
     let val = args[1].print_string();
-    std::env::set_var(key, val);
+    // SAFETY: std::env::set_var is unsafe in edition 2024 because it mutates
+    // process-wide state; this preserves the existing host setenv contract.
+    unsafe {
+        std::env::set_var(key, val);
+    }
     Ok(Value::None)
 }
 
@@ -99,7 +103,7 @@ pub(super) fn os_parse_cmdline(args: &[Value]) -> Result<(String, Vec<String>)> 
                     return Err(crate::error::RuntimeError::type_err(format!(
                         "run/capture args must be a list, got {}",
                         other.type_name()
-                    )))
+                    )));
                 }
             };
             Ok((cmd.clone(), extra))

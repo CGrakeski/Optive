@@ -10,22 +10,24 @@ mod common;
 
 use common::{assert_num, kinds, parse_ok, value};
 use optive::fmt::format_source;
-use optive::{tokenize, TokenKind};
+use optive::{TokenKind, tokenize};
 
 #[test]
 fn lex_emits_line_comment_token() {
     let toks = tokenize("let x = 1 // hi\n").expect("lex");
-    assert!(toks
-        .iter()
-        .any(|t| t.kind == TokenKind::LineComment && t.value == " hi"));
+    assert!(
+        toks.iter()
+            .any(|t| t.kind == TokenKind::LineComment && t.value == " hi")
+    );
 }
 
 #[test]
 fn lex_emits_block_comment_token() {
     let toks = tokenize("1 /* block */ 2").expect("lex");
-    assert!(toks
-        .iter()
-        .any(|t| t.kind == TokenKind::BlockComment && t.value == " block "));
+    assert!(
+        toks.iter()
+            .any(|t| t.kind == TokenKind::BlockComment && t.value == " block ")
+    );
 }
 
 #[test]

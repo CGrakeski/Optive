@@ -186,10 +186,12 @@ fn immutable_fields_can_be_initialized_once_but_remain_immutable() {
         "struct A { let x\nfunc __init__(self, value) { self.x = value } }\nlet a = A(7)\na.x = 8"
     )
     .is_err());
-    assert!(optive::run_source(
-        "struct A { let x\nfunc __init__(self) { self.x = 1\nself.x = 2 } }\nA()"
-    )
-    .is_err());
+    assert!(
+        optive::run_source(
+            "struct A { let x\nfunc __init__(self) { self.x = 1\nself.x = 2 } }\nA()"
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -200,10 +202,12 @@ fn defaults_and_finished_instances_obey_strong_field_contracts() {
     );
     assert_num("struct A { let x:: num = 8 }\nA().x", "8");
     assert!(optive::run_source("struct A { let x:: num = \"wrong\" }\nA()").is_err());
-    assert!(optive::run_source(
-        "struct A { var x:: num\nfunc __init__(self) { self.x = \"wrong\" } }\nA()"
-    )
-    .is_err());
+    assert!(
+        optive::run_source(
+            "struct A { var x:: num\nfunc __init__(self) { self.x = \"wrong\" } }\nA()"
+        )
+        .is_err()
+    );
     assert!(optive::run_source("struct A { var x\nfunc __init__(self) {} }\nA()").is_err());
 }
 
@@ -289,7 +293,9 @@ fn imported_defaults_and_init_use_the_defining_module_environment() {
         env!("CARGO_MANIFEST_DIR")
     )
     .replace('\\', "/");
-    let source = format!("import \"{path}\" as maker\nvar seed = 100\nmaker.Default().number + maker.Counter(\"ignored\").value");
+    let source = format!(
+        "import \"{path}\" as maker\nvar seed = 100\nmaker.Default().number + maker.Counter(\"ignored\").value"
+    );
     assert_num(&source, "15");
 }
 

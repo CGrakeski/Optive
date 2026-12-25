@@ -129,7 +129,7 @@ i
 
 #[test]
 fn coverage_active_disables_native_entry() {
-    use optive::coverage::{attach, CoverageState};
+    use optive::coverage::{CoverageState, attach};
     use optive::shared::Shared;
     let mut vm = Vm::with_workers(1).with_jit_config(config(JitMode::Auto));
     attach(&mut vm, Shared::new(CoverageState::default()));

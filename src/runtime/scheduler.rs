@@ -5,8 +5,8 @@
 //! - 阻塞等待（channel/mutex）在无就绪任务时 `Condvar` 休眠，由 `notify` 唤醒。
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
@@ -144,10 +144,10 @@ impl MnScheduler {
     pub fn note_scheduled_task(&self, task: &Shared<TaskInner>) {
         let key = task.as_ptr() as usize;
         let mut v = self.scheduled_tasks.lock();
-        if let Some(w) = v.get(&key) {
-            if w.upgrade().is_some() {
-                return;
-            }
+        if let Some(w) = v.get(&key)
+            && w.upgrade().is_some()
+        {
+            return;
         }
         v.insert(key, task.downgrade());
         // 偶尔修剪已结束任务的死弱引用
@@ -401,11 +401,7 @@ pub fn configured_workers() -> usize {
     match std::env::var("OPTIVE_WORKERS") {
         Ok(s) => {
             let n: usize = s.parse().unwrap_or(1);
-            if n == 0 {
-                num_cpus::get().max(1)
-            } else {
-                n
-            }
+            if n == 0 { num_cpus::get().max(1) } else { n }
         }
         Err(_) => 1,
     }

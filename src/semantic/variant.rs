@@ -4,9 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{Block, Expr, ExprKind, LValue, Stmt};
 
+use super::Diagnostic;
 use super::immutable::visit_destruct_defaults;
 use super::type_names::type_ann_name;
-use super::Diagnostic;
 
 #[derive(Clone, Debug)]
 pub(super) struct VariantShape {

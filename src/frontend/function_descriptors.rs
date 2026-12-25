@@ -1,8 +1,8 @@
 //! Validation and lexical lowering for declaration-time function descriptors.
 
+use crate::Result;
 use crate::ast::{Block, LocatedStmt, Program, Stmt};
 use crate::error::RuntimeError;
-use crate::Result;
 
 #[derive(Debug)]
 struct Lifted {

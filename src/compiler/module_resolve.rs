@@ -219,9 +219,11 @@ mod tests {
         let root = Path::new("/proj");
         let paths = package_module_candidates(root, &["constants"]);
         assert!(paths.iter().any(|path| path.ends_with("constants.tive")));
-        assert!(paths
-            .iter()
-            .any(|path| path.ends_with(Path::new("src").join("constants.tive"))));
+        assert!(
+            paths
+                .iter()
+                .any(|path| path.ends_with(Path::new("src").join("constants.tive")))
+        );
     }
 
     #[test]

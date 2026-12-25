@@ -8,15 +8,15 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc, Weak,
+    atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
+use crate::Result;
 use crate::error::RuntimeError;
 use crate::value::{DictMap, Value, ValueKey};
 use crate::vm::{OutputStream, Vm};
-use crate::Result;
 
 use super::net::load_server_config;
 use super::{expect_int, expect_text, io_map};
@@ -366,10 +366,10 @@ fn connection_module(conn: Arc<Connection>) -> Value {
             let mut stream = guard
                 .take()
                 .ok_or_else(|| RuntimeError::io_err("HTTP connection is closed"))?;
-            if let Some(config) = &conn.tls {
-                if let super::net::ConnInner::Plain(tcp) = stream {
-                    stream = handshake(tcp, config, &conn.shutdown)?;
-                }
+            if let Some(config) = &conn.tls
+                && let super::net::ConnInner::Plain(tcp) = stream
+            {
+                stream = handshake(tcp, config, &conn.shutdown)?;
             }
             let request = read_request_native(&mut DeadlineIo {
                 stream: &mut stream,
@@ -443,27 +443,28 @@ pub(super) fn http_serve(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         _ => {
             return Err(RuntimeError::type_err(
                 "serve requires (port, handler) or (host, port, handler)",
-            ))
+            ));
         }
     };
     serve_wrapper(vm, &listen_args, handler, false)
 }
 
 pub(super) fn http_serve_tls(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    let (listen_args, handler) =
-        match args {
-            [port, handler, cert, key] => (
-                vec![port.clone(), cert.clone(), key.clone()],
-                handler.clone(),
-            ),
-            [host, port, handler, cert, key] => (
-                vec![host.clone(), port.clone(), cert.clone(), key.clone()],
-                handler.clone(),
-            ),
-            _ => return Err(RuntimeError::type_err(
+    let (listen_args, handler) = match args {
+        [port, handler, cert, key] => (
+            vec![port.clone(), cert.clone(), key.clone()],
+            handler.clone(),
+        ),
+        [host, port, handler, cert, key] => (
+            vec![host.clone(), port.clone(), cert.clone(), key.clone()],
+            handler.clone(),
+        ),
+        _ => {
+            return Err(RuntimeError::type_err(
                 "serve_tls requires (port, handler, cert, key) or (host, port, handler, cert, key)",
-            )),
-        };
+            ));
+        }
+    };
     serve_wrapper(vm, &listen_args, handler, true)
 }
 
@@ -961,9 +962,11 @@ mod tests {
         let response = String::from_utf8(stream.output).unwrap();
         assert!(response.starts_with("HTTP/1.1 500 Internal Server Error\r\n"));
         assert!(!response.contains("private traceback detail"));
-        assert!(captured
-            .lock()
-            .unwrap()
-            .contains("private traceback detail"));
+        assert!(
+            captured
+                .lock()
+                .unwrap()
+                .contains("private traceback detail")
+        );
     }
 }

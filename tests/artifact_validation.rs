@@ -2,7 +2,7 @@
 use optive::{
     bc_cache,
     bundle::{BundleImage, BundleModule},
-    module_interface::{decode_interface, interface_digest_of, ModuleInterface},
+    module_interface::{ModuleInterface, decode_interface, interface_digest_of},
     vm::Vm,
 };
 use sha2::{Digest, Sha256};
@@ -83,10 +83,12 @@ fn interface_digest_version_and_bytecode_trailing_data_are_checked() {
     json["format"] = 3.into();
     assert!(decode_interface(&serde_json::to_vec(&json).unwrap()).is_err());
     for text in ["1e2147483647", "1e-2147483648", "1/0"] {
-        assert!(optive::module_interface::const_value_from_json(
-            &serde_json::json!({"kind":"num", "value":text})
-        )
-        .is_err());
+        assert!(
+            optive::module_interface::const_value_from_json(
+                &serde_json::json!({"kind":"num", "value":text})
+            )
+            .is_err()
+        );
     }
     json["format"] = 1.into();
     json["interface_digest"] = "forged".into();
@@ -140,7 +142,9 @@ fn validation_execution_child() {
         return;
     }
     for bound in [0, 1, 2, 8, 31, 64] {
-        let source = format!("var n = 0\nvar total = 0\nwhile (n < {bound}) {{ total = total + n\nn = n + 1 }}\ntotal");
+        let source = format!(
+            "var n = 0\nvar total = 0\nwhile (n < {bound}) {{ total = total + n\nn = n + 1 }}\ntotal"
+        );
         let program = bc_cache::decode_program(
             &bc_cache::encode_program(&optive::compile(&source).unwrap()).unwrap(),
         )
@@ -156,11 +160,12 @@ fn validation_execution_child() {
     let mut vm = Vm::with_workers(1).with_instruction_budget(1000);
     vm.load_program(optive::compile("while (true) { }").unwrap())
         .unwrap();
-    assert!(vm
-        .run()
-        .unwrap_err()
-        .message()
-        .contains("instruction budget exceeded"));
+    assert!(
+        vm.run()
+            .unwrap_err()
+            .message()
+            .contains("instruction budget exceeded")
+    );
 }
 
 #[test]

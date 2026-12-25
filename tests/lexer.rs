@@ -9,7 +9,7 @@
 mod common;
 
 use common::{assert_bool, assert_text, kinds};
-use optive::{lexer::input_status, tokenize, InputStatus, TokenKind};
+use optive::{InputStatus, TokenKind, lexer::input_status, tokenize};
 
 macro_rules! assert_kinds {
     ($src:expr, $($k:ident),+ $(,)?) => {
@@ -124,7 +124,9 @@ fn lex_colon_coloncolon() {
 
 #[test]
 fn lex_brackets() {
-    assert_kinds!("() {} []", LParen, RParen, LBrace, RBrace, LBracket, RBracket);
+    assert_kinds!(
+        "() {} []", LParen, RParen, LBrace, RBrace, LBracket, RBracket
+    );
 }
 
 #[test]

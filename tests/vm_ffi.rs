@@ -30,17 +30,17 @@ fn build_adding_dll() -> PathBuf {
             r#"
 use std::ffi::{c_char, CStr};
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn add(a: i32, b: i32) -> i32 {
     a.wrapping_add(b)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn mul_f64(a: f64, b: f64) -> f64 {
     a * b
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn c_strlen(s: *const c_char) -> i32 {
     if s.is_null() { return 0; }
     CStr::from_ptr(s).to_bytes().len() as i32
@@ -49,22 +49,22 @@ pub unsafe extern "C" fn c_strlen(s: *const c_char) -> i32 {
 #[repr(C)]
 pub struct Point { pub x: i32, pub y: i32 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn point_sum(p: *const Point) -> i32 {
     (*p).x + (*p).y
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn point_sum_by_value(p: Point) -> i32 {
     p.x + p.y
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn point_ident(p: Point) -> Point {
     p
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn apply_binop(
     a: i32,
     b: i32,
@@ -76,7 +76,7 @@ pub extern "C" fn apply_binop(
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn apply_unary_f64(
     x: f64,
     cb: Option<extern "C" fn(f64) -> f64>,

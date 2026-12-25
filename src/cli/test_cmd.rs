@@ -361,13 +361,13 @@ pub fn take_test_flags(args: &[String]) -> Result<(TestOptions, Vec<String>), St
             i += 1;
             continue;
         }
-        if let Some((name, inline)) = super::caps::split_long_option(a.as_str()) {
-            if name == "--jobs" {
-                let (value, next) = super::caps::take_long_option_value(args, i, inline, "--jobs")?;
-                opts.jobs = super::caps::parse_positive_usize("--jobs", value)?;
-                i = next;
-                continue;
-            }
+        if let Some((name, inline)) = super::caps::split_long_option(a.as_str())
+            && name == "--jobs"
+        {
+            let (value, next) = super::caps::take_long_option_value(args, i, inline, "--jobs")?;
+            opts.jobs = super::caps::parse_positive_usize("--jobs", value)?;
+            i = next;
+            continue;
         }
         match a.as_str() {
             "--cover" | "-cover" => opts.cover = true,

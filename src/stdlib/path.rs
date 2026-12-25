@@ -1,9 +1,9 @@
 //! `std.path` 路径操作与名称规范化。
 
+use crate::Result;
 use crate::shared::Shared;
 use crate::value::{ModuleObject, Value};
 use crate::vm::Vm;
-use crate::Result;
 
 #[cfg(windows)]
 use super::strip_windows_extended_prefix;

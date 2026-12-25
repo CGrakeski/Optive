@@ -7,15 +7,15 @@
 3. 提交前运行下方检查，确认 `git diff` 只包含预期改动；
 4. 一个提交聚焦一个主题；性能优化请附带同一机器的前后测量，不要只给绝对耗时。
 
-当前主分支已包含 T1 baseline JIT，默认 `OPTIVE_JIT=auto`；不需要切换到旧的 `feat/jit` 分支开发新功能。
+当前主分支已包含 T1 baseline JIT，默认 `OPTIVE_JIT=auto`；不需要切换到旧的 `feat/jit` 分支开发新功能。仓库使用 **Rust 2024 edition**（Rust 1.85+），主包与 `crates/python*` 保持一致。
 
 ## 提交前检查
 
 ```powershell
 cargo fmt --all -- --check
-cargo check --locked --all-targets --all-features
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo test --locked --all-features
+cargo check --locked --workspace --all-targets --all-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
 cargo run --locked --bin api-reference -- --check
 mdbook build docs
 ```
@@ -42,6 +42,7 @@ mdbook build docs
 - **错误与诊断**：使用 `RuntimeError` / 诊断辅助提供 `file:line:column`、错误码与可操作提示，不吞掉失败或伪造成功状态；
 - **能力检查**：新增文件、网络、进程、FFI 或 Python 操作前，在 `runtime/caps.rs` 对应检查点校验，并补充沙箱/权限测试；
 - **unsafe 与平台代码**：尽量限制在 FFI / Python / 平台边界，并写明安全前提；Android 不链接 `libffi` 的差异由条件编译处理；
+- **Rust 2024 写法**：优先使用 let-chains、`as_chunks` 和新标准库命名；`std::env::set_var/remove_var` 在 2024 edition 中为 unsafe，只能在测试/启动边界使用并确保串行与恢复；`unsafe fn` 内部的不安全操作写显式 `unsafe {}` 块；导出 C ABI 符号使用 `#[unsafe(no_mangle)]`；`gen` 已是保留字，不要用作 Rust 标识符；
 - **测试命名与隔离**：测试临时目录使用唯一名称并在退出时清理；依赖环境变量的测试显式设置/恢复；并发顺序断言固定 `workers=1` 或使用同步原语。
 
 ## 文档约定

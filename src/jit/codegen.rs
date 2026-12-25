@@ -14,12 +14,12 @@
 
 use std::collections::HashMap;
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{
-    types, AbiParam, Block as ClBlock, BlockArg, FuncRef, InstBuilder, MemFlagsData, SigRef, Value,
+    AbiParam, Block as ClBlock, BlockArg, FuncRef, InstBuilder, MemFlagsData, SigRef, Value, types,
 };
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -28,13 +28,13 @@ use cranelift_module::{Linkage, Module};
 
 use super::ir::{BailoutId, CmpOp, IntOp, IrInst, JitIr, RuntimeSymbol, VReg};
 use super::runtime::{
-    jit_rt_binary, jit_rt_load_global, jit_rt_resolve_call, jit_rt_safepoint, jit_rt_store_global,
-    jit_rt_unary, SYM_RT_BINARY, SYM_RT_LOAD_GLOBAL, SYM_RT_RESOLVE_CALL, SYM_RT_STORE_GLOBAL,
-    SYM_RT_UNARY, SYM_SAFEPOINT,
+    SYM_RT_BINARY, SYM_RT_LOAD_GLOBAL, SYM_RT_RESOLVE_CALL, SYM_RT_STORE_GLOBAL, SYM_RT_UNARY,
+    SYM_SAFEPOINT, jit_rt_binary, jit_rt_load_global, jit_rt_resolve_call, jit_rt_safepoint,
+    jit_rt_store_global, jit_rt_unary,
 };
 use super::values::{
-    encode_bool, encode_int, JitCtx, JitEntryFn, JIT_BAIL, JIT_CALL_IC_SIZE, JIT_FALSE,
-    JIT_FRAME_SELF, JIT_INT_MAX, JIT_INT_MIN, JIT_NONE, JIT_STATUS_BAIL, JIT_STATUS_OK, JIT_TRUE,
+    JIT_BAIL, JIT_CALL_IC_SIZE, JIT_FALSE, JIT_FRAME_SELF, JIT_INT_MAX, JIT_INT_MIN, JIT_NONE,
+    JIT_STATUS_BAIL, JIT_STATUS_OK, JIT_TRUE, JitCtx, JitEntryFn, encode_bool, encode_int,
 };
 
 /// 已编译的 T1 函数及其帧布局元数据（存于 `JitFunction`，全进程共享）。

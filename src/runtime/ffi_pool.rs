@@ -11,10 +11,10 @@ use std::thread;
 
 use parking_lot::Mutex;
 
-use crate::error::RuntimeError;
-use crate::ffi::{invoke_native_call_sampled, AbiType, ArgStorage, FfiCallable, RetStorage};
-use crate::gc::SharedGc;
 use crate::Result;
+use crate::error::RuntimeError;
+use crate::ffi::{AbiType, ArgStorage, FfiCallable, RetStorage, invoke_native_call_sampled};
+use crate::gc::SharedGc;
 
 pub(crate) type FfiPendingResult = std::result::Result<(RetStorage, i32), String>;
 

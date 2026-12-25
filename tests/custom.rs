@@ -13,9 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use optive::custom::{
-    self, build_active_from_ids, load_pack_dir, load_pack_staging, set_active_pack,
-    write_global_use, write_project_use, ActivePack, CliMsg, CustomPack, Diag, ErrorKindMsg,
-    ParseMsg, PROJECT_CUSTOM_FILE,
+    self, ActivePack, CliMsg, CustomPack, Diag, ErrorKindMsg, PROJECT_CUSTOM_FILE, ParseMsg,
+    build_active_from_ids, load_pack_dir, load_pack_staging, set_active_pack, write_global_use,
+    write_project_use,
 };
 use optive::error::{ExceptionKind, RuntimeError};
 use optive::{diagnostics, run_source};
@@ -31,11 +31,17 @@ fn with_temp_home<T>(f: impl FnOnce(&PathBuf) -> T) -> T {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let dir = tempfile_dir();
-    std::env::set_var("OPTIVE_HOME", &dir);
-    std::env::remove_var("OPTIVE_CUSTOM");
+    // SAFETY: guarded by HOME_LOCK and restored before returning.
+    unsafe {
+        std::env::set_var("OPTIVE_HOME", &dir);
+        std::env::remove_var("OPTIVE_CUSTOM");
+    }
     let out = f(&dir);
-    std::env::remove_var("OPTIVE_HOME");
-    std::env::remove_var("OPTIVE_CUSTOM");
+    // SAFETY: cleanup for the variables set above.
+    unsafe {
+        std::env::remove_var("OPTIVE_HOME");
+        std::env::remove_var("OPTIVE_CUSTOM");
+    }
     let _ = fs::remove_dir_all(&dir);
     out
 }

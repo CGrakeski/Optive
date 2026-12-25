@@ -531,15 +531,15 @@ impl Generator {
                 self.codegen.emit(Instruction::GetAttr(field.clone()));
             }
             ExprKind::Index { object, index } => {
-                if let ExprKind::Var(name) = &object.kind {
-                    if self.program.generic_functions.contains_key(name) {
-                        let type_args = monomorph::type_args_from_index_expr(index)
-                            .map_err(RuntimeError::msg)?;
-                        let func = self.instantiate_generic(name, type_args)?;
-                        self.codegen.emit(Instruction::Push(Value::Function(func)));
-                        self.codegen.emit(Instruction::ResolveFuncTypes);
-                        return Ok(());
-                    }
+                if let ExprKind::Var(name) = &object.kind
+                    && self.program.generic_functions.contains_key(name)
+                {
+                    let type_args =
+                        monomorph::type_args_from_index_expr(index).map_err(RuntimeError::msg)?;
+                    let func = self.instantiate_generic(name, type_args)?;
+                    self.codegen.emit(Instruction::Push(Value::Function(func)));
+                    self.codegen.emit(Instruction::ResolveFuncTypes);
+                    return Ok(());
                 }
                 self.gen_expr(object)?;
                 if self.expr_is_generic_type_formable(object) {

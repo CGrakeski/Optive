@@ -1,5 +1,5 @@
 use crate::error::LexError;
-use crate::token::{keyword_or_ident, Token, TokenKind};
+use crate::token::{Token, TokenKind, keyword_or_ident};
 
 enum StringEscape {
     Character(char),
@@ -752,7 +752,7 @@ impl Lexer {
                 Some(_) => {
                     return Err(format!(
                         "invalid {marker} escape: expected {digits} hexadecimal digits"
-                    ))
+                    ));
                 }
                 None => return Err(format!("unterminated {marker} escape")),
             }
@@ -969,20 +969,20 @@ impl Lexer {
         // 定宽后缀：`1i32`、`3.14f64`（较长优先）
         let saved = self.pos;
         let saved_col = self.column;
-        if let Some(ch) = self.peek_char() {
-            if ch.is_ascii_alphabetic() {
-                let suf_start = self.pos;
-                while matches!(self.peek_char(), Some(c) if c.is_ascii_alphanumeric()) {
-                    self.consume_char();
-                }
-                let suf = &self.source[suf_start..self.pos];
-                if crate::sized::LITERAL_SUFFIXES.contains(&suf) {
-                    let full = self.source[start..self.pos].to_string();
-                    return Token::new(TokenKind::NumLiteral, full, line, col);
-                }
-                self.pos = saved;
-                self.column = saved_col;
+        if let Some(ch) = self.peek_char()
+            && ch.is_ascii_alphabetic()
+        {
+            let suf_start = self.pos;
+            while matches!(self.peek_char(), Some(c) if c.is_ascii_alphanumeric()) {
+                self.consume_char();
             }
+            let suf = &self.source[suf_start..self.pos];
+            if crate::sized::LITERAL_SUFFIXES.contains(&suf) {
+                let full = self.source[start..self.pos].to_string();
+                return Token::new(TokenKind::NumLiteral, full, line, col);
+            }
+            self.pos = saved;
+            self.column = saved_col;
         }
         Token::new(TokenKind::NumLiteral, text, line, col)
     }
@@ -1025,19 +1025,19 @@ impl Lexer {
         let saved = self.pos;
         let saved_col = self.column;
         let mut suffix = "";
-        if let Some(ch) = self.peek_char() {
-            if ch.is_ascii_alphabetic() {
-                let suf_start = self.pos;
-                while matches!(self.peek_char(), Some(c) if c.is_ascii_alphanumeric()) {
-                    self.consume_char();
-                }
-                let candidate = &self.source[suf_start..self.pos];
-                if crate::sized::LITERAL_SUFFIXES.contains(&candidate) {
-                    suffix = candidate;
-                } else {
-                    self.pos = saved;
-                    self.column = saved_col;
-                }
+        if let Some(ch) = self.peek_char()
+            && ch.is_ascii_alphabetic()
+        {
+            let suf_start = self.pos;
+            while matches!(self.peek_char(), Some(c) if c.is_ascii_alphanumeric()) {
+                self.consume_char();
+            }
+            let candidate = &self.source[suf_start..self.pos];
+            if crate::sized::LITERAL_SUFFIXES.contains(&candidate) {
+                suffix = candidate;
+            } else {
+                self.pos = saved;
+                self.column = saved_col;
             }
         }
         Token::new(TokenKind::NumLiteral, format!("{value}{suffix}"), line, col)

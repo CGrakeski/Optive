@@ -50,7 +50,10 @@ fn preprocess(raw_args: &[String]) -> Result<Preprocessed, Box<dyn std::error::E
     let args = filtered_args;
     init_custom(custom_override.as_deref());
     if let Some(executable) = python {
-        env::set_var("OPTIVE_PYTHON", executable);
+        // SAFETY: CLI startup applies the validated override before running user code.
+        unsafe {
+            env::set_var("OPTIVE_PYTHON", executable);
+        }
     }
     Ok(Preprocessed {
         args,

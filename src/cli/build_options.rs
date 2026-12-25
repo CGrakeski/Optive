@@ -108,13 +108,13 @@ pub(super) fn parse_options(args: &[String]) -> Result<(BuildOptions, Option<Pat
     let mut path = None;
     let mut i = 0;
     while i < args.len() {
-        if let Some((name, inline)) = super::caps::split_long_option(args[i].as_str()) {
-            if name == "--jobs" {
-                let (value, next) = super::caps::take_long_option_value(args, i, inline, "--jobs")?;
-                opts.jobs = super::caps::parse_positive_usize("--jobs", value)?;
-                i = next;
-                continue;
-            }
+        if let Some((name, inline)) = super::caps::split_long_option(args[i].as_str())
+            && name == "--jobs"
+        {
+            let (value, next) = super::caps::take_long_option_value(args, i, inline, "--jobs")?;
+            opts.jobs = super::caps::parse_positive_usize("--jobs", value)?;
+            i = next;
+            continue;
         }
         match args[i].as_str() {
             "--explain" => opts.explain = true,
@@ -148,7 +148,7 @@ pub(super) fn parse_options(args: &[String]) -> Result<(BuildOptions, Option<Pat
                 opts.output = Some(PathBuf::from(value.trim_start_matches("--output=")));
             }
             value if value.starts_with('-') => {
-                return Err(format!("unknown build option: {value}"))
+                return Err(format!("unknown build option: {value}"));
             }
             value if path.is_none() => path = Some(PathBuf::from(value)),
             _ => return Err("build accepts at most one project path".into()),

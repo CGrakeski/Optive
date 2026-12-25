@@ -3,16 +3,16 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::Result;
 use crate::ast::{Block, Expr, ExprKind, LocatedStmt, Stmt};
 use crate::error::RuntimeError;
 use crate::frontend::token::Token;
 use crate::shared::Shared;
 use crate::value::Value;
 use crate::vm::Vm;
-use crate::Result;
 
 use super::convert::{ast_from_block, ast_from_expr, ast_from_stmt, ast_to_block, ast_to_expr};
-use super::{default_node, AstNodeKind, AstSyntax, RuntimeAstNode};
+use super::{AstNodeKind, AstSyntax, RuntimeAstNode, default_node};
 
 #[must_use]
 /// quote 产物：卫生名重命名后的模板（占位符未绑定时保持普通标识符）。
@@ -52,10 +52,10 @@ pub fn bind_value_to_source(value: &Value) -> Result<BindSource> {
         Value::RuntimeAst(node) => {
             if let Some(AstSyntax::Block(block)) = node.syntax.as_deref() {
                 // 单表达式块退化为表达式绑定，允许出现在表达式位置。
-                if block.len() == 1 {
-                    if let crate::ast::Stmt::Expr(e) = &block[0].stmt {
-                        return Ok(BindSource::Expr(e.clone()));
-                    }
+                if block.len() == 1
+                    && let crate::ast::Stmt::Expr(e) = &block[0].stmt
+                {
+                    return Ok(BindSource::Expr(e.clone()));
                 }
                 return Ok(BindSource::Stmts(block.clone()));
             }
@@ -121,18 +121,18 @@ impl crate::frontend::visit::VisitMut for BindSubst<'_> {
         if self.error.is_some() {
             return;
         }
-        if let ExprKind::Var(name) = &expr.kind {
-            if let Some(source) = self.binds.get(name) {
-                match source {
-                    BindSource::Expr(e) => {
-                        *expr = e.clone();
-                    }
-                    BindSource::Stmts(_) => {
-                        self.error = Some(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
-                    }
+        if let ExprKind::Var(name) = &expr.kind
+            && let Some(source) = self.binds.get(name)
+        {
+            match source {
+                BindSource::Expr(e) => {
+                    *expr = e.clone();
                 }
-                return;
+                BindSource::Stmts(_) => {
+                    self.error = Some(RuntimeError::msg("宏展开结果种类与该位置不匹配"));
+                }
             }
+            return;
         }
         // 不进入嵌套 quote / quote_token 体：其占位符属于内层模板。
         if matches!(
@@ -148,13 +148,12 @@ impl crate::frontend::visit::VisitMut for BindSubst<'_> {
         if self.error.is_some() {
             return;
         }
-        if let Stmt::Expr(e) = stmt {
-            if let ExprKind::Var(name) = &e.kind {
-                if let Some(BindSource::Stmts(b)) = self.binds.get(name) {
-                    *stmt = Stmt::Block(b.clone());
-                    return;
-                }
-            }
+        if let Stmt::Expr(e) = stmt
+            && let ExprKind::Var(name) = &e.kind
+            && let Some(BindSource::Stmts(b)) = self.binds.get(name)
+        {
+            *stmt = Stmt::Block(b.clone());
+            return;
         }
         crate::frontend::visit::walk_stmt(self, stmt);
     }

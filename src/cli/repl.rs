@@ -248,11 +248,10 @@ pub(crate) fn repl_with_project(caps: Capabilities, project: Option<(PathBuf, En
         }
     };
     let hist = history_path();
-    if let Err(error) = rl.load_history(&hist) {
-        if !matches!(error, ReadlineError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound)
-        {
-            color::eprint_error(format!("REPL history load failed: {error}"));
-        }
+    if let Err(error) = rl.load_history(&hist)
+        && !matches!(error, ReadlineError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound)
+    {
+        color::eprint_error(format!("REPL history load failed: {error}"));
     }
 
     let mut vm = new_repl_vm(&caps, project.as_ref());
@@ -421,11 +420,11 @@ pub(crate) fn repl_with_project(caps: Capabilities, project: Option<(PathBuf, En
         }
     }
 
-    if let Some(parent) = hist.parent() {
-        if let Err(error) = std::fs::create_dir_all(parent) {
-            color::eprint_error(format!("REPL history directory failed: {error}"));
-            return;
-        }
+    if let Some(parent) = hist.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        color::eprint_error(format!("REPL history directory failed: {error}"));
+        return;
     }
     if let Err(error) = rl.save_history(&hist) {
         color::eprint_error(format!("REPL history save failed: {error}"));
@@ -439,18 +438,22 @@ mod repl_tests {
     #[test]
     fn completion_uses_prior_repl_cells() {
         let (_, candidates) = repl_completions("func alpha() { return 1 }\n", "alp", "alp".len());
-        assert!(candidates
-            .iter()
-            .any(|candidate| candidate.replacement == "alpha"));
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.replacement == "alpha")
+        );
     }
 
     #[test]
     fn completion_replaces_only_member_suffix() {
         let (start, candidates) = repl_completions("", "std.ma", "std.ma".len());
         assert_eq!(start, "std.".len());
-        assert!(candidates
-            .iter()
-            .any(|candidate| candidate.replacement == "math"));
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.replacement == "math")
+        );
     }
 
     #[test]
