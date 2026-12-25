@@ -35,3 +35,4 @@
 # 设计参考
 
 - [Token 宏设计参考](design-token-macros.md)
+- [语言与 CLI 设计提案（评审稿）](design/language-cli-proposals.md)

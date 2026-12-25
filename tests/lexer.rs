@@ -8,7 +8,7 @@
 )]
 mod common;
 
-use common::kinds;
+use common::{assert_bool, assert_text, kinds};
 use optive::{lexer::input_status, tokenize, InputStatus, TokenKind};
 
 macro_rules! assert_kinds {
@@ -281,8 +281,8 @@ fn lex_with_make() {
 }
 
 #[test]
-fn lex_intern_export() {
-    assert_kinds!("intern export", KwIntern, KwExport);
+fn lex_export_and_intern_is_identifier() {
+    assert_kinds!("intern export", Identifier, KwExport);
 }
 
 #[test]
@@ -437,4 +437,51 @@ fn lex_signed_hex_and_binary() {
         .find(|t| t.kind == TokenKind::NumLiteral)
         .expect("num");
     assert_eq!(lit.value, "16");
+}
+
+#[test]
+fn lex_radix_literals_use_arbitrary_precision_and_sized_suffixes() {
+    let literal = |source: &str| {
+        tokenize(source)
+            .expect("lex")
+            .into_iter()
+            .find(|t| t.kind == TokenKind::NumLiteral)
+            .expect("num")
+    };
+    assert_eq!(literal("0x8000000000000000").value, "9223372036854775808");
+    assert_eq!(literal("-0x8000000000000000").value, "-9223372036854775808");
+    assert_eq!(literal("0x10u64").value, "16u64");
+    assert_eq!(literal("0b1010i32").value, "10i32");
+    assert_eq!(literal("-0x10i64").value, "-16i64");
+}
+
+#[test]
+fn radix_literals_evaluate_to_bigints_and_sized_values() {
+    assert_eq!(common::num("0x8000000000000000"), "9223372036854775808");
+    assert_eq!(common::num("-0x8000000000000000"), "-9223372036854775808");
+    assert_text("type(0x10u64)", "u64");
+    assert_bool("0x10u64 == 16u64", true);
+}
+
+#[test]
+fn input_status_reuses_lexer_for_fstring_interpolations() {
+    for source in [
+        r#"f"{ "(" }""#,
+        r#"f"{m#{1}#}""#,
+        r#"f"{1 /* : */ + 2}""#,
+        "f\"{f\"{ \"}\" }\"}\"",
+    ] {
+        assert_eq!(
+            input_status(source),
+            InputStatus::Complete,
+            "source: {source}"
+        );
+    }
+    for source in [r#"f"{ "(" "#, r#"f"{1 /* waiting"#, "f\"{f\"{ \"}\" }"] {
+        assert_eq!(
+            input_status(source),
+            InputStatus::Incomplete,
+            "source: {source}"
+        );
+    }
 }

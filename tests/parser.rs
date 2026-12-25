@@ -549,9 +549,56 @@ fn parse_use_items() {
 }
 
 #[test]
-fn parse_intern_export() {
-    parse_ok("intern let x = 1");
+fn parse_export_declarations() {
+    parse_ok("let x = 1");
     parse_ok("export let y = 2");
+    parse_ok("export const C = 3");
+    parse_ok("export var v = 4");
+    parse_ok("export func f() { return 1 }");
+    parse_ok("export struct S { let x }");
+    parse_ok("export enum E { A }");
+    parse_ok("export variant V { A = struct { let x } }");
+    parse_ok("export protocol P { func m(self) {} }");
+    parse_ok("export friend func g(x) { return x }");
+    parse_ok("export macro m(x) { return x }");
+    parse_ok("export typed struct T { let x: i32 }");
+}
+
+#[test]
+fn parse_intern_is_not_a_visibility_keyword() {
+    parse_ok("let intern = 1");
+    parse_ok("intern(1)");
+    parse_err("intern let x = 1");
+    // `intern` is now an ordinary identifier; before `func` it can only be a
+    // decorator expression, never a visibility modifier.
+    let program = parse_program("intern func hidden() { return 0 }").unwrap();
+    match &program.stmts[0].stmt {
+        optive::ast::Stmt::FuncDecl {
+            visibility,
+            decorators,
+            ..
+        } => {
+            assert_eq!(*visibility, optive::ast::Visibility::Default);
+            assert_eq!(decorators.len(), 1);
+        }
+        other => panic!("expected func decl, got {other:?}"),
+    }
+}
+
+#[test]
+fn parse_export_only_on_declarations() {
+    parse_err("export if (true) { print(1) }");
+    parse_err("export return 1");
+    parse_err("export use std.math.{ range }");
+    parse_err("export import std.math as math");
+    parse_err("export while (true) { break }");
+    parse_err("export for (x in xs) { print(x) }");
+    parse_err("export try { print(1) } catch (e) { print(e) }");
+    parse_err("export match (x) { case 1 { 1 } else { 2 } }");
+    parse_err("export print(1)");
+    parse_err("export with (ctx) { print(1) }");
+    parse_err("export 1 + 2");
+    parse_err("export { print(1) }");
 }
 
 #[test]
@@ -619,10 +666,10 @@ fn parse_for_else() {
 }
 
 #[test]
-fn parse_intern_func_with_mutex() {
+fn parse_func_with_mutex() {
     parse_ok(
         r"
-intern func walk_into(dir, stats) {
+func walk_into(dir, stats) {
   with (stats.lock() as g) {
     g.set(g.get() + 1)
   }

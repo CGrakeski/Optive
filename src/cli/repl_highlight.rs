@@ -36,19 +36,19 @@ const fn style_for(kind: TokenKind) -> Style {
         ColonEq, Comma, Dot, Ellipsis, EqEq, FStringLiteral, FatArrow, Ge, Gt, GtGt, KwAnd, KwAs,
         KwAwait, KwBreak, KwCase, KwCatch, KwConst, KwContinue, KwDel, KwDo, KwElif, KwElse,
         KwEnum, KwExport, KwFor, KwFriend, KwFunc, KwGen, KwGo, KwHandle, KwIf, KwImport, KwIn,
-        KwIntern, KwIs, KwLet, KwLoop, KwMacro, KwMake, KwMatch, KwNot, KwOr, KwOutside,
-        KwOverload, KwPar, KwProtocol, KwQuote, KwReturn, KwSelect, KwSnap, KwStruct, KwSuspend,
-        KwThen, KwThrow, KwTry, KwTyped, KwUse, KwVar, KwVariant, KwWhile, KwWith, KwYield, Le,
-        LineComment, Lt, LtLt, Minus, Ne, NumLiteral, Percent, Pipe, Placeholder, Plus, Slash,
-        Star, StarStar, StringLiteral, Tilde,
+        KwIs, KwLet, KwLoop, KwMacro, KwMake, KwMatch, KwNot, KwOr, KwOutside, KwOverload, KwPar,
+        KwProtocol, KwQuote, KwReturn, KwSelect, KwSnap, KwStruct, KwSuspend, KwThen, KwThrow,
+        KwTry, KwTyped, KwUse, KwVar, KwVariant, KwWhile, KwWith, KwYield, Le, LineComment, Lt,
+        LtLt, Minus, Ne, NumLiteral, Percent, Pipe, Placeholder, Plus, Slash, Star, StarStar,
+        StringLiteral, Tilde,
     };
     match kind {
         KwLet | KwVar | KwConst | KwFunc | KwGen | KwFriend | KwDo | KwReturn | KwIf | KwElif
         | KwElse | KwAnd | KwOr | KwNot | KwLoop | KwWhile | KwBreak | KwContinue | KwImport
-        | KwUse | KwAs | KwIntern | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen
-        | KwHandle | KwGo | KwPar | KwSnap | KwAwait | KwSelect | KwYield | KwSuspend | KwMatch
-        | KwCase | KwTry | KwCatch | KwThrow | KwDel | KwOutside | KwOverload | KwMacro
-        | KwQuote | KwTyped => Style::Kw,
+        | KwUse | KwAs | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen | KwHandle
+        | KwGo | KwPar | KwSnap | KwAwait | KwSelect | KwYield | KwSuspend | KwMatch | KwCase
+        | KwTry | KwCatch | KwThrow | KwDel | KwOutside | KwOverload | KwMacro | KwQuote
+        | KwTyped => Style::Kw,
 
         KwVariant | KwEnum | KwStruct | KwProtocol | ColonColon => Style::TypeKw,
 

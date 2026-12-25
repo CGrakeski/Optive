@@ -2,6 +2,7 @@
 //! token 以 `Value::Token(Arc<Token>)` 表示；token 串为 `list[token]`。
 
 use crate::error::RuntimeError;
+use crate::frontend::lexer::{is_ident_continue, is_ident_start};
 use crate::frontend::token::{keyword_or_ident, Token, TokenKind};
 use crate::value::{Num, Value};
 use std::sync::Arc;
@@ -80,14 +81,12 @@ pub fn ident(vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
     let _ = vm;
     expect_one("ident", args)?;
     let name = expect_text("ident", &args[0])?;
-    if name.is_empty()
-        || !name
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphabetic() || c == '_')
-        || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        || keyword_or_ident(&name) != TokenKind::Identifier
-    {
+    let mut chars = name.chars();
+    let valid = chars.next().is_some_and(is_ident_start)
+        && chars.all(is_ident_continue)
+        && name != "_"
+        && keyword_or_ident(&name) == TokenKind::Identifier;
+    if !valid {
         return Err(err(format!("std.tokens.ident: 非法标识符 `{name}`")));
     }
     Ok(gen_token(TokenKind::Identifier, name))
@@ -168,53 +167,68 @@ pub fn newline(vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
     Ok(gen_token(TokenKind::Newline, "\n"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenCategory {
+    Identifier,
+    Keyword,
+    Number,
+    String,
+    FString,
+    Bytes,
+    Newline,
+    Comment,
+    End,
+    Mismatch,
+    Op,
+    Punct,
+}
+
+/// token 的唯一分类入口：`kind()` 与所有 `is_*` 谓词都由它驱动。
+fn token_category(kind: TokenKind) -> TokenCategory {
+    use TokenKind::{
+        Ampersand, Arrow, Assign, Bang, Bar, BlockComment, BytesLiteral, Caret, Colon, ColonColon,
+        ColonEq, Comma, Dot, Ellipsis, End, EqEq, FStringLiteral, FatArrow, Ge, Gt, GtGt, Hash,
+        Identifier, KwAnd, KwAs, KwAwait, KwBreak, KwCase, KwCatch, KwConst, KwContinue, KwDefer,
+        KwDel, KwDo, KwElif, KwElse, KwEnum, KwExport, KwFor, KwFriend, KwFunc, KwGen, KwGo,
+        KwHandle, KwIf, KwImport, KwIn, KwIs, KwLet, KwLoop, KwMacro, KwMake, KwMatch, KwNot, KwOr,
+        KwOutside, KwOverload, KwPar, KwProtocol, KwQuote, KwReturn, KwSelect, KwSnap, KwStruct,
+        KwSuspend, KwThen, KwThrow, KwTry, KwTyped, KwUse, KwVar, KwVariant, KwWhile, KwWith,
+        KwYield, LBrace, LBracket, LParen, Le, LineComment, Lt, LtLt, Minus, Mismatch, Ne, Newline,
+        NumLiteral, Percent, Pipe, Placeholder, Plus, Question, RBrace, RBracket, RParen, Slash,
+        Star, StarStar, StringLiteral, Tilde,
+    };
+    match kind {
+        Identifier => TokenCategory::Identifier,
+        NumLiteral => TokenCategory::Number,
+        StringLiteral => TokenCategory::String,
+        FStringLiteral => TokenCategory::FString,
+        BytesLiteral => TokenCategory::Bytes,
+        Newline => TokenCategory::Newline,
+        LineComment | BlockComment => TokenCategory::Comment,
+        End => TokenCategory::End,
+        Mismatch => TokenCategory::Mismatch,
+        Placeholder | Ellipsis | Hash | Comma | Dot | Colon | Assign | LParen | RParen | LBrace
+        | RBrace | LBracket | RBracket => TokenCategory::Punct,
+        Plus | Minus | Star | StarStar | Slash | Percent | Ampersand | Caret | Tilde | Bang
+        | Question | EqEq | Ne | Lt | Gt | Le | Ge | LtLt | GtGt | ColonEq | ColonColon | Arrow
+        | FatArrow | Pipe | Bar => TokenCategory::Op,
+        KwLet | KwVar | KwConst | KwFunc | KwGen | KwFriend | KwDo | KwReturn | KwIf | KwElif
+        | KwElse | KwAnd | KwOr | KwNot | KwLoop | KwWhile | KwBreak | KwContinue | KwDefer
+        | KwImport | KwUse | KwAs | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen
+        | KwHandle | KwGo | KwPar | KwSnap | KwAwait | KwSelect | KwYield | KwSuspend
+        | KwVariant | KwEnum | KwStruct | KwProtocol | KwMacro | KwQuote | KwTyped | KwMatch
+        | KwCase | KwTry | KwCatch | KwThrow | KwDel | KwOutside | KwOverload => {
+            TokenCategory::Keyword
+        }
+    }
+}
+
 fn is_op_kind(k: TokenKind) -> bool {
-    matches!(
-        k,
-        TokenKind::Plus
-            | TokenKind::Minus
-            | TokenKind::Star
-            | TokenKind::StarStar
-            | TokenKind::Slash
-            | TokenKind::Percent
-            | TokenKind::Ampersand
-            | TokenKind::Caret
-            | TokenKind::Tilde
-            | TokenKind::Bang
-            | TokenKind::Question
-            | TokenKind::EqEq
-            | TokenKind::Ne
-            | TokenKind::Lt
-            | TokenKind::Gt
-            | TokenKind::Le
-            | TokenKind::Ge
-            | TokenKind::LtLt
-            | TokenKind::GtGt
-            | TokenKind::ColonEq
-            | TokenKind::ColonColon
-            | TokenKind::Arrow
-            | TokenKind::FatArrow
-            | TokenKind::Pipe
-            | TokenKind::Bar
-            | TokenKind::Ellipsis
-    )
+    token_category(k) == TokenCategory::Op
 }
 
 fn is_punct_kind(k: TokenKind) -> bool {
-    matches!(
-        k,
-        TokenKind::Comma
-            | TokenKind::Dot
-            | TokenKind::Colon
-            | TokenKind::Assign
-            | TokenKind::LParen
-            | TokenKind::RParen
-            | TokenKind::LBrace
-            | TokenKind::RBrace
-            | TokenKind::LBracket
-            | TokenKind::RBracket
-            | TokenKind::Hash
-    )
+    token_category(k) == TokenCategory::Punct
 }
 
 fn expect_token(api: &str, v: &Value) -> R<Token> {
@@ -241,20 +255,19 @@ fn single<'a>(toks: &'a [Arc<Token>], api: &str) -> R<&'a Token> {
 }
 
 pub fn kind_name(k: TokenKind) -> &'static str {
-    match k {
-        TokenKind::Identifier => "ident",
-        TokenKind::NumLiteral => "num",
-        TokenKind::StringLiteral => "text",
-        TokenKind::FStringLiteral => "fstring",
-        TokenKind::BytesLiteral => "bytes",
-        TokenKind::Newline => "newline",
-        TokenKind::LineComment | TokenKind::BlockComment => "comment",
-        TokenKind::End => "end",
-        TokenKind::Mismatch => "mismatch",
-        TokenKind::Placeholder | TokenKind::Ellipsis | TokenKind::Hash => "punct",
-        k if is_op_kind(k) => "op",
-        k if is_punct_kind(k) => "punct",
-        _ => "keyword",
+    match token_category(k) {
+        TokenCategory::Identifier => "ident",
+        TokenCategory::Keyword => "keyword",
+        TokenCategory::Number => "num",
+        TokenCategory::String => "text",
+        TokenCategory::FString => "fstring",
+        TokenCategory::Bytes => "bytes",
+        TokenCategory::Newline => "newline",
+        TokenCategory::Comment => "comment",
+        TokenCategory::End => "end",
+        TokenCategory::Mismatch => "mismatch",
+        TokenCategory::Op => "op",
+        TokenCategory::Punct => "punct",
     }
 }
 
@@ -283,35 +296,23 @@ fn is_pred(args: &[Value], api: &str, f: impl Fn(TokenKind) -> bool) -> R<Value>
 }
 
 pub fn is_ident(_vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
-    is_pred(args, "is_ident", |k| k == TokenKind::Identifier)
+    is_pred(args, "is_ident", |k| {
+        token_category(k) == TokenCategory::Identifier
+    })
 }
 pub fn is_keyword(_vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
     is_pred(args, "is_keyword", |k| {
-        !matches!(k, TokenKind::Identifier)
-            && !is_op_kind(k)
-            && !is_punct_kind(k)
-            && !matches!(
-                k,
-                TokenKind::NumLiteral
-                    | TokenKind::StringLiteral
-                    | TokenKind::FStringLiteral
-                    | TokenKind::BytesLiteral
-                    | TokenKind::Newline
-                    | TokenKind::LineComment
-                    | TokenKind::BlockComment
-                    | TokenKind::End
-                    | TokenKind::Mismatch
-            )
+        token_category(k) == TokenCategory::Keyword
     })
 }
 pub fn is_literal(_vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
     is_pred(args, "is_literal", |k| {
         matches!(
-            k,
-            TokenKind::NumLiteral
-                | TokenKind::StringLiteral
-                | TokenKind::FStringLiteral
-                | TokenKind::BytesLiteral
+            token_category(k),
+            TokenCategory::Number
+                | TokenCategory::String
+                | TokenCategory::FString
+                | TokenCategory::Bytes
         )
     })
 }
@@ -322,7 +323,9 @@ pub fn is_punct(_vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
     is_pred(args, "is_punct", is_punct_kind)
 }
 pub fn is_newline(_vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
-    is_pred(args, "is_newline", |k| k == TokenKind::Newline)
+    is_pred(args, "is_newline", |k| {
+        token_category(k) == TokenCategory::Newline
+    })
 }
 
 /// 按顶层逗号切分（忽略 `()`/`[]`/`{}` 内部逗号）；空段保留为空列表。
@@ -503,11 +506,7 @@ pub fn unparse(_vm: &mut crate::vm::Vm, args: &[Value]) -> R<Value> {
     let mut out = String::new();
     let mut prev_punct = true;
     for t in &toks {
-        let is_punct = is_punct_kind(t.kind)
-            || matches!(
-                t.kind,
-                TokenKind::Dot | TokenKind::Comma | TokenKind::Colon | TokenKind::LParen
-            );
+        let is_punct = is_punct_kind(t.kind);
         let is_postfix = matches!(
             t.kind,
             TokenKind::Comma

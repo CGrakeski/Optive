@@ -169,26 +169,45 @@ fn run_script_path_with_deps(
     })
 }
 
-pub(crate) fn run_script_file(path: &str, caps: Capabilities) {
-    if let Err(e) = run_script_path(Path::new(path), caps) {
+pub(crate) fn run_script_file(path: &str, caps: Capabilities, script_args: &[String]) {
+    if let Err(e) = run_script_path(Path::new(path), caps, script_args) {
         color::eprint_error(e.to_string());
         process::exit(1);
     }
 }
 
-fn run_script_path(path: &Path, caps: Capabilities) -> Result<(), Box<dyn std::error::Error>> {
+fn run_script_path(
+    path: &Path,
+    caps: Capabilities,
+    script_args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
     let source = caps
         .read_to_string("script entry", path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let file = path.to_string_lossy().to_string();
-    run_in_vm(&source, &file, caps, None, false, |_| {})
+    run_in_vm(
+        &source,
+        &file,
+        caps,
+        Some(build_script_argv(&file, script_args)),
+        false,
+        |_| {},
+    )
 }
 
 pub(crate) fn run_inline_source(
     source: &str,
     caps: Capabilities,
+    script_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    run_in_vm(source, "<string>", caps, None, true, |_| {})
+    run_in_vm(
+        source,
+        "<string>",
+        caps,
+        Some(build_script_argv("<string>", script_args)),
+        true,
+        |_| {},
+    )
 }
 
 /// 公共 VM 执行入口：创建 VM、设置能力、运行源码。

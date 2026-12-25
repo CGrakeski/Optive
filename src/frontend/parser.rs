@@ -9,6 +9,21 @@ use crate::error::ParseError;
 use crate::lexer::Lexer;
 use crate::token::{Token, TokenKind};
 
+fn stmt_accepts_visibility(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::VarDecl { .. }
+            | Stmt::DestructDecl { .. }
+            | Stmt::FuncDecl { .. }
+            | Stmt::ProtocolDecl { .. }
+            | Stmt::StructDecl { .. }
+            | Stmt::MacroDecl { .. }
+            | Stmt::FriendFuncDecl { .. }
+            | Stmt::EnumDecl { .. }
+            | Stmt::VariantDecl { .. }
+    )
+}
+
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
@@ -364,9 +379,29 @@ impl Parser {
 
     fn parse_stmt_body(&mut self) -> Result<Stmt, ParseError> {
         self.skip_newlines();
+        let modifier_line = self.current().line;
+        let modifier_column = self.current().column;
         let vis = self.parse_visibility();
         let is_const = self.match_kind(TokenKind::KwConst);
+        if vis == Visibility::Exported {
+            let stmt = self.parse_stmt_after_modifiers(vis, is_const)?;
+            if !stmt_accepts_visibility(&stmt) {
+                return Err(ParseError::here(
+                    modifier_line,
+                    modifier_column,
+                    "`export` can only modify a declaration (func, gen, let, var, const, struct, enum, variant, protocol, friend func, or macro)",
+                ));
+            }
+            return Ok(stmt);
+        }
+        self.parse_stmt_after_modifiers(vis, is_const)
+    }
 
+    fn parse_stmt_after_modifiers(
+        &mut self,
+        vis: Visibility,
+        is_const: bool,
+    ) -> Result<Stmt, ParseError> {
         // 语句位置也可以写块；`...` 在此同样是空块（故 `{...}` 自然是 `{{}}`）。
         if vis == Visibility::Default && !is_const && self.match_kind(TokenKind::Ellipsis) {
             return Ok(Stmt::Block(Block::new()));
@@ -670,9 +705,7 @@ impl Parser {
     }
 
     fn parse_visibility(&mut self) -> Visibility {
-        if self.match_kind(TokenKind::KwIntern) {
-            Visibility::Internal
-        } else if self.match_kind(TokenKind::KwExport) {
+        if self.match_kind(TokenKind::KwExport) {
             Visibility::Exported
         } else {
             Visibility::Default

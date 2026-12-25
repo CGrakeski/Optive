@@ -298,14 +298,9 @@ fn float_core(x: f64, spec: &Spec, spec_text: &str) -> Result<String> {
         }
         _ => unreachable!("float_core called with non-float type"),
     };
-    let sign = if x < 0.0 || core.starts_with('-') {
-        ""
-    } else if spec.plus_sign {
-        "+"
-    } else {
-        ""
-    };
-    Ok(format!("{sign}{core}"))
+    // Sign handling belongs to the outer formatter only. Keeping it here as
+    // well made positive values with `+` render as `++3.5`.
+    Ok(core)
 }
 
 fn int_core(n: &BigInt, spec: &Spec) -> String {

@@ -8,6 +8,7 @@ use std::process;
 use super::color;
 use super::commands::{self, AddOptions};
 use super::doctor;
+use super::error::usage;
 use super::manifest;
 use super::registry;
 use super::resolve;
@@ -23,15 +24,20 @@ pub(crate) fn cmd_update(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             "-v" | "--verbose" => verbose = true,
             s if !s.starts_with('-') => {
                 if only.is_some() {
-                    return Err("usage: Optive update [name] [--dry-run] [-v]".into());
+                    return Err(usage("usage: Optive update [name] [--dry-run] [-v]"));
                 }
                 only = Some(s.to_string());
             }
-            other => return Err(format!("unknown update flag: {other}").into()),
+            other => return Err(usage(format!("unknown update flag: {other}"))),
         }
     }
     let project = manifest::find_project(None)?;
     print_project_header(&project);
+    if let Some(name) = &only {
+        if !project.manifest.dependencies.contains_key(name) {
+            return Err(format!("dependency `{name}` not found in Optive.toml").into());
+        }
+    }
     if dry_run {
         let lines = resolve::dry_run_summary(&project, verbose)?;
         for line in lines {
@@ -57,31 +63,43 @@ pub(crate) fn cmd_add(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         match args[i].as_str() {
             "--name" => {
                 i += 1;
-                name = Some(args.get(i).ok_or("--name requires a value")?.clone());
+                name = Some(
+                    args.get(i)
+                        .ok_or_else(|| usage("--name requires a value"))?
+                        .clone(),
+                );
             }
             "--branch" => {
                 i += 1;
-                branch = Some(args.get(i).ok_or("--branch requires a value")?.clone());
+                branch = Some(
+                    args.get(i)
+                        .ok_or_else(|| usage("--branch requires a value"))?
+                        .clone(),
+                );
             }
             "--tag" => {
                 i += 1;
-                tag = Some(args.get(i).ok_or("--tag requires a value")?.clone());
+                tag = Some(
+                    args.get(i)
+                        .ok_or_else(|| usage("--tag requires a value"))?
+                        .clone(),
+                );
             }
             s if !s.starts_with('-') => {
                 if target.is_some() {
-                    return Err(
-                        "usage: Optive add <git-url|pack[@version]> [--name N] [--branch B|--tag T]"
-                            .into(),
-                    );
+                    return Err(usage(
+                        "usage: Optive add <git-url|pack[@version]> [--name N] [--branch B|--tag T]",
+                    ));
                 }
                 target = Some(s.to_string());
             }
-            other => return Err(format!("unknown add flag: {other}").into()),
+            other => return Err(usage(format!("unknown add flag: {other}"))),
         }
         i += 1;
     }
-    let target = target
-        .ok_or("usage: Optive add <git-url|pack[@version]> [--name N] [--branch B|--tag T]")?;
+    let target = target.ok_or_else(|| {
+        usage("usage: Optive add <git-url|pack[@version]> [--name N] [--branch B|--tag T]")
+    })?;
     let project = manifest::find_project(None)?;
     let msg = commands::add_dependency(
         &project,
@@ -97,7 +115,16 @@ pub(crate) fn cmd_add(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
 }
 
 pub(crate) fn cmd_search(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let query = args.first().map(String::as_str);
+    let mut query: Option<&str> = None;
+    for arg in args {
+        if arg.starts_with('-') {
+            return Err(usage(format!("unknown search option: {arg}")));
+        }
+        if query.is_some() {
+            return Err(usage("usage: Optive search [query]"));
+        }
+        query = Some(arg.as_str());
+    }
     let hits = registry::search_packs(query)?;
     const SOFT_LIMIT: usize = 200;
     if hits.is_empty() {
@@ -132,44 +159,86 @@ pub(crate) fn cmd_remove(name: &str) -> Result<(), Box<dyn std::error::Error>> {
 pub(crate) fn cmd_cache(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         Some("gc") => {
-            let dry = args.iter().any(|a| a == "--dry-run");
+            let mut dry = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--dry-run" => dry = true,
+                    other => return Err(usage(format!("unknown cache gc option: {other}"))),
+                }
+            }
             doctor::cache_gc(dry)?;
             Ok(())
         }
-        _ => Err("usage: Optive cache gc [--dry-run]".into()),
+        Some(other) if other.starts_with('-') => {
+            Err(usage(format!("unknown cache option: {other}")))
+        }
+        _ => Err(usage("usage: Optive cache gc [--dry-run]")),
     }
+}
+
+fn parse_deps_verbose(args: &[String], command: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut verbose = false;
+    for arg in args {
+        match arg.as_str() {
+            "-v" | "--verbose" => verbose = true,
+            other => {
+                return Err(usage(format!(
+                    "unknown option for `Optive {command}`: {other}"
+                )));
+            }
+        }
+    }
+    Ok(verbose)
 }
 
 pub(crate) fn cmd_deps(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         None => doctor::list_deps(false),
-        Some("-v" | "--verbose") if args.len() == 1 => doctor::list_deps(true),
+        Some("-v" | "--verbose") => {
+            if args.len() != 1 {
+                return Err(usage("usage: Optive deps [-v]"));
+            }
+            doctor::list_deps(true)
+        }
         Some("list") => {
-            let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
+            let verbose = parse_deps_verbose(&args[1..], "deps list")?;
             doctor::list_deps(verbose)
         }
         Some("doctor") => {
-            let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
+            let verbose = parse_deps_verbose(&args[1..], "deps doctor")?;
             let code = doctor::doctor(verbose)?;
             if code != 0 {
                 process::exit(code);
             }
             Ok(())
         }
-        _ => Err("usage: Optive deps [-v] | Optive deps doctor [-v]".into()),
+        Some(other) if other.starts_with('-') => {
+            Err(usage(format!("unknown deps option: {other}")))
+        }
+        _ => Err(usage(
+            "usage: Optive deps [-v] | Optive deps list [-v] | Optive deps doctor [-v]",
+        )),
     }
 }
 
 pub(crate) fn cmd_change(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let spec = args
-        .first()
-        .ok_or("usage: Optive change track_latest=true|false")?;
+    let mut only = None;
+    for arg in args {
+        if arg.starts_with('-') {
+            return Err(usage(format!("unknown change option: {arg}")));
+        }
+        if only.is_some() {
+            return Err(usage("usage: Optive change track_latest=true|false"));
+        }
+        only = Some(arg.as_str());
+    }
+    let spec = only.ok_or_else(|| usage("usage: Optive change track_latest=true|false"))?;
     if let Some(rest) = spec.strip_prefix("track_latest=") {
         let value = match rest {
             "true" | "1" | "yes" => true,
             "false" | "0" | "no" => false,
             other => {
-                return Err(format!("invalid track_latest value: {other}").into());
+                return Err(usage(format!("invalid track_latest value: {other}")));
             }
         };
         let project = manifest::find_project(None)?;
@@ -177,6 +246,6 @@ pub(crate) fn cmd_change(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         color::status_line(&msg);
         Ok(())
     } else {
-        Err("usage: Optive change track_latest=true|false".into())
+        Err(usage("usage: Optive change track_latest=true|false"))
     }
 }

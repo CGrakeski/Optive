@@ -2,10 +2,9 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
-    /// 无 `export` / `intern` 修饰符。
+    /// 无 `export` 修饰符（默认私有，不导出）。
     Default,
     Exported,
-    Internal,
 }
 
 #[derive(Debug, Clone)]

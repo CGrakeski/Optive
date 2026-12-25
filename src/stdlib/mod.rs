@@ -466,7 +466,7 @@ fn build_typing_module() -> Shared<ModuleObject> {
             ("Literal", type_ctor_literal()),
             ("fields_of", builtin(typing_fields_of)),
             ("protocol_of", builtin(typing_protocol_of)),
-            ("isinstanceof", builtin(typing_isinstanceof)),
+            ("isinstance", builtin(typing_isinstance)),
         ],
     )
 }
@@ -529,9 +529,9 @@ fn typing_protocol_of(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::Dict(Shared::new(out)))
 }
 
-/// `std.typing.isinstanceof(value, type)` —— 运行时实例检查，替代 `is_a`。
-fn typing_isinstanceof(vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    expect_arity("isinstanceof", args, 2)?;
+/// `std.typing.isinstance(value, type)` —— 运行时实例检查。
+fn typing_isinstance(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    expect_arity("isinstance", args, 2)?;
     let ok = match &args[1] {
         Value::TypeRef(s) | Value::Text(s) => crate::types::instance_is_a(vm, &args[0], s),
         Value::TypeSpec(spec) => {
@@ -540,7 +540,7 @@ fn typing_isinstanceof(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         }
         _ => {
             return Err(crate::error::RuntimeError::type_err(
-                "isinstanceof expects a type handle or TypeSpec",
+                "isinstance expects a type handle or TypeSpec",
             ));
         }
     };
@@ -600,6 +600,7 @@ fn build_async_module() -> Shared<ModuleObject> {
         &[
             ("taskgroup", builtin(async_taskgroup)),
             ("gather", builtin(async_gather)),
+            ("join_all", builtin(async_join_all)),
             ("race", builtin(async_race)),
             ("with_timeout", builtin(async_with_timeout)),
             ("par_map", builtin(async_par_map)),
@@ -625,29 +626,28 @@ fn async_with_timeout(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn async_gather(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    let items = task_list_arg("gather", args)?;
+    vm.await_tasks_gather(&items)
+}
+
+fn async_join_all(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    let items = task_list_arg("join_all", args)?;
+    vm.await_tasks_join_all(&items)
+}
+
+fn task_list_arg(name: &str, args: &[Value]) -> Result<Vec<Value>> {
     if args.len() != 1 {
-        return Err(crate::error::RuntimeError::type_err(
-            "gather requires 1 list argument",
-        ));
+        return Err(crate::error::RuntimeError::type_err(format!(
+            "{name} requires 1 list argument"
+        )));
     }
-    let items = match &args[0] {
-        Value::List(list) => list.borrow().clone(),
-        Value::Tuple(t) => t.iter().cloned().collect(),
-        _ => {
-            return Err(crate::error::RuntimeError::type_err(
-                "gather expects a list of tasks",
-            ))
-        }
-    };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let v = vm.await_value(item)?;
-        if vm.block_suspend {
-            return Ok(Value::None);
-        }
-        out.push(v);
+    match &args[0] {
+        Value::List(list) => Ok(list.borrow().clone()),
+        Value::Tuple(t) => Ok(t.iter().cloned().collect()),
+        _ => Err(crate::error::RuntimeError::type_err(format!(
+            "{name} expects a list of tasks"
+        ))),
     }
-    Ok(Value::List(Shared::new(out)))
 }
 
 fn async_race(vm: &mut Vm, args: &[Value]) -> Result<Value> {
@@ -1219,13 +1219,7 @@ fn path_is_absolute(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 /// Windows `canonicalize` 常带 `\\?\` 前缀；对外 API 剥掉以便与 `join` / 用户路径一致。
 #[cfg(windows)]
 fn strip_windows_extended_prefix(s: &str) -> String {
-    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        s.to_string()
-    }
+    crate::paths::strip_windows_verbatim_str(s).into_owned()
 }
 
 fn path_abspath(vm: &mut Vm, args: &[Value]) -> Result<Value> {

@@ -4,13 +4,14 @@ use num_traits::{One, Signed, ToPrimitive, Zero};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::error::RuntimeError;
 use crate::opcode::FunctionObject;
 use crate::opcode::MacroObject;
 use crate::runtime_ast::RuntimeAstNode;
-use crate::shared::{Shared, SyncCell};
+use crate::shared::{Shared, SyncCell, WeakShared};
 use crate::Result;
 
 /// Shared numeric-literal semantics for runtime and compile-time codegen.
@@ -20,6 +21,50 @@ pub fn number_literal(source: &str) -> Result<Value> {
     } else {
         Num::from_literal(source).map(Value::Num)
     }
+}
+
+/// Runtime and compile-time `int(value)` conversion.
+///
+/// Text is parsed as a decimal integer only (matching `int("1.5")` failing at
+/// runtime); rationals truncate toward zero.
+pub(crate) fn int_value(value: &Value) -> Result<Value> {
+    match value {
+        Value::Num(num) => Ok(Value::Num(num.trunc_num())),
+        Value::Bool(value) => Ok(Value::Num(Num::Small(i64::from(*value)))),
+        Value::Text(text) => {
+            let trimmed = text.trim();
+            let number: BigInt = trimmed.parse().map_err(|_| {
+                RuntimeError::value_err(format!("int: invalid number text: {trimmed}"))
+            })?;
+            Ok(Value::Num(Num::from_bigint(number)))
+        }
+        other => Err(RuntimeError::type_err(format!(
+            "int not supported for {}",
+            other.type_name()
+        ))),
+    }
+}
+
+/// Ordering comparison shared by runtime comparisons and constant folding.
+///
+/// Magic/user-type dispatch stays in the VM; this only covers the built-in
+/// numeric and lexicographic text orderings.
+pub(crate) fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Num(x), Value::Num(y)) => Ok(x.cmp_num(y)),
+        (Value::Text(x), Value::Text(y)) => Ok(x.as_str().cmp(y.as_str())),
+        _ => Err(RuntimeError::type_err(
+            "comparison requires num or text (lexicographic)",
+        )),
+    }
+}
+
+/// Byte-substring search shared by runtime `in` and constant folding.
+pub(crate) fn bytes_contains(haystack: &[u8], needle: &[u8]) -> bool {
+    needle.is_empty()
+        || haystack
+            .windows(needle.len())
+            .any(|window| window == needle)
 }
 
 /// `Num::{floor,ceil,trunc,round}_num`：整数原样，有理数走 `BigRational` 对应方法。
@@ -692,6 +737,10 @@ pub struct TaskInner {
     pub state: TaskState,
     /// 归属的 `TaskGroup`（若有）：任务结束时自动 `done`。
     pub task_group: Option<Shared<SyncInner>>,
+    /// 从调用方继承的 `with_timeout` 作用域（若有）；随任务迁移。
+    pub timeouts: Vec<Arc<TimeoutScope>>,
+    /// 已向本任务投递过超时取消的作用域 id（每纤程只投递一次，清理代码可继续）。
+    pub delivered_timeouts: Vec<u64>,
     /// 协作式取消请求；在 await / sleep / 调度入口等检查点生效。
     pub cancelled: bool,
     /// Shared with flag values; no GC-managed references.
@@ -724,6 +773,8 @@ impl TaskInner {
                 kwargs,
             },
             task_group: None,
+            timeouts: Vec::new(),
+            delivered_timeouts: Vec::new(),
             cancelled: false,
             cancel_signal: None,
             cooperative_cancel,
@@ -737,6 +788,8 @@ impl TaskInner {
         Self {
             state: TaskState::Done(value),
             task_group: None,
+            timeouts: Vec::new(),
+            delivered_timeouts: Vec::new(),
             cancelled: false,
             cancel_signal: None,
             cooperative_cancel: false,
@@ -760,6 +813,64 @@ impl TaskInner {
     #[must_use]
     pub const fn should_abort_on_cancel(&self) -> bool {
         self.cancelled && !self.cooperative_cancel && self.cooperative_depth == 0
+    }
+}
+
+/// 一次 `with (std.async.with_timeout(sec))` 进入所创建的作用域。
+///
+/// 作用域由当前纤程（主纤程或任务）的栈持有；`fired` 保证一次进入只投递
+/// 一次 `Cancelled("timeout")`，之后同一作用域内的清理代码仍可继续执行。
+/// `active` 在 `__exit__` 时清零，子任务不再受已退出作用域的截止时间约束。
+pub struct TimeoutScope {
+    /// 进程内唯一 id，用于记录「当前纤程已投递」。
+    pub id: u64,
+    pub deadline: std::time::Instant,
+    fired: std::sync::atomic::AtomicBool,
+    active: std::sync::atomic::AtomicBool,
+    /// 作用域内创建的子任务（弱引用，避免任务与作用域形成引用环）。
+    children: parking_lot::Mutex<Vec<WeakShared<TaskInner>>>,
+}
+
+impl TimeoutScope {
+    #[must_use]
+    pub fn new(deadline: std::time::Instant) -> Self {
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            deadline,
+            fired: std::sync::atomic::AtomicBool::new(false),
+            active: std::sync::atomic::AtomicBool::new(true),
+            children: parking_lot::Mutex::new(Vec::new()),
+        }
+    }
+
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    /// 标记取消已投递；只有首个调用者返回 `true`。
+    pub fn mark_fired(&self) -> bool {
+        !self.fired.swap(true, Ordering::AcqRel)
+    }
+
+    pub fn deactivate(&self) {
+        self.active.store(false, Ordering::Release);
+    }
+
+    pub fn register_child(&self, task: &Shared<TaskInner>) {
+        self.children.lock().push(task.downgrade());
+    }
+
+    /// 取走全部子任务引用（升级成功的强引用）。
+    #[must_use]
+    pub fn take_children(&self) -> Vec<Shared<TaskInner>> {
+        let mut guard = self.children.lock();
+        guard.drain(..).filter_map(|w| w.upgrade()).collect()
+    }
+
+    pub fn clear_children(&self) {
+        self.children.lock().clear();
     }
 }
 
@@ -930,8 +1041,12 @@ pub enum SyncInner {
         cancel_requested: bool,
         tasks: Vec<Shared<TaskInner>>,
     },
-    /// `std.async.with_timeout(sec)`：截止时刻；`check()` 超时抛 `Cancelled`。
-    TimeoutCtx { deadline: std::time::Instant },
+    /// `std.async.with_timeout(sec)`：截止时刻；进入 `with` 后按作用域取消。
+    TimeoutCtx {
+        deadline: std::time::Instant,
+        /// 已通过 `__enter__` 进入、尚未 `__exit__` 的作用域（栈）。
+        scopes: Vec<Arc<TimeoutScope>>,
+    },
     /// `std.sync.Atomic.num/bool`：互斥保护的原子槽。
     Atomic { value: Value },
 }

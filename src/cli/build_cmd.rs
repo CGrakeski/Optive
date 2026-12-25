@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 use super::build_options::{parse_options, BuildOptions, TargetSpec};
 use super::deps;
+use super::error::usage;
 use super::lock::ROOT_PARENT;
 use super::manifest::find_project;
 use super::resolve::DepMap;
@@ -22,8 +23,8 @@ use optive::compiler::module_interface::{
     self, compile_time_values, interface_digest_of, ModuleInterface, INTERFACE_FORMAT,
 };
 use optive::compiler::module_resolve::{
-    self, import_bind_name, is_builtin_root, locate_file_import, locate_package_entry,
-    locate_package_module,
+    self, classify_string_module, import_bind_name, is_builtin_root, locate_file_import,
+    locate_package_entry, locate_package_module, StringModuleSpec,
 };
 
 #[derive(Serialize)]
@@ -64,15 +65,17 @@ struct ModuleNode {
 }
 
 pub fn cmd_build(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (opts, path) = parse_options(args)?;
+    let (opts, path) = parse_options(args).map_err(usage)?;
     if (opts.bundle || opts.executable) && !opts.emit.write_bytecode() {
-        return Err("--bundle/--exe requires bytecode; use --emit bytecode or --emit all".into());
+        return Err(usage(
+            "--bundle/--exe requires bytecode; use --emit bytecode or --emit all",
+        ));
     }
     if opts.target.is_some() && !opts.executable {
-        return Err("--target requires --exe".into());
+        return Err(usage("--target requires --exe"));
     }
     if opts.output.is_some() && !opts.executable {
-        return Err("--output requires --exe".into());
+        return Err(usage("--output requires --exe"));
     }
     let project = find_project(path.as_deref())?;
     let ensured = deps::ensure_for_run(&project)?;
@@ -733,7 +736,7 @@ fn resolve_dependencies(
                 ..
             } => {
                 if *path_is_string {
-                    resolve_file_reference(node, path, modules)?
+                    resolve_string_module(node, path, modules, roots, dep_map)?
                 } else {
                     resolve_qualified(
                         node,
@@ -769,7 +772,30 @@ fn resolve_module_ref(
             roots,
             dep_map,
         ),
-        ModuleRef::FilePath { path, .. } => resolve_file_reference(node, path, modules),
+        ModuleRef::FilePath { path, attrs } => match classify_string_module(path) {
+            StringModuleSpec::Package(mut parts) => {
+                parts.extend(attrs.iter().cloned());
+                let parts = parts.iter().map(String::as_str).collect::<Vec<_>>();
+                resolve_qualified(node, &parts, modules, roots, dep_map)
+            }
+            StringModuleSpec::File => resolve_file_reference(node, path, modules),
+        },
+    }
+}
+
+fn resolve_string_module(
+    node: &ModuleNode,
+    path: &str,
+    modules: &BTreeMap<ModuleKey, ModuleNode>,
+    roots: &BTreeMap<String, PathBuf>,
+    dep_map: &DepMap,
+) -> Result<Option<ModuleKey>, Box<dyn std::error::Error>> {
+    match classify_string_module(path) {
+        StringModuleSpec::Package(parts) => {
+            let parts = parts.iter().map(String::as_str).collect::<Vec<_>>();
+            resolve_qualified(node, &parts, modules, roots, dep_map)
+        }
+        StringModuleSpec::File => resolve_file_reference(node, path, modules),
     }
 }
 
@@ -977,7 +1003,7 @@ fn imported_const_imports(
                 alias,
             } => {
                 let resolved = if *path_is_string {
-                    resolve_file_reference(node, path, modules)?
+                    resolve_string_module(node, path, modules, roots, dep_map)?
                 } else {
                     resolve_qualified(
                         node,

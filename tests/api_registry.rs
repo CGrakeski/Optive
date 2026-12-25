@@ -180,6 +180,29 @@ fn every_registry_export_has_lsp_signature_metadata() {
 }
 
 #[test]
+fn canonical_type_api_names_are_registered_and_old_names_are_gone() {
+    let registry: BTreeSet<&str> = BUILTINS.iter().map(|(name, _)| *name).collect();
+    assert!(registry.contains("isinstance"));
+    assert!(!registry.contains("is_a"));
+    assert!(!registry.contains("isinstanceof"));
+    assert!(BUILTINS
+        .iter()
+        .any(|(name, sig)| *name == "convert" && *sig == "convert(T, x)"));
+
+    let vm = Vm::new();
+    assert!(vm.globals.contains_key("isinstance"));
+    assert!(!vm.globals.contains_key("is_a"));
+    assert!(!vm.globals.contains_key("isinstanceof"));
+
+    let exports = registry_std();
+    assert!(exports.contains(&("typing".to_string(), "isinstance".to_string())));
+    assert!(!exports.contains(&("typing".to_string(), "isinstanceof".to_string())));
+    let (_, runtime_exports) = runtime_std();
+    assert!(runtime_exports.contains(&("typing".to_string(), "isinstance".to_string())));
+    assert!(!runtime_exports.contains(&("typing".to_string(), "isinstanceof".to_string())));
+}
+
+#[test]
 fn runtime_global_types_are_the_static_diagnostic_source() {
     let mut vm = Vm::new();
     for name in optive::type_registry::global_type_names() {

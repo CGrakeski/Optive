@@ -271,7 +271,7 @@ Linux / macOS 把最后一条换成 `./tool_demo/.optive/build/app`。三者的�
 补充说明：
 
 - `Optive run <app.tivb> [-- args...]` 可执行 Bundle；Bundle 里的入口仍通过 `std.os.args()[2:]` 读取脚本参数，`argv[1]` 是 `bundle:<包>:<模块>` 形式的入口标识；
-- 独立可执行是把 Bundle 附加到 Runner 可执行文件上（默认用当前 CLI 作为 Runner），因此**不需要目标机器安装 Optive**；它启动时以完整能力运行（不再经过 CLI 的 `--sandbox` 等标志）。需要能力限制时，用 `Optive run`/`Optive --sandbox run` 运行项目或 Bundle；
+- 独立可执行是把 Bundle 附加到 Runner 可执行文件上（默认用当前 CLI 作为 Runner），因此**不需要目标机器安装 Optive**；它和 `Optive run` 一样解析能力标志：`app.exe --sandbox` 会限制文件/网络/FFI，`app.exe -- --sandbox` 才把 `--sandbox` 作为脚本参数传入；`--quiet`、`--no-network`、`--no-ffi`、`--allow-path` 等同样生效；
 - `--output` 只是把生成的可执行文件复制到指定位置，不会改变 `.optive/build/` 里的产物；
 - 仓库自带一个最小独立可执行示例：[`examples/standalone_hello/`](../../../examples/standalone_hello/README.md)。在仓库根目录构建并运行：
   ```powershell
@@ -488,7 +488,7 @@ Built 2 module(s), reused 0; output <你的绝对路径>/tool_demo/.optive/build
 | `--bundle --emit interface` 报错 | Bundle 需要字节码 | 用 `--emit all` 或 `--emit bytecode`，或不指定 `--emit` |
 | `build --target` 失败 | 目标工具链/linker 未安装，或跨平台 Runner 构建找不到仓库清单 | 先安装目标工具链；必要时设置 `OPTIVE_RUNNER_MANIFEST_DIR` 指向 Optive 源码根 |
 | `build` 报 `uncacheable program shape: generic functions are not supported` | 当前 0.2.0 的字节码构建器不支持包含泛型函数的模块（`src/compiler/bc_cache.rs`） | 练习构建时使用不含泛型的项目（如本章的 `tool_demo`），或先把泛型函数改写成普通函数；`run`/`check`/`test` 不受此限制 |
-| 独立可执行没有遵守 `--sandbox` | 独立可执行以完整能力运行 | 需要限制能力时用 `Optive --sandbox run` 运行项目或 Bundle |
+| 独立可执行的脚本收不到 `--sandbox` 等参数 | 这些是解释器能力标志；传给脚本需要 `--` | 写 `app.exe -- --sandbox`；想启用沙箱则写 `app.exe --sandbox` |
 | 删除 `.optive/` 后仍占空间 | 还有 `Optive.cache`、全局 `OPTIVE_HOME` 的 pack 存储与 `deps/` | 分别清理；全局孤儿用 `Optive cache gc` |
 | 调试器里 `p` 找不到变量 | 当前帧或当前关注纤程不对 | 用 `bt`/`frame` 选帧，`fibers`/`fiber N` 切换任务，`locals` 确认变量名 |
 

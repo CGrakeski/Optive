@@ -10,6 +10,7 @@ use crate::value::{DictMap, ModuleObject, Num, Value, ValueKey};
 use crate::vm::Vm;
 use crate::Result;
 
+use super::encoding::{percent_decode, percent_encode};
 use super::{builtin, expect_arity, expect_int, expect_text, submodule};
 
 pub(super) fn build_productivity_modules() -> Vec<(String, Shared<ModuleObject>)> {
@@ -199,60 +200,17 @@ fn query_encode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     )))
 }
 
-fn percent_encode(text: &str, query: bool) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::new();
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(char::from(b));
-        } else if query && b == b' ' {
-            out.push('+');
-        } else {
-            out.push('%');
-            out.push(char::from(HEX[(b >> 4) as usize]));
-            out.push(char::from(HEX[(b & 15) as usize]));
-        }
-    }
-    out
-}
-
 fn uri_decode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    decode_percent(&expect_text("uri.decode", args, 0)?, false)
+    Ok(Value::Text(percent_decode(
+        &expect_text("uri.decode", args, 0)?,
+        false,
+    )?))
 }
 fn query_decode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
-    decode_percent(&expect_text("uri.query_decode", args, 0)?, true)
-}
-
-fn decode_percent(text: &str, query: bool) -> Result<Value> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(RuntimeError::value_err("incomplete percent escape"));
-            }
-            let h = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
-            let Some(a) = h(bytes[i + 1]) else {
-                return Err(RuntimeError::value_err("invalid percent escape"));
-            };
-            let Some(b) = h(bytes[i + 2]) else {
-                return Err(RuntimeError::value_err("invalid percent escape"));
-            };
-            out.push(a * 16 + b);
-            i += 3;
-        } else {
-            out.push(if query && bytes[i] == b'+' {
-                b' '
-            } else {
-                bytes[i]
-            });
-            i += 1;
-        }
-    }
-    String::from_utf8(out)
-        .map(Value::Text)
-        .map_err(|_| RuntimeError::value_err("decoded URI is not UTF-8"))
+    Ok(Value::Text(percent_decode(
+        &expect_text("uri.query_decode", args, 0)?,
+        true,
+    )?))
 }
 
 fn secure_random(len: usize) -> Result<Vec<u8>> {

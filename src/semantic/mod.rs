@@ -4,6 +4,7 @@
 //! CLI `check` 与 LSP 诊断走同一入口，避免两套规则漂移。
 
 pub mod names;
+mod type_names;
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,6 +12,8 @@ use crate::ast::{
     Block, Expr, ExprKind, LValue, LocatedStmt, ModuleRef, Program, Stmt, Visibility,
 };
 use crate::parser::Parser;
+
+use type_names::{literal_type_name, type_ann_name, types_compatible};
 
 pub type Diagnostic = names::Diag;
 
@@ -3292,35 +3295,6 @@ fn check_hard_returns_in_block(ann: &str, body: &Block, diags: &mut Vec<Diagnost
             _ => {}
         }
     }
-}
-
-fn type_ann_name(expr: &Expr) -> Option<String> {
-    match &expr.kind {
-        ExprKind::Var(n) => Some(n.clone()),
-        _ => None,
-    }
-}
-
-fn literal_type_name(expr: &Expr) -> Option<&'static str> {
-    match &expr.kind {
-        ExprKind::Number(_) => Some("num"),
-        ExprKind::String(_) | ExprKind::FString(_) => Some("text"),
-        ExprKind::Bool(_) => Some("bool"),
-        ExprKind::None => Some("nonetype"),
-        ExprKind::Bytes(_) => Some("bytes"),
-        ExprKind::List(_) => Some("list"),
-        ExprKind::Dict(_) => Some("dict"),
-        ExprKind::Set(_) => Some("set"),
-        ExprKind::Tuple(_) => Some("tuple"),
-        _ => None,
-    }
-}
-
-fn types_compatible(ann: &str, lit: &str) -> bool {
-    if ann == lit {
-        return true;
-    }
-    matches!((ann, lit), ("none", "nonetype") | ("nonetype", "none"))
 }
 
 fn walk_expr_extra(

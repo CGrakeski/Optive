@@ -108,16 +108,20 @@ pub(super) fn parse_options(args: &[String]) -> Result<(BuildOptions, Option<Pat
     let mut path = None;
     let mut i = 0;
     while i < args.len() {
+        if let Some((name, inline)) = super::caps::split_long_option(args[i].as_str()) {
+            if name == "--jobs" {
+                let (value, next) = super::caps::take_long_option_value(args, i, inline, "--jobs")?;
+                opts.jobs = super::caps::parse_positive_usize("--jobs", value)?;
+                i = next;
+                continue;
+            }
+        }
         match args[i].as_str() {
             "--explain" => opts.explain = true,
             "--clean" => opts.clean = true,
             "--bundle" => opts.bundle = true,
             "--exe" => opts.executable = true,
             "--all-modules" => opts.all_modules = true,
-            "--jobs" => {
-                i += 1;
-                opts.jobs = parse_jobs(args.get(i).ok_or("--jobs requires a value")?)?;
-            }
             "--emit" => {
                 i += 1;
                 opts.emit = Emit::parse(args.get(i).ok_or("--emit requires a value")?)?;
@@ -133,9 +137,6 @@ pub(super) fn parse_options(args: &[String]) -> Result<(BuildOptions, Option<Pat
                 opts.output = Some(PathBuf::from(
                     args.get(i).ok_or("--output requires a value")?,
                 ));
-            }
-            value if value.starts_with("--jobs=") => {
-                opts.jobs = parse_jobs(value.trim_start_matches("--jobs="))?;
             }
             value if value.starts_with("--emit=") => {
                 opts.emit = Emit::parse(value.trim_start_matches("--emit="))?;
@@ -155,16 +156,6 @@ pub(super) fn parse_options(args: &[String]) -> Result<(BuildOptions, Option<Pat
         i += 1;
     }
     Ok((opts, path))
-}
-
-fn parse_jobs(value: &str) -> Result<usize, String> {
-    let jobs = value
-        .parse::<usize>()
-        .map_err(|_| "--jobs must be a positive integer".to_string())?;
-    if jobs == 0 {
-        return Err("--jobs must be at least 1".into());
-    }
-    Ok(jobs)
 }
 
 fn default_jobs() -> usize {
@@ -203,5 +194,50 @@ mod target_tests {
             TargetSpec::Json(_)
         ));
         assert!(TargetSpec::parse("not-a--target").is_err());
+    }
+}
+
+#[cfg(test)]
+mod jobs_tests {
+    use super::*;
+
+    #[test]
+    fn jobs_accepts_space_and_equals_forms() {
+        for args in [
+            vec!["--jobs".to_string(), "4".to_string()],
+            vec!["--jobs=4".to_string()],
+        ] {
+            let (opts, path) = parse_options(&args).unwrap();
+            assert_eq!(opts.jobs, 4, "args={args:?}");
+            assert!(path.is_none());
+        }
+    }
+
+    #[test]
+    fn jobs_errors_are_uniform() {
+        fn jobs_err(args: &[String]) -> String {
+            match parse_options(args) {
+                Ok(_) => panic!("expected jobs error for {args:?}"),
+                Err(err) => err,
+            }
+        }
+        assert_eq!(jobs_err(&["--jobs".into()]), "--jobs requires a value");
+        assert_eq!(
+            jobs_err(&["--jobs".into(), "--clean".into()]),
+            "--jobs requires a value"
+        );
+        assert_eq!(jobs_err(&["--jobs=0".into()]), "--jobs must be at least 1");
+        assert_eq!(
+            jobs_err(&["--jobs".into(), "0".into()]),
+            "--jobs must be at least 1"
+        );
+        assert_eq!(
+            jobs_err(&["--jobs=abc".into()]),
+            "--jobs must be a positive integer"
+        );
+        assert_eq!(
+            jobs_err(&["--jobs".into(), "abc".into()]),
+            "--jobs must be a positive integer"
+        );
     }
 }

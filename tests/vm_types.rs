@@ -152,22 +152,22 @@ let x:: Never = 1
 }
 
 #[test]
-fn literal_via_is_a() {
+fn literal_via_isinstance() {
     assert_num(
         r#"
 use std.typing.{ Literal }
-if is_a("hi", Literal("hi")) then 1 else 0
+if isinstance("hi", Literal("hi")) then 1 else 0
 "#,
         "1",
     );
 }
 
 #[test]
-fn literal_via_is_a_rejects() {
+fn literal_via_isinstance_rejects() {
     assert_num(
         r#"
 use std.typing.{ Literal }
-if is_a("bye", Literal("hi")) then 1 else 0
+if isinstance("bye", Literal("hi")) then 1 else 0
 "#,
         "0",
     );
@@ -184,11 +184,11 @@ d["b"] = "oops"
 }
 
 #[test]
-fn is_a_accepts_typespec_union() {
+fn isinstance_accepts_typespec_union() {
     assert_num(
         r"
 use std.typing.{ Union }
-if is_a(1, Union(num, text)) then 1 else 0
+if isinstance(1, Union(num, text)) then 1 else 0
 ",
         "1",
     );
@@ -493,7 +493,7 @@ let x:: HasMul = MulNum(3)
 }
 
 #[test]
-fn is_a_protocol_runtime() {
+fn isinstance_protocol_runtime() {
     assert_num(
         r"
 protocol HasMul {
@@ -505,10 +505,33 @@ struct MulNum {
     func __mul__(self, other) { return self.v * other }
 }
 
-if is_a(MulNum(2), HasMul) then 1 else 0
+if isinstance(MulNum(2), HasMul) then 1 else 0
 ",
         "1",
     );
+}
+
+#[test]
+fn convert_keeps_type_first_order() {
+    assert_num(r#"convert(num, "42")"#, "42");
+    assert_num(r#"num.("42")"#, "42");
+}
+
+#[test]
+fn canonical_isinstance_replaces_old_names() {
+    assert!(common::bool_val("isinstance(1, num)"));
+    assert!(common::bool_val("std.typing.isinstance(1, num)"));
+    for old in [
+        "is_a(1, num)",
+        "isinstanceof(1, num)",
+        "std.typing.isinstanceof(1, num)",
+    ] {
+        assert!(run_err_source(old), "old name should be unavailable: {old}");
+    }
+}
+
+fn run_err_source(source: &str) -> bool {
+    optive::run_source(source).is_err()
 }
 
 #[test]

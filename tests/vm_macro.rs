@@ -198,3 +198,49 @@ eval(ast)
         "3",
     );
 }
+
+#[test]
+fn quote_captures_sized_literal_binding() {
+    assert_text(
+        r#"
+let n = 7i32
+let q = quote { n }
+type(eval(q))
+"#,
+        "i32",
+    );
+    assert_bool(
+        r#"
+let n = 7i32
+let q = quote { n }
+eval(q) == 7i32
+"#,
+        true,
+    );
+    assert_num(
+        r#"
+let n = 0x8000000000000000
+let q = quote { n }
+eval(q)
+"#,
+        "9223372036854775808",
+    );
+}
+
+#[test]
+fn quote_binding_ast_roundtrips_sized_values() {
+    use optive::runtime_ast::{quote_binding_to_value, value_to_quote_binding_ast};
+    use optive::sized::SizedNum;
+    use optive::value::Value;
+
+    for value in [
+        Value::Sized(SizedNum::I32(1)),
+        Value::Sized(SizedNum::U64(16)),
+    ] {
+        let ast = value_to_quote_binding_ast(&value).expect("sized binding ast");
+        assert_eq!(ast.text, value.display_string());
+        let restored = quote_binding_to_value(&ast).expect("sized binding value");
+        assert_eq!(restored.display_string(), value.display_string());
+        assert!(matches!(restored, Value::Sized(_)));
+    }
+}

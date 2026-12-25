@@ -52,27 +52,47 @@ fn now_unix() -> i64 {
 /// 规范化 git URL 后计算 content id。
 pub fn content_id(git_url: &str, effective_rev: &str) -> String {
     let norm = normalize_git_url(git_url);
+    let rev = effective_rev.trim().to_ascii_lowercase();
     let mut hasher = Sha256::new();
     hasher.update(norm.as_bytes());
     hasher.update([0u8]);
-    hasher.update(effective_rev.as_bytes());
+    hasher.update(rev.as_bytes());
     hex::encode(hasher.finalize())
 }
 
+/// 去掉 URL 尾部空白、结尾 `/` 与 `.git` 后缀（可重复），不改变大小写。
+#[must_use]
+pub fn strip_git_url_suffix(url: &str) -> &str {
+    let mut u = url.trim();
+    loop {
+        let next = u.trim_end_matches('/');
+        let next = next.strip_suffix(".git").unwrap_or(next);
+        if next.len() == u.len() {
+            return next;
+        }
+        u = next;
+    }
+}
+
 pub fn normalize_git_url(url: &str) -> String {
-    let mut u = url.trim().to_string();
-    if u.ends_with('/') {
-        u.pop();
-    }
-    if u.ends_with(".git") {
-        u.truncate(u.len() - 4);
-    }
+    let u = strip_git_url_suffix(url);
     // file://：保留路径大小写（大小写敏感盘上 `/Home/Dep` ≠ `/home/Dep`）。
     if u.starts_with("file:") {
-        return u;
+        return u.to_string();
     }
     // 网络 / scp-like：整段小写，保证 GitHub.com/Foo 与 github.com/foo 同一 CAS id。
     u.to_ascii_lowercase()
+}
+
+/// 规范化完整 commit object id：去空白、校验 40/64 hex、转小写。
+pub fn normalize_commit_id(id: &str) -> Result<String, String> {
+    let trimmed = id.trim();
+    if !is_full_object_id(trimmed) {
+        return Err(format!(
+            "commit must be a full 40- or 64-hex Git object id, got `{id}`"
+        ));
+    }
+    Ok(trimmed.to_ascii_lowercase())
 }
 
 pub struct Store {
@@ -266,8 +286,7 @@ pub fn ensure_pack(
     expected: Option<ExpectedPack<'_>>,
 ) -> Result<MaterializedPack, Box<dyn std::error::Error>> {
     let source = normalize_git_url(source);
-    require_full_object_id("commit", commit)?;
-    let commit = commit.to_ascii_lowercase();
+    let commit = normalize_commit_id(commit)?;
     let id = content_id(&source, &commit);
     if let Some(rec) = store.lookup(&id)? {
         if rec.path.is_dir() {
@@ -375,8 +394,7 @@ pub fn ensure_local_pack(
     expected: Option<ExpectedPack<'_>>,
 ) -> Result<MaterializedPack, Box<dyn std::error::Error>> {
     let source = normalize_git_url(source);
-    require_full_object_id("commit", commit)?;
-    let commit = commit.to_ascii_lowercase();
+    let commit = normalize_commit_id(commit)?;
     let id = content_id(&source, &commit);
     git_ops::validate_dep_dir_name(name)?;
     fs::create_dir_all(project_deps)?;
@@ -596,14 +614,6 @@ pub(crate) fn is_full_object_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn require_full_object_id(kind: &str, id: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if is_full_object_id(id) {
-        Ok(())
-    } else {
-        Err(format!("{kind} must be a full 40- or 64-hex Git object id, got `{id}`").into())
-    }
-}
-
 /// 对物化内容做稳定 SHA-256。忽略 VCS 元数据、Rust 构建产物、`.optive-id` 与文件系统可执行位
 ///（Git `tree` 已记录 mode）。包含空目录。
 pub fn content_digest(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
@@ -693,6 +703,76 @@ mod tests {
         assert_eq!(a, b);
         let c = content_id("https://github.com/foo/bar", "def");
         assert_ne!(a, c);
+    }
+
+    #[test]
+    fn normalize_commit_id_trims_validates_and_lowercases() {
+        let upper = format!("  {}  ", "AB".repeat(20));
+        assert_eq!(normalize_commit_id(&upper).unwrap(), "ab".repeat(20));
+        let sha256 = "CD".repeat(32);
+        assert_eq!(normalize_commit_id(&sha256).unwrap(), "cd".repeat(32));
+        for bad in ["abc", &"g".repeat(40), &"a".repeat(39), &"a".repeat(41)] {
+            assert!(normalize_commit_id(bad).is_err(), "accepted {bad:?}");
+        }
+        assert!(is_full_object_id(&"AB".repeat(20)));
+    }
+
+    #[test]
+    fn content_id_normalizes_commit_case() {
+        let lower = "ab".repeat(20);
+        let upper = "AB".repeat(20);
+        let url = "https://example.com/shared";
+        assert_eq!(content_id(url, &upper), content_id(url, &lower));
+        assert_eq!(
+            content_id(url, &format!("  {upper}  ")),
+            content_id(url, &lower)
+        );
+    }
+
+    #[test]
+    fn local_pack_uppercase_commit_matches_content_id() {
+        let root = std::env::temp_dir().join(format!(
+            "optive-local-uppercase-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let deps = root.join("deps");
+        let shared = deps.join("shared");
+        fs::create_dir_all(&shared).unwrap();
+        let source = normalize_git_url("https://example.com/shared.git");
+        let lower = "ab".repeat(20);
+        let upper = "AB".repeat(20);
+        let id = content_id(&source, &lower);
+        fs::write(shared.join(".optive-id"), &id).unwrap();
+        fs::write(shared.join("main.tive"), "export let v = 1\n").unwrap();
+
+        let pack = ensure_local_pack(&deps, "shared", &source, &upper, None).unwrap();
+        assert_eq!(pack.identity.id, id);
+        assert_eq!(pack.identity.id, content_id(&source, &upper));
+        assert_eq!(pack.identity.commit, lower);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn normalize_git_url_strips_repeated_slashes_and_git_suffix() {
+        assert_eq!(
+            normalize_git_url("https://Example.com/Foo.git///"),
+            "https://example.com/foo"
+        );
+        assert_eq!(
+            normalize_git_url("https://example.com/foo.git//"),
+            "https://example.com/foo"
+        );
+        assert_eq!(
+            normalize_git_url("https://example.com/foo.git.git/"),
+            "https://example.com/foo"
+        );
+        assert_eq!(
+            normalize_git_url("file:///Home/Dep.git//"),
+            "file:///Home/Dep"
+        );
     }
 
     #[test]

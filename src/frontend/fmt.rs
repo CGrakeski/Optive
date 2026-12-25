@@ -683,7 +683,6 @@ impl Formatter {
         match vis {
             Visibility::Default => {}
             Visibility::Exported => self.buf.push_str("export "),
-            Visibility::Internal => self.buf.push_str("intern "),
         }
     }
 

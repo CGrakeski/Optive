@@ -289,7 +289,10 @@ fn use_jumps_across_open_docs() {
     let lib_uri = "file:///tmp/ws/lib.tive";
     let main_uri = "file:///tmp/ws/main.tive";
     let mut docs = HashMap::new();
-    docs.insert(lib_uri.to_string(), "func greet(name) { name }\n".into());
+    docs.insert(
+        lib_uri.to_string(),
+        "export func greet(name) { name }\n".into(),
+    );
     let main = "use \"lib.tive\".{ greet }\ngreet(\"hi\")\n";
     docs.insert(main_uri.to_string(), main.into());
     let loc = definition_in(main, main_uri, 1, 0, &docs);
@@ -306,13 +309,13 @@ fn use_jumps_across_open_docs() {
 }
 
 #[test]
-fn import_dot_completes_exports_not_intern() {
+fn import_dot_completes_exports_not_private() {
     let lib_uri = "file:///tmp/ws/lib.tive";
     let main_uri = "file:///tmp/ws/main.tive";
     let mut docs = HashMap::new();
     docs.insert(
         lib_uri.to_string(),
-        "func greet(name) { name }\nintern func hidden() { 1 }\n".into(),
+        "export func greet(name) { name }\nfunc hidden() { 1 }\nlet secret = 2\n".into(),
     );
     let main = "import \"lib.tive\" as lib\nlib.\n";
     docs.insert(main_uri.to_string(), main.into());
@@ -320,6 +323,7 @@ fn import_dot_completes_exports_not_intern() {
     let got = labels(&items);
     assert!(got.contains(&"greet"), "{got:?}");
     assert!(!got.contains(&"hidden"), "{got:?}");
+    assert!(!got.contains(&"secret"), "{got:?}");
 }
 
 #[test]
@@ -345,6 +349,23 @@ fn signature_std_names_match_runtime() {
 }
 
 #[test]
+fn canonical_convert_and_isinstance_signatures() {
+    let sh = signature_help("convert(\n", 0, 8);
+    assert_eq!(sh["signatures"][0]["label"], "convert(T, x)");
+    let sh = signature_help("isinstance(\n", 0, 11);
+    assert_eq!(sh["signatures"][0]["label"], "isinstance(x, T)");
+    let global_items = completion("", 0, 0);
+    let globals = labels(&global_items);
+    assert!(globals.contains(&"isinstance"));
+    assert!(!globals.contains(&"is_a"));
+    assert!(!globals.contains(&"isinstanceof"));
+    let typing_items = completion("std.typing.", 0, 11);
+    let typing = labels(&typing_items);
+    assert!(typing.contains(&"isinstance"));
+    assert!(!typing.contains(&"isinstanceof"));
+}
+
+#[test]
 fn inlay_hints_on_incomplete_call() {
     let hints = inlay_hints(
         "func greet(name) { name }\ngreet(\"hi\"\n",
@@ -365,7 +386,10 @@ fn references_follow_import_and_dotted_use() {
     let lib_uri = "file:///tmp/ws/lib.tive";
     let main_uri = "file:///tmp/ws/main.tive";
     let mut docs = HashMap::new();
-    docs.insert(lib_uri.to_string(), "func greet(name) { name }\n".into());
+    docs.insert(
+        lib_uri.to_string(),
+        "export func greet(name) { name }\n".into(),
+    );
     let main = "import \"lib.tive\" as lib\nlib.greet(\"hi\")\n";
     docs.insert(main_uri.to_string(), main.into());
     let refs = references_in(main, main_uri, 1, 4, &docs);

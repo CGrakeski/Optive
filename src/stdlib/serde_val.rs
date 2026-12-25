@@ -132,7 +132,7 @@ pub(super) fn build_toml_module() -> Shared<ModuleObject> {
 pub(super) fn yaml_parse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("parse", args, 1)?;
     let s = expect_text("parse", args, 0)?;
-    let yaml_val: serde_yaml::Value = serde_yaml::from_str(&s)
+    let yaml_val: serde_yaml_ng::Value = serde_yaml_ng::from_str(&s)
         .map_err(|e| crate::error::RuntimeError::value_err(format!("yaml parse: {e}")))?;
     let jv = serde_json::to_value(&yaml_val)
         .map_err(|e| crate::error::RuntimeError::value_err(format!("yaml convert: {e}")))?;
@@ -142,7 +142,7 @@ pub(super) fn yaml_parse(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 pub(super) fn yaml_stringify(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("stringify", args, 1)?;
     let jv = optive_to_serde_json(&args[0])?;
-    serde_yaml::to_string(&jv)
+    serde_yaml_ng::to_string(&jv)
         .map(Value::Text)
         .map_err(|e| crate::error::RuntimeError::value_err(format!("yaml stringify: {e}")))
 }

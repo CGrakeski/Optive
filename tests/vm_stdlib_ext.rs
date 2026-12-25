@@ -307,10 +307,10 @@ fn math_atan2_and_divmod() {
 }
 
 #[test]
-fn typing_isinstanceof_and_optional() {
-    assert_eq!(value("isinstanceof(1, num)").display_string(), "true");
+fn typing_isinstance_and_optional() {
+    assert_eq!(value("isinstance(1, num)").display_string(), "true");
     assert_eq!(
-        value("std.typing.isinstanceof(none, std.typing.Optional(num))").display_string(),
+        value("std.typing.isinstance(none, std.typing.Optional(num))").display_string(),
         "true"
     );
 }
@@ -318,11 +318,11 @@ fn typing_isinstanceof_and_optional() {
 #[test]
 fn typing_tuple_and_callable() {
     assert_eq!(
-        value("isinstanceof((1, \"a\"), std.typing.Tuple(num, text))").display_string(),
+        value("isinstance((1, \"a\"), std.typing.Tuple(num, text))").display_string(),
         "true"
     );
     assert_eq!(
-        value("isinstanceof(print, std.typing.Callable())").display_string(),
+        value("isinstance(print, std.typing.Callable())").display_string(),
         "true"
     );
 }

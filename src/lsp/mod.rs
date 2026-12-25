@@ -1698,7 +1698,6 @@ fn token_type_index(kind: TokenKind) -> Option<u32> {
         | TokenKind::KwImport
         | TokenKind::KwUse
         | TokenKind::KwAs
-        | TokenKind::KwIntern
         | TokenKind::KwExport
         | TokenKind::KwWith
         | TokenKind::KwMake
@@ -2080,7 +2079,7 @@ mod tests {
         let mut docs = HashMap::new();
         docs.insert(
             lib_uri.clone(),
-            "func greet(name) { name }\nintern func hidden() { 1 }\n".into(),
+            "export func greet(name) { name }\nfunc hidden() { 1 }\n".into(),
         );
         docs.insert(
             main_uri.clone(),
@@ -2105,7 +2104,7 @@ mod tests {
         let mut docs = HashMap::new();
         docs.insert(
             lib_uri.to_string(),
-            "func greet(name) { name }\nintern func hidden() { 1 }\n".into(),
+            "export func greet(name) { name }\nfunc hidden() { 1 }\nlet secret = 2\n".into(),
         );
         let main = "import \"lib.tive\" as lib\nlib.\n";
         docs.insert(main_uri.to_string(), main.into());
@@ -2118,6 +2117,7 @@ mod tests {
             .collect();
         assert!(labels.contains(&"greet"), "{labels:?}");
         assert!(!labels.contains(&"hidden"), "{labels:?}");
+        assert!(!labels.contains(&"secret"), "{labels:?}");
     }
 
     #[test]
@@ -2125,7 +2125,10 @@ mod tests {
         let lib_uri = "file:///tmp/ws/lib.tive";
         let main_uri = "file:///tmp/ws/main.tive";
         let mut docs = HashMap::new();
-        docs.insert(lib_uri.to_string(), "func greet(name) { name }\n".into());
+        docs.insert(
+            lib_uri.to_string(),
+            "export func greet(name) { name }\n".into(),
+        );
         let main = "import \"lib.tive\" as lib\nlib.greet(\"hi\")\n";
         docs.insert(main_uri.to_string(), main.into());
         let loc = definition_in(main, main_uri, 1, 4, &docs);
@@ -2224,7 +2227,10 @@ func choose(flag) => num {
 
     #[test]
     fn workspace_symbol_finds_indexed_func() {
-        workspace::upsert_index("file:///tmp/ws/lib.tive", "func greet(name) { name }\n");
+        workspace::upsert_index(
+            "file:///tmp/ws/lib.tive",
+            "export func greet(name) { name }\n",
+        );
         let items = workspace_symbol("greet");
         let names: Vec<&str> = items
             .as_array()

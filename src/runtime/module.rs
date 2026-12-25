@@ -825,12 +825,9 @@ fn module_search_paths(base_dir: Option<&Path>) -> Vec<PathBuf> {
 pub fn load_string_module(vm: &mut Vm, path: &str) -> Result<Value> {
     // `import "example-proj"` / `import "example-proj.src.lib"`：包名可含 `-`，
     // 不能写成点号标识符；字符串若不像文件路径则按依赖模块解析。
-    if looks_like_package_spec(path) {
-        let parts: Vec<String> = path
-            .split('.')
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect();
+    if let crate::compiler::module_resolve::StringModuleSpec::Package(parts) =
+        crate::compiler::module_resolve::classify_string_module(path)
+    {
         if !parts.is_empty() {
             return find_module_segments(vm, &parts);
         }
@@ -979,21 +976,4 @@ fn load_bundle_module(
             Err(error)
         }
     }
-}
-
-fn looks_like_package_spec(path: &str) -> bool {
-    let p = path.trim();
-    if p.is_empty() {
-        return false;
-    }
-    if p.starts_with("./") || p.starts_with("../") {
-        return false;
-    }
-    if p.contains('/') || p.contains('\\') {
-        return false;
-    }
-    if p.ends_with(".tive") {
-        return false;
-    }
-    true
 }

@@ -3,7 +3,7 @@
 //! 语言内建在启动时登记于此，按普通类型元数据处理 — 别处不再散落类型名字面量。
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxHashMap;
 
@@ -244,46 +244,18 @@ pub fn struct_name_distance(vm: &Vm, actual: &str, expected: &str) -> Option<usi
 
 #[must_use]
 pub fn protocol_has_method(type_name: &str, method: &str) -> bool {
-    PROTOCOL_METHODS
-        .iter()
-        .any(|(t, m)| *t == type_name && *m == method)
+    primitive_method_table()
+        .get(type_name)
+        .is_some_and(|methods| methods.contains_key(method))
 }
 
-const PROTOCOL_METHODS: &[(&str, &str)] = &[
-    (names::NUM, "__add__"),
-    (names::NUM, "__sub__"),
-    (names::NUM, "__mul__"),
-    (names::NUM, "__div__"),
-    (names::NUM, "__mod__"),
-    (names::NUM, "__pow__"),
-    (names::NUM, "__and__"),
-    (names::NUM, "__or__"),
-    (names::NUM, "__xor__"),
-    (names::NUM, "__lshift__"),
-    (names::NUM, "__rshift__"),
-    (names::NUM, "__radd__"),
-    (names::NUM, "__rsub__"),
-    (names::NUM, "__rmul__"),
-    (names::NUM, "__rdiv__"),
-    (names::NUM, "__rmod__"),
-    (names::NUM, "__rpow__"),
-    (names::NUM, "__rand__"),
-    (names::NUM, "__ror__"),
-    (names::NUM, "__rxor__"),
-    (names::NUM, "__rlshift__"),
-    (names::NUM, "__rrshift__"),
-    (names::NUM, "__neg__"),
-    (names::NUM, "__invert__"),
-    (names::TEXT, "__add__"),
-    (names::TEXT, "__mul__"),
-    (names::TEXT, "__rmul__"),
-    (names::TEXT, "__len__"),
-    (names::LIST, "__len__"),
-    (names::DICT, "__len__"),
-    (names::SET, "__len__"),
-    (names::TUPLE, "__len__"),
-    (names::BYTES, "__len__"),
-];
+type PrimitiveMethodTable = FxHashMap<String, FxHashMap<String, BuiltinFn>>;
+
+/// 原始类型方法表的唯一来源：运行时安装与协议判定共用同一份构造结果。
+fn primitive_method_table() -> &'static PrimitiveMethodTable {
+    static TABLE: OnceLock<PrimitiveMethodTable> = OnceLock::new();
+    TABLE.get_or_init(build_primitive_methods)
+}
 
 #[must_use]
 pub fn sample_value_for_type_name(name: &str) -> Value {
@@ -961,7 +933,7 @@ pub fn call_primitive_ctor(
     }
 }
 
-/// 将值转为原始类型：`type.(value)` / `convert(type, value)`。
+/// 将值转为原始类型：`T.(x)` / `convert(T, x)`。
 pub fn call_primitive_convert(
     vm: &mut Vm,
     type_name: &str,
@@ -1735,6 +1707,10 @@ fn apply_width(s: &str, width: usize, left_align: bool, zero_pad: bool, conv: ch
 }
 
 fn install_primitive_methods(vm: &mut Vm) {
+    vm.primitive_methods = primitive_method_table().clone();
+}
+
+fn build_primitive_methods() -> PrimitiveMethodTable {
     fn bin_magic(
         method: &'static str,
         reversed: bool,
@@ -1754,7 +1730,7 @@ fn install_primitive_methods(vm: &mut Vm) {
         })
     }
 
-    let mut methods: FxHashMap<String, FxHashMap<String, BuiltinFn>> = FxHashMap::default();
+    let mut methods: PrimitiveMethodTable = FxHashMap::default();
 
     let mut num_methods = FxHashMap::default();
     num_methods.insert("__add__".into(), bin_magic("__add__", false, value_add));
@@ -1892,7 +1868,7 @@ fn install_primitive_methods(vm: &mut Vm) {
     methods.insert(names::SET.into(), set_methods);
     methods.insert(names::TUPLE.into(), tuple_methods);
     methods.insert(names::BYTES.into(), bytes_methods);
-    vm.primitive_methods = methods;
+    methods
 }
 
 pub fn get_text_method(text: &str, field: &str) -> Result<Value> {
@@ -2273,5 +2249,27 @@ mod primitive_name_sync {
             );
         }
         assert!(ALL_PRIMITIVES.contains(&"ptr"));
+    }
+}
+
+#[cfg(test)]
+mod primitive_method_sync {
+    use super::*;
+
+    #[test]
+    fn protocol_methods_match_installed_primitive_methods() {
+        let vm = Vm::new();
+        for (type_name, methods) in &vm.primitive_methods {
+            for method in methods.keys() {
+                assert!(
+                    protocol_has_method(type_name, method),
+                    "protocol check is missing installed method {type_name}.{method}"
+                );
+            }
+        }
+        assert!(protocol_has_method(names::TEXT, "__radd__"));
+        assert!(protocol_has_method(names::TEXT, "__mod__"));
+        assert!(!protocol_has_method(names::TEXT, "__missing__"));
+        assert!(!protocol_has_method("missing_type", "__len__"));
     }
 }

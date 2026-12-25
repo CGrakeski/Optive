@@ -361,6 +361,14 @@ pub fn take_test_flags(args: &[String]) -> Result<(TestOptions, Vec<String>), St
             i += 1;
             continue;
         }
+        if let Some((name, inline)) = super::caps::split_long_option(a.as_str()) {
+            if name == "--jobs" {
+                let (value, next) = super::caps::take_long_option_value(args, i, inline, "--jobs")?;
+                opts.jobs = super::caps::parse_positive_usize("--jobs", value)?;
+                i = next;
+                continue;
+            }
+        }
         match a.as_str() {
             "--cover" | "-cover" => opts.cover = true,
             "--filter" => {
@@ -370,16 +378,6 @@ pub fn take_test_flags(args: &[String]) -> Result<(TestOptions, Vec<String>), St
                         .cloned()
                         .ok_or_else(|| "--filter requires a pattern".to_string())?,
                 );
-            }
-            "--jobs" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "--jobs requires a number".to_string())?;
-                opts.jobs = raw.parse().map_err(|_| format!("invalid --jobs {raw}"))?;
-                if opts.jobs == 0 {
-                    return Err("--jobs must be >= 1".into());
-                }
             }
             "--junit" => {
                 i += 1;
@@ -557,5 +555,45 @@ mod tests {
             ),
             Ok(_) => panic!("NaN must be rejected as invalid --cover-min"),
         }
+    }
+
+    #[test]
+    fn take_test_flags_accepts_space_and_equals_jobs_forms() {
+        for args in [
+            vec!["--jobs".to_string(), "4".to_string(), "tests".to_string()],
+            vec!["--jobs=4".to_string(), "tests".to_string()],
+        ] {
+            let (opts, rest) = take_test_flags(&args).unwrap();
+            assert_eq!(opts.jobs, 4, "args={args:?}");
+            assert_eq!(rest, vec!["tests"]);
+        }
+    }
+
+    #[test]
+    fn take_test_flags_jobs_errors_match_build_options() {
+        fn jobs_err(args: &[String]) -> String {
+            match take_test_flags(args) {
+                Ok(_) => panic!("expected jobs error for {args:?}"),
+                Err(err) => err,
+            }
+        }
+        assert_eq!(jobs_err(&["--jobs".into()]), "--jobs requires a value");
+        assert_eq!(
+            jobs_err(&["--jobs".into(), "--cover".into()]),
+            "--jobs requires a value"
+        );
+        assert_eq!(jobs_err(&["--jobs=0".into()]), "--jobs must be at least 1");
+        assert_eq!(
+            jobs_err(&["--jobs".into(), "0".into()]),
+            "--jobs must be at least 1"
+        );
+        assert_eq!(
+            jobs_err(&["--jobs=abc".into()]),
+            "--jobs must be a positive integer"
+        );
+        assert_eq!(
+            jobs_err(&["--jobs".into(), "abc".into()]),
+            "--jobs must be a positive integer"
+        );
     }
 }

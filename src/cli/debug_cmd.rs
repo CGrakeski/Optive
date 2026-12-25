@@ -19,21 +19,36 @@ use super::color;
 use super::lock::ROOT_PARENT;
 use super::resolve::{DepBinding, EnsureResult};
 
-pub fn cmd_debug(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (caps, rest) = super::caps::parse_caps(args)?;
+pub fn cmd_debug(
+    args: &[String],
+    script_args: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (caps, rest) =
+        super::caps::parse_caps(args).map_err(|error| super::error::usage(error.to_string()))?;
+    if let Some(flag) = rest.iter().find(|arg| arg.starts_with('-')) {
+        return Err(super::error::usage(format!(
+            "unknown option for `Optive debug`: {flag}"
+        )));
+    }
+    if rest.len() > 1 {
+        return Err(super::error::usage(
+            "usage: Optive debug [path] [capability flags] [-- <script args>...]",
+        ));
+    }
     // `Optive debug [path]`：无参或目录 → 项目入口；`.tive` → 单文件。
     let target = rest.first().map(Path::new);
     match target {
         Some(p) if p.extension().and_then(|e| e.to_str()) == Some("tive") || p.is_file() => {
-            debug_script_file(p, caps)
+            debug_script_file(p, caps, script_args)
         }
-        _ => debug_project(target, caps),
+        _ => debug_project(target, caps, script_args),
     }
 }
 
 fn debug_project(
     path: Option<&Path>,
     mut caps: optive::caps::Capabilities,
+    script_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let project = super::manifest::find_project(path)?;
     color::status_line(&format!("Debug project {}", project.root.display()));
@@ -50,6 +65,7 @@ fn debug_project(
     let file = entry.to_string_lossy().to_string();
     let mut vm = Vm::new();
     vm.install_caps(caps);
+    vm.argv_override = Some(build_debug_argv(&file, script_args));
     inject_dep_map(&mut vm, &ensured, &project.root);
     run_debug_session(&mut vm, &source, &file)
 }
@@ -57,6 +73,7 @@ fn debug_project(
 fn debug_script_file(
     path: &Path,
     caps: optive::caps::Capabilities,
+    script_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let source = caps
         .read_to_string("script entry", path)
@@ -64,7 +81,19 @@ fn debug_script_file(
     let file = path.to_string_lossy().to_string();
     let mut vm = Vm::new();
     vm.install_caps(caps);
+    vm.argv_override = Some(build_debug_argv(&file, script_args));
     run_debug_session(&mut vm, &source, &file)
+}
+
+fn build_debug_argv(entry_display: &str, script_args: &[String]) -> Vec<String> {
+    let exe = std::env::args()
+        .next()
+        .unwrap_or_else(|| "Optive".to_string());
+    let mut argv = Vec::with_capacity(2 + script_args.len());
+    argv.push(exe);
+    argv.push(entry_display.to_string());
+    argv.extend(script_args.iter().cloned());
+    argv
 }
 
 pub fn inject_dep_map(vm: &mut Vm, ensured: &EnsureResult, project_root: &Path) {
@@ -235,7 +264,7 @@ fn run_debug_session(
         let rest: Vec<&str> = parts.collect();
 
         match cmd {
-            "h" | "help" | "?" => print_help(),
+            "h" | "help" | "?" => println!("{}", super::help::debug_help_text()),
             "q" | "quit" | "exit" => break,
 
             "c" | "continue" | "cont" => {
@@ -566,29 +595,24 @@ fn format_insn(op: &Instruction) -> String {
     format!("{op:?}")
 }
 
-fn print_help() {
-    println!(
-        "Commands:
-  help / h              Show this help
-  break / b [file:]N    Set or list line breakpoints
-  break N if <expr>     Conditional breakpoint (stop when expr truthy)
-  break N log <expr>    Log breakpoint (print expr, continue)
-  break name            Function breakpoint (exact / suffix; *sub for contains)
-  delete / d [file:]N   Delete line or function breakpoint (no arg: clear all)
-  continue / c          Continue (after uncaught: end session)
-  step / s              Step into (source line)
-  next / n              Step over
-  finish / out          Run until current frame returns
-  stepi / si            Step one bytecode instruction (+ disasm)
-  disasm                Disassemble around PC
-  bt / backtrace        Call stack
-  frame [N]             Select / show frame (display)
-  p / print / eval E    Evaluate expression
-  locals / globals      List variables
-  set name = expr       Set local/global or deep path (a.b / a[i])
-  fibers                List tasks (* = step focus)
-  fiber all|main|N      Break/step focus (default: all)
-  list / l [N]          Show source ±N lines (default 3)
-  quit / q              Exit debugger"
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prepare_dap_vm_uses_shared_python_value_validation() {
+        let args = serde_json::json!({ "caps": ["--python"] });
+        let err = match prepare_dap_vm(&args, "main.tive") {
+            Ok(_) => panic!("missing --python value must fail"),
+            Err(err) => err,
+        };
+        assert_eq!(err, "--python requires a value");
+
+        let args = serde_json::json!({ "caps": ["--python", "--sandbox"] });
+        let err = match prepare_dap_vm(&args, "main.tive") {
+            Ok(_) => panic!("flag-like --python value must fail"),
+            Err(err) => err,
+        };
+        assert_eq!(err, "--python requires a value");
+    }
 }

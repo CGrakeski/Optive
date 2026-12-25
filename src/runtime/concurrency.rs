@@ -423,15 +423,16 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
             Ok(Value::None)
         }),
         // --- TimeoutCtx ---
-        ("TimeoutCtx", "__enter__") => method!(field, s, _vm, |args| {
+        ("TimeoutCtx", "__enter__") => method!(field, s, vm, |args| {
             if !args.is_empty() {
                 return Err(RuntimeError::type_err("__enter__ takes no arguments"));
             }
-            Ok(Value::Sync(s.clone()))
+            vm.timeout_enter(&s)
         }),
-        ("TimeoutCtx", "__exit__") => method!(field, s, _vm, |args| {
-            let _ = (&s, args);
-            Ok(Value::None)
+        ("TimeoutCtx", "__exit__") => method!(field, s, vm, |args| {
+            // `with` 在异常路径传入 (exc, none)，正常路径传入 (none, none)。
+            let had_exception = args.first().is_some_and(|v| !matches!(v, Value::None));
+            vm.timeout_exit(&s, had_exception)
         }),
         ("TimeoutCtx", "expired" | "cancelled") => method!(field, s, _vm, |args| {
             if !args.is_empty() {
@@ -440,7 +441,7 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
                 ));
             }
             match &*s.borrow() {
-                SyncInner::TimeoutCtx { deadline } => {
+                SyncInner::TimeoutCtx { deadline, .. } => {
                     Ok(Value::Bool(std::time::Instant::now() >= *deadline))
                 }
                 _ => unreachable!(),
@@ -453,7 +454,7 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
                 ));
             }
             let expired = match &*s.borrow() {
-                SyncInner::TimeoutCtx { deadline } => std::time::Instant::now() >= *deadline,
+                SyncInner::TimeoutCtx { deadline, .. } => std::time::Instant::now() >= *deadline,
                 _ => unreachable!(),
             };
             if expired {
@@ -874,7 +875,10 @@ pub fn construct_timeout_ctx(args: &[Value]) -> Result<Value> {
     let dur = std::time::Duration::from_secs_f64(secs);
     let now = std::time::Instant::now();
     let deadline = now.checked_add(dur).unwrap_or(now);
-    Ok(Value::Sync(Shared::new(SyncInner::TimeoutCtx { deadline })))
+    Ok(Value::Sync(Shared::new(SyncInner::TimeoutCtx {
+        deadline,
+        scopes: Vec::new(),
+    })))
 }
 
 /// `from_secs_f64` / `Instant` 加法的安全上界（约 100 年）。

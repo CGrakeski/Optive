@@ -53,7 +53,7 @@ type(A())
     assert_bool(
         r"
 struct A {}
-is_a(A, type)
+isinstance(A, type)
 ",
         true,
     );

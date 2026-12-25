@@ -298,10 +298,15 @@ true
 **其他汇合与并行方式**：
 
 ```tive
-// gather：等所有任务，按提交顺序返回结果
+// gather：结构化 fail-fast；任一失败会取消其余任务并重抛首错，全部成功时按提交顺序返回结果
 let tasks = [go do { return 1 }, go do { return 2 }, go do { return 3 }]
 let xs = std.async.gather(tasks)
 print(xs[0] + xs[1] + xs[2])       // 6
+
+// join_all：等全部任务结束，不因失败取消其他任务；返回每项的 {ok, value, error}
+let mixed = [go do { return 1 }, go do { throw ValueError("bad") }]
+let report = std.async.join_all(mixed)
+print(report[0]["ok"], report[1]["ok"])  // true false
 
 // race：返回最先完成的结果，并取消其余任务
 let slow = go do {
@@ -376,7 +381,18 @@ monitor stopped normally
 - 第二个任务用 `ready` 通道握手，确保它已经开始运行，再发取消请求；`monitor` 在 `suspend` 中恢复后重新检查循环条件并正常返回；
 - 取消**不会打断** `std.time.sleep`：带 `cancel_flag` 的函数里，`t.cancel()` 之后 `sleep` 仍会睡完，函数若返回 `42`，`await t` 就得到 `42`（`tests/cancel_flag.rs` 的 `cancellation_does_not_interrupt_cooperative_sleep`）；
 - 没有声明 `cancel_flag` 的任务被取消后，可能在其挂起点或结束时收到 `Cancelled` 异常，`await t` 会把它抛给调用方；声明了标志的函数可以轮询后自行决定抛 `Cancelled` 还是正常返回。需要“停止计算”时，在长循环里定期检查 `flag.requested()` 并 `throw Cancelled(...)` 或 `return`，必要时加 `suspend` 让其他任务运行（参考 [`examples/prime-spinner.tive`](../../../examples/prime-spinner.tive)）；
-- `std.async.with_timeout(seconds)` 提供带截止时间的上下文：`with (std.async.with_timeout(1.0) as ctx) { if (not ctx.expired()) { ... } }`；`race` 与 `taskgroup` 也会取消失败者/兄弟任务。
+- `std.async.with_timeout(seconds)` 是真正生效的截止时间上下文：块内超时会在可取消点/安全点抛出 `Cancelled("timeout")` 并取消作用域内的子任务；0 或负数秒会在进入块时立即取消。`ctx.expired()`/`ctx.cancelled()`/`ctx.check()` 仍可用于手动查询；`race` 与 `taskgroup` 也会取消失败者/兄弟任务。
+
+```tive
+try {
+    with (std.async.with_timeout(0.05)) {
+        std.time.sleep(1.0)
+        print("not reached")
+    }
+} catch (e: Cancelled) {
+    print("timed out", e.message)
+}
+```
 
 ### 第 8 步：常见死锁、竞态与排查清单
 

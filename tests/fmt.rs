@@ -181,17 +181,17 @@ fn fmt_roundtrips_function_descriptors_in_signature_order() {
 }
 
 #[test]
-fn fmt_preserves_export_and_intern() {
+fn fmt_preserves_export() {
     let src = "\
 export func a() {
     return 1
 }
 
-intern let x = 2
+let x = 2
 ";
     let out = format_source(src).expect("fmt");
     assert!(out.contains("export func a"), "got:\n{out}");
-    assert!(out.contains("intern let x"), "got:\n{out}");
+    assert!(out.contains("let x = 2"), "got:\n{out}");
 }
 
 #[test]

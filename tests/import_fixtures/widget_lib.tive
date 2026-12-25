@@ -1,4 +1,4 @@
-intern struct Widget {
+struct Widget {
     var count
 
     func bump(self) {

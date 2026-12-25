@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use optive::lsp;
 
 use super::color;
+use super::error::usage;
 use super::manifest;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -22,20 +23,11 @@ pub fn cmd_check_args(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
         match arg.as_str() {
             "--json" => options.json = true,
             "--deny-warnings" => options.deny_warnings = true,
-            "-h" | "--help" => {
-                println!(
-                    "usage: Optive check [path] [--json] [--deny-warnings]\n\
-                     \n\
-                     --json           emit a stable JSON diagnostic array\n\
-                     --deny-warnings  make warnings fail the check"
-                );
-                return Ok(());
-            }
             _ if arg.starts_with('-') => {
-                return Err(format!("unknown check option: {arg}").into());
+                return Err(usage(format!("unknown check option: {arg}")));
             }
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
-            _ => return Err("Optive check accepts at most one path".into()),
+            _ => return Err(usage("Optive check accepts at most one path")),
         }
     }
     cmd_check_with_options(path.as_deref(), options)

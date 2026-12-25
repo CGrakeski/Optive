@@ -739,7 +739,7 @@ fn absolute_lexical(path: &Path) -> Result<PathBuf, RuntimeError> {
             .join(path)
     };
     #[cfg(windows)]
-    let joined = strip_windows_verbatim_path(joined);
+    let joined = crate::paths::strip_windows_verbatim_path(joined);
     let mut result = PathBuf::new();
     for comp in joined.components() {
         match comp {
@@ -751,18 +751,6 @@ fn absolute_lexical(path: &Path) -> Result<PathBuf, RuntimeError> {
         }
     }
     Ok(result)
-}
-
-#[cfg(windows)]
-fn strip_windows_verbatim_path(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{rest}"))
-    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(rest)
-    } else {
-        path
-    }
 }
 
 fn ambient_absolute_lexical(path: &Path) -> std::io::Result<PathBuf> {
@@ -805,7 +793,7 @@ fn relative_under_host_aliases(path: &Path, root: &Path) -> Option<(PathBuf, Pat
     #[cfg(windows)]
     let canonical_root = std::fs::canonicalize(root)
         .ok()
-        .map(strip_windows_verbatim_path)?;
+        .map(crate::paths::strip_windows_verbatim_path)?;
     #[cfg(not(windows))]
     let canonical_root = std::fs::canonicalize(root).ok()?;
     if let Some(relative) = lexical_relative_under(path, &canonical_root) {
@@ -816,7 +804,7 @@ fn relative_under_host_aliases(path: &Path, root: &Path) -> Option<(PathBuf, Pat
     {
         let path = std::fs::canonicalize(path)
             .ok()
-            .map(strip_windows_verbatim_path)?;
+            .map(crate::paths::strip_windows_verbatim_path)?;
         let relative = lexical_relative_under(&path, &canonical_root)?;
         Some((canonical_root, relative))
     }

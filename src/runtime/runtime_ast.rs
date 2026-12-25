@@ -10,7 +10,7 @@ use crate::error::RuntimeError;
 use crate::frontend::token::Token;
 use crate::parser::Parser;
 use crate::shared::Shared;
-use crate::value::{FieldTypeInfo, Num, StructDef, StructInstance, Value};
+use crate::value::{FieldTypeInfo, StructDef, StructInstance, Value};
 use crate::vm::Vm;
 use crate::Result;
 use std::sync::Arc;
@@ -766,40 +766,51 @@ const fn default_node() -> RuntimeAstNode {
     }
 }
 
-const fn unary_op_text(op: UnaryOp) -> &'static str {
-    match op {
-        UnaryOp::Neg => "-",
-        UnaryOp::Not => "not",
-        UnaryOp::TruthyNot => "!",
-        UnaryOp::Invert => "~",
-    }
+/// 一元/二元运算符的文本映射只在此处维护；AST 反射与反向解析共用。
+const UNARY_OPS: &[(UnaryOp, &str)] = &[
+    (UnaryOp::Neg, "-"),
+    (UnaryOp::Not, "not"),
+    (UnaryOp::TruthyNot, "!"),
+    (UnaryOp::Invert, "~"),
+];
+
+const BINARY_OPS: &[(BinaryOp, &str)] = &[
+    (BinaryOp::Add, "+"),
+    (BinaryOp::Sub, "-"),
+    (BinaryOp::Mul, "*"),
+    (BinaryOp::Div, "/"),
+    (BinaryOp::Mod, "%"),
+    (BinaryOp::Pow, "**"),
+    (BinaryOp::BitAnd, "&"),
+    (BinaryOp::BitOr, "|"),
+    (BinaryOp::BitXor, "^"),
+    (BinaryOp::LShift, "<<"),
+    (BinaryOp::RShift, ">>"),
+    (BinaryOp::Eq, "=="),
+    (BinaryOp::Ne, "!="),
+    (BinaryOp::Lt, "<"),
+    (BinaryOp::Le, "<="),
+    (BinaryOp::Gt, ">"),
+    (BinaryOp::Ge, ">="),
+    (BinaryOp::In, "in"),
+    (BinaryOp::Is, "is"),
+    (BinaryOp::IsNot, "is not"),
+    (BinaryOp::And, "and"),
+    (BinaryOp::Or, "or"),
+];
+
+fn unary_op_text(op: UnaryOp) -> &'static str {
+    UNARY_OPS
+        .iter()
+        .find_map(|(candidate, text)| (*candidate == op).then_some(*text))
+        .expect("every unary operator is tabulated")
 }
 
-const fn binary_op_text(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Add => "+",
-        BinaryOp::Sub => "-",
-        BinaryOp::Mul => "*",
-        BinaryOp::Div => "/",
-        BinaryOp::Mod => "%",
-        BinaryOp::Pow => "**",
-        BinaryOp::BitAnd => "&",
-        BinaryOp::BitOr => "|",
-        BinaryOp::BitXor => "^",
-        BinaryOp::LShift => "<<",
-        BinaryOp::RShift => ">>",
-        BinaryOp::Eq => "==",
-        BinaryOp::Ne => "!=",
-        BinaryOp::Lt => "<",
-        BinaryOp::Le => "<=",
-        BinaryOp::Gt => ">",
-        BinaryOp::Ge => ">=",
-        BinaryOp::In => "in",
-        BinaryOp::Is => "is",
-        BinaryOp::IsNot => "is not",
-        BinaryOp::And => "and",
-        BinaryOp::Or => "or",
-    }
+fn binary_op_text(op: BinaryOp) -> &'static str {
+    BINARY_OPS
+        .iter()
+        .find_map(|(candidate, text)| (*candidate == op).then_some(*text))
+        .expect("every binary operator is tabulated")
 }
 
 #[must_use]
@@ -1032,6 +1043,11 @@ pub fn value_to_quote_binding_ast(value: &Value) -> Result<RuntimeAstNode> {
             text: n.to_string(),
             ..default_node()
         }),
+        Value::Sized(n) => Ok(RuntimeAstNode {
+            kind: AstNodeKind::Number,
+            text: n.display_string(),
+            ..default_node()
+        }),
         Value::Text(s) => Ok(RuntimeAstNode {
             kind: AstNodeKind::String,
             text: s.clone(),
@@ -1074,7 +1090,7 @@ pub fn value_to_quote_binding_ast(value: &Value) -> Result<RuntimeAstNode> {
 /// 展开时将 quote AST 中烘焙的 `with` 绑定还原为运行时值。
 pub fn quote_binding_to_value(node: &RuntimeAstNode) -> Result<Value> {
     match node.kind {
-        AstNodeKind::Number => Ok(Value::Num(Num::from_literal(&node.text)?)),
+        AstNodeKind::Number => crate::value::number_literal(&node.text),
         AstNodeKind::String => Ok(Value::Text(node.text.clone())),
         AstNodeKind::Bool => Ok(Value::Bool(node.bool_val)),
         AstNodeKind::NoneLit => Ok(Value::None),
@@ -1291,7 +1307,7 @@ fn ast_to_stmt(node: &RuntimeAstNode) -> Result<Stmt> {
                 .collect(),
         )),
         AstNodeKind::VarDecl => Ok(Stmt::VarDecl {
-            visibility: Visibility::Internal,
+            visibility: Visibility::Default,
             is_const: node.bool_val,
             is_var: true,
             name: node.text.clone(),
@@ -1779,41 +1795,17 @@ fn ast_to_call_arg(arg: &AstCallArg) -> Result<CallArg> {
 }
 
 fn parse_unary_op(text: &str) -> Result<UnaryOp> {
-    match text {
-        "-" => Ok(UnaryOp::Neg),
-        "not" => Ok(UnaryOp::Not),
-        "!" => Ok(UnaryOp::TruthyNot),
-        "~" => Ok(UnaryOp::Invert),
-        _ => Err(RuntimeError::msg(format!("unknown unary op: {text}"))),
-    }
+    UNARY_OPS
+        .iter()
+        .find_map(|(op, symbol)| (*symbol == text).then_some(*op))
+        .ok_or_else(|| RuntimeError::msg(format!("unknown unary op: {text}")))
 }
 
 fn parse_binary_op(text: &str) -> Result<BinaryOp> {
-    match text {
-        "+" => Ok(BinaryOp::Add),
-        "-" => Ok(BinaryOp::Sub),
-        "*" => Ok(BinaryOp::Mul),
-        "/" => Ok(BinaryOp::Div),
-        "%" => Ok(BinaryOp::Mod),
-        "**" => Ok(BinaryOp::Pow),
-        "&" => Ok(BinaryOp::BitAnd),
-        "|" => Ok(BinaryOp::BitOr),
-        "^" => Ok(BinaryOp::BitXor),
-        "<<" => Ok(BinaryOp::LShift),
-        ">>" => Ok(BinaryOp::RShift),
-        "==" => Ok(BinaryOp::Eq),
-        "!=" => Ok(BinaryOp::Ne),
-        "<" => Ok(BinaryOp::Lt),
-        "<=" => Ok(BinaryOp::Le),
-        ">" => Ok(BinaryOp::Gt),
-        ">=" => Ok(BinaryOp::Ge),
-        "in" => Ok(BinaryOp::In),
-        "is" => Ok(BinaryOp::Is),
-        "is not" => Ok(BinaryOp::IsNot),
-        "and" => Ok(BinaryOp::And),
-        "or" => Ok(BinaryOp::Or),
-        _ => Err(RuntimeError::msg(format!("unknown binary op: {text}"))),
-    }
+    BINARY_OPS
+        .iter()
+        .find_map(|(op, symbol)| (*symbol == text).then_some(*op))
+        .ok_or_else(|| RuntimeError::msg(format!("unknown binary op: {text}")))
 }
 
 pub fn parse_to_ast(source: &str) -> Result<RuntimeAstNode> {

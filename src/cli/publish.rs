@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
+use super::error::usage;
 use super::git_ops;
 use super::manifest::find_project;
 use super::registry;
@@ -29,7 +30,7 @@ pub fn publish(version_arg: &str) -> Result<(), Box<dyn Error>> {
     }
 
     let ver = semver::parse_version(version_arg)
-        .map_err(|e| format!("invalid version `{version_arg}`: {e}"))?;
+        .map_err(|e| usage(format!("invalid version `{version_arg}`: {e}")))?;
     let tag = format!("v{ver}");
     let bare = ver.to_string();
 

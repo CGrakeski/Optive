@@ -9,7 +9,8 @@ use crate::compiler::module_interface::{
     self, canonical_json_bytes, const_value_json, digest_bytes,
 };
 use crate::compiler::module_resolve::{
-    self, import_bind_name, locate_file_import, locate_package_entry, locate_package_module,
+    self, classify_string_module, import_bind_name, locate_file_import, locate_package_entry,
+    locate_package_module, StringModuleSpec,
 };
 use crate::parser::Parser;
 use crate::value::Value;
@@ -98,7 +99,21 @@ fn collect_in<S: ConstImportSource>(
     for located in &program.stmts {
         match &located.stmt {
             Stmt::Use { module, items } => {
-                if let Some(values) = load_module_consts(cx, &module_ref_parts(module), visiting)? {
+                let values = match module {
+                    ModuleRef::Qualified(parts) => {
+                        let parts = parts.iter().map(String::as_str).collect::<Vec<_>>();
+                        load_module_consts(cx, &parts, visiting)?
+                    }
+                    ModuleRef::FilePath { path, attrs } => match classify_string_module(path) {
+                        StringModuleSpec::Package(mut parts) => {
+                            parts.extend(attrs.iter().cloned());
+                            let parts = parts.iter().map(String::as_str).collect::<Vec<_>>();
+                            load_module_consts(cx, &parts, visiting)?
+                        }
+                        StringModuleSpec::File => load_file_consts(cx, path, visiting)?,
+                    },
+                };
+                if let Some(values) = values {
                     import_use_items(items, &values, &mut imported.values);
                 }
             }
@@ -108,7 +123,13 @@ fn collect_in<S: ConstImportSource>(
                 alias,
             } => {
                 let resolved = if *path_is_string {
-                    load_file_consts(cx, path, visiting)?
+                    match classify_string_module(path) {
+                        StringModuleSpec::Package(parts) => {
+                            let parts = parts.iter().map(String::as_str).collect::<Vec<_>>();
+                            load_module_consts(cx, &parts, visiting)?
+                        }
+                        StringModuleSpec::File => load_file_consts(cx, path, visiting)?,
+                    }
                 } else {
                     load_module_consts(cx, &path.split('.').collect::<Vec<_>>(), visiting)?
                 };
@@ -123,15 +144,6 @@ fn collect_in<S: ConstImportSource>(
         }
     }
     Ok(imported)
-}
-
-fn module_ref_parts(module: &ModuleRef) -> Vec<&str> {
-    match module {
-        ModuleRef::Qualified(parts) => parts.iter().map(String::as_str).collect(),
-        ModuleRef::FilePath { path, attrs } => std::iter::once(path.as_str())
-            .chain(attrs.iter().map(String::as_str))
-            .collect(),
-    }
 }
 
 fn load_module_consts<S: ConstImportSource>(
@@ -154,7 +166,7 @@ fn load_module_consts<S: ConstImportSource>(
             return Ok(None);
         };
     let file = if module_parts.is_empty() {
-        let declared = declared_entry(cx, &root);
+        let declared = declared_entry(cx, &root)?;
         locate_package_entry(
             &root,
             entry_name.unwrap_or(first),
@@ -224,13 +236,16 @@ fn consts_of_file<S: ConstImportSource>(
     ))
 }
 
-fn declared_entry<S: ConstImportSource>(cx: &ImportCx<'_, S>, root: &Path) -> Option<String> {
+fn declared_entry<S: ConstImportSource>(
+    cx: &ImportCx<'_, S>,
+    root: &Path,
+) -> Result<Option<String>, String> {
     let manifest = root.join("Optive.toml");
     if !cx.is_file(&manifest) {
-        return None;
+        return Ok(None);
     }
-    let text = cx.read(&manifest).ok()?;
-    module_resolve::declared_package_entry(&text).ok().flatten()
+    let text = cx.read(&manifest)?;
+    module_resolve::declared_package_entry(&text)
 }
 
 fn import_use_items(
@@ -245,5 +260,110 @@ fn import_use_items(
                 value.clone(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::fs;
+
+    struct FakeSource {
+        package_root: PathBuf,
+        deps: HashMap<String, (PathBuf, String)>,
+        files: HashMap<PathBuf, String>,
+    }
+
+    impl ConstImportSource for FakeSource {
+        fn package_id(&self) -> &str {
+            "__root__"
+        }
+
+        fn package_root(&self) -> Option<&Path> {
+            Some(&self.package_root)
+        }
+
+        fn import_base(&self) -> &Path {
+            &self.package_root
+        }
+
+        fn is_builtin(&self, _name: &str) -> bool {
+            false
+        }
+
+        fn dep(&self, _parent: &str, name: &str) -> Option<(PathBuf, String)> {
+            self.deps.get(name).cloned()
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            self.files.contains_key(path)
+        }
+
+        fn read(&self, path: &Path) -> Result<String, String> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| format!("missing {}", path.display()))
+        }
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "optive-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn invalid_declared_entry_is_propagated() {
+        let root = temp_root("const_bad_entry");
+        let dep = root.join("bad");
+        fs::create_dir_all(&dep).unwrap();
+        let manifest = dep.join("Optive.toml");
+        let text = "[package]\nname = \"bad\"\nentry = \"../outside.tive\"\n";
+        fs::write(&manifest, text).unwrap();
+        let source = FakeSource {
+            package_root: root.clone(),
+            deps: HashMap::from([("bad".to_string(), (dep.clone(), "bad-id".to_string()))]),
+            files: HashMap::from([(manifest, text.to_string())]),
+        };
+        let program = Parser::parse("import \"bad\" as b\n").unwrap();
+        let err = collect(&program, &source, &mut BTreeSet::new()).unwrap_err();
+        assert!(err.contains("invalid [package].entry"), "{err}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_declared_entry_does_not_fall_back_to_src_main() {
+        let root = temp_root("const_missing_entry");
+        let dep = root.join("bad");
+        fs::create_dir_all(&dep).unwrap();
+        let manifest = dep.join("Optive.toml");
+        let text = "[package]\nname = \"bad\"\nentry = \"missing.tive\"\n";
+        fs::write(&manifest, text).unwrap();
+        let fallback = dep.join("src/main.tive");
+        let source = FakeSource {
+            package_root: root.clone(),
+            deps: HashMap::from([("bad".to_string(), (dep.clone(), "bad-id".to_string()))]),
+            files: HashMap::from([
+                (manifest, text.to_string()),
+                (fallback, "export let value = 42\n".to_string()),
+            ]),
+        };
+        let program = Parser::parse("import \"bad\" as b\n").unwrap();
+        let imports = collect(&program, &source, &mut BTreeSet::new()).unwrap();
+        assert!(
+            imports.modules.is_empty(),
+            "declared entry is missing; must not fall back to src/main.tive"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

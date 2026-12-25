@@ -12,7 +12,7 @@
 - 定义 `variant`，构造分支并用 `match` 解构；
 - 用模式匹配处理字面量、或模式、列表、元组、结构体字段与嵌套值；
 - 写协议（`protocol`）和泛型函数，理解约束在调用点检查；
-- 用 `export`、`intern` 与默认私有组织模块，用 `import`/`use` 导入他人代码；
+- 用 `export` 与默认私有组织模块，用 `import`/`use` 导入他人代码；
 - 独立写出并测试一个多文件小项目。
 
 ## 前置知识
@@ -365,10 +365,6 @@ export func double(x) {
     return x * 2
 }
 
-intern func package_helper() {
-    return 0
-}
-
 func module_private() {
     return 1
 }
@@ -402,8 +398,7 @@ print(helpers.FACTOR)      // 10
 可见性与导入规则：
 
 - `export`：导出给导入方使用；
-- `intern`：限制在包内共享、不对外导出；直接从一个消费方模块 `use` 它拿不到（`tests/vm_import.rs` 的 `intern_not_exported`）；
-- 不写可见性修饰：默认不导出，只在本模块内可用；
+- 不写 `export`：默认私有，只在本模块内可用，跨模块导入会报 `module has no export`；
 - `use "相对路径.tive".{ name, other as alias }`：按名字导入（支持 `as` 重命名）；
 - `import "相对路径.tive" as alias`：按模块对象导入，之后写 `alias.name(...)`；也可以是同一目录下省去扩展名的 `import config`（对应 `config.tive`），见 [`examples/standalone_hello/src/main.tive`](../../../examples/standalone_hello/src/main.tive)；
 - 导入路径相对**发起导入的文件所在目录**解析；测试文件在 `tests/` 下时常用 `"../src/foo.tive"`，例如 [`examples/polyrhythm_lab/tests/rhythm_test.tive`](../../../examples/polyrhythm_lab/tests/rhythm_test.tive)；
@@ -419,7 +414,7 @@ print(helpers.FACTOR)      // 10
   print(s.concat("a", "b", "c"))       // abc
   ```
 - 依赖包（在 `Optive.toml` 的 `[dependencies]` 中声明）按包名导入，例如 `import greeter` 后用 `greeter.hi("小明")` 和 `greeter.version`（见 [`tests/file_git_dep.rs`](../../../tests/file_git_dep.rs)）；
-- `friend` 是更进阶的可见性/分发写法，示例见 [`examples/dupscan/src/scan.tive`](../../../examples/dupscan/src/scan.tive)；初学阶段掌握 `export`、`intern`、默认私有即可；
+- `friend` 是更进阶的可见性/分发写法，示例见 [`examples/dupscan/src/scan.tive`](../../../examples/dupscan/src/scan.tive)；初学阶段掌握 `export` 与默认私有即可；
 - 入口模块里的 `__package__` 是 `"__main__"`；被导入的模块不是。
 
 标准库通过 `std.<module>` 使用，常用入口可查[API 签名表](../../dev/api-signatures.md)与[语言速览](../syntax.md)。
@@ -635,7 +630,7 @@ test result: ok. 1 passed; 0 failed; 1 total
 | 普通 `struct` 字段类型不匹配却不报错 | `:` 是软标注，普通结构体不在构造时检查 | 需要检查时写 `var value:: num`，或声明 `typed struct` |
 | `protocol` 里只写了 `func f(self)` 没有块，解析失败 | 协议方法要求需要一个空块或 `...` | 写成 `func f(self) {}` 或 `func f(self) ...` |
 | 泛型调用报约束不满足 | 实参类型不具备协议要求的成员 | 检查方法名/字段名是否和协议一致；给实参显式类型实参看报错定位 |
-| 导入 `intern` 或未标注的函数得到未定义错误 | 它们没有 `export` | 在定义模块里加 `export`；包内共享用 `intern`；查询是否在包边界内 |
+| 导入未标注 `export` 的函数得到未定义错误 | 默认私有，没有导出 | 在定义模块里给需要跨模块使用的声明加 `export` |
 | 在调用方修改同名全局变量，被导入函数却读不到 | 模块函数读写的是定义模块自己的全局变量 | 通过参数、返回值或模块函数显式传值/取状态 |
 | `match` 漏掉分支没报错，但 `check` 有 `W3001` | 运行期不匹配会落到 `else` 或返回 `none` | 补齐分支或显式写 `else`；在 CI 用 `check --deny-warnings` |
 | 模块路径找不到 | 导入路径相对于发起导入的文件，不是当前工作目录 | 从导入文件所在目录出发写相对路径；跨目录测试常用 `"../src/..."` |

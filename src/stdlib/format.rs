@@ -40,8 +40,11 @@ pub(super) fn format_format(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         match piece {
             crate::runtime::format_spec::TemplatePiece::Text(text) => result.push_str(&text),
             crate::runtime::format_spec::TemplatePiece::Field(body) => {
-                let (field, spec) = match body.split_once(':') {
-                    Some((field, spec)) => (field, Some(spec)),
+                let (field, spec) = match crate::frontend::string_literals::split_format_spec(body)
+                {
+                    // Reuse the f-string field/spec splitter so nested quotes and
+                    // brackets behave the same in both formatting paths.
+                    Some((field, spec)) => (field, Some(spec.trim())),
                     None => (body, None),
                 };
                 let idx = if field.is_empty() {

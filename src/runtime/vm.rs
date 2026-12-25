@@ -12,7 +12,7 @@ use crate::traceback;
 use crate::type_registry;
 use crate::types::{self, type_value_display};
 use crate::value::{
-    values_identical, BuiltinFn, ChannelInner, DictMap, DispatchTable, FrozenValue,
+    compare_values, values_identical, BuiltinFn, ChannelInner, DictMap, DispatchTable, FrozenValue,
     GeneratorTryFrame, IteratorKind, IteratorState, LocalConstState, ModuleObject, MutexInner, Num,
     TaskInner, TaskState, Value, ValueKey,
 };
@@ -1032,6 +1032,12 @@ pub struct Vm {
     sync_wait_resume: Option<SyncWaitResume>,
     /// Main-context timed wait; running tasks must return at its deadline even in M:N.
     native_wait_deadline: Option<std::time::Instant>,
+    /// 主纤程当前已进入的 `with_timeout` 作用域栈（任务的作用域在 `TaskInner` 上）。
+    main_timeouts: Vec<Arc<crate::value::TimeoutScope>>,
+    /// 主纤程已投递过超时取消的作用域 id。
+    main_delivered_timeouts: Vec<u64>,
+    /// 热循环安全点已投递超时取消，待解释循环转为 `Cancelled("timeout")`。
+    pending_timeout: bool,
     /// 当前调度任务上下文；`None` 表示主纤程。
     task_ctx: Option<TaskRunCtx>,
     /// 每片最多执行的字节码条数。
@@ -2780,6 +2786,9 @@ impl Vm {
             pending_poll_retry: None,
             sync_wait_resume: None,
             native_wait_deadline: None,
+            main_timeouts: Vec::new(),
+            main_delivered_timeouts: Vec::new(),
+            pending_timeout: false,
             task_ctx: None,
             in_ffi_callback: false,
             suspend_budget: clamp_suspend_budget(suspend_budget_default()),
@@ -5409,6 +5418,11 @@ impl Vm {
             H_GOTO => {
                 self.pc = arg as usize;
                 self.tick_budget();
+                if self.pending_timeout {
+                    self.pending_timeout = false;
+                    self.set_hot_error(RuntimeError::cancelled("timeout"));
+                    return HotFlow::Fail;
+                }
                 HotFlow::Cont
             }
             H_LOOP_COUNTDOWN => {
@@ -6178,6 +6192,16 @@ impl Vm {
                     }
                     HotFlow::Switched => {
                         self.tick_budget();
+                        if self.pending_timeout {
+                            self.pending_timeout = false;
+                            let e = RuntimeError::cancelled("timeout");
+                            if self.handle_or_promote_error(&e)? {
+                                continue 'outer;
+                            }
+                            self.record_error_stack();
+                            self.unwind_user_calls_on_error()?;
+                            return self.finish_uncaught(e);
+                        }
                         if self.pending_suspend || self.nested_user_call_suspended {
                             return self.take_task_suspend();
                         }
@@ -6210,6 +6234,16 @@ impl Vm {
                             continue 'outer;
                         }
                         self.tick_budget();
+                        if self.pending_timeout {
+                            self.pending_timeout = false;
+                            let e = RuntimeError::cancelled("timeout");
+                            if self.handle_or_promote_error(&e)? {
+                                continue 'outer;
+                            }
+                            self.record_error_stack();
+                            self.unwind_user_calls_on_error()?;
+                            return self.finish_uncaught(e);
+                        }
                         if self.pending_suspend || self.nested_user_call_suspended {
                             return self.take_task_suspend();
                         }
@@ -8600,7 +8634,7 @@ impl Vm {
                     }
                     Ok(b.contains(&(v as u8)))
                 }
-                Value::Bytes(other) => Ok(b.windows(other.len()).any(|w| w == other.as_slice())),
+                Value::Bytes(other) => Ok(crate::value::bytes_contains(b, other)),
                 _ => Ok(false),
             },
             _ => {
@@ -8952,6 +8986,7 @@ impl Vm {
             self.user_call_deferred,
             self.nested_user_call_suspended,
             self.pending_main_yield,
+            self.pending_timeout,
         );
         let saved_sync = self.sync_wait_resume.take();
         let saved_native = self.native_wait.take();
@@ -8987,6 +9022,7 @@ impl Vm {
             self.user_call_deferred,
             self.nested_user_call_suspended,
             self.pending_main_yield,
+            self.pending_timeout,
         ) = saved_flags;
         self.sync_wait_resume = saved_sync;
         self.native_wait = saved_native;
@@ -10839,6 +10875,7 @@ impl Vm {
         self.flush_script_globals_to_map();
         self.publish_script_globals();
         let task = Shared::new(TaskInner::pending_with_keywords(callable, args, kwargs));
+        self.inherit_timeout_scopes(&task);
         self.enqueue_new_task(task.clone());
         Value::Task(task)
     }
@@ -11137,6 +11174,9 @@ impl Vm {
             pending_poll_retry: None,
             sync_wait_resume: None,
             native_wait_deadline: None,
+            main_timeouts: Vec::new(),
+            main_delivered_timeouts: Vec::new(),
+            pending_timeout: false,
             task_ctx: None,
             in_ffi_callback: false,
             suspend_budget: clamp_suspend_budget(self.suspend_budget),
@@ -11211,6 +11251,7 @@ impl Vm {
     ///   全部 CPU `go` 串行做完（Criterion `par/2` 会在 ~1× 与 ~2× 两档间跳）。
     pub(crate) fn wait_or_deadlock(&mut self, msg: &str) -> Result<()> {
         self.poll_gc_safepoint();
+        self.check_timeout()?;
         if self.debug_break_requested {
             return Ok(());
         }
@@ -11226,9 +11267,11 @@ impl Vm {
         if let Some(until) = self.mn.next_sleep_deadline() {
             self.fail_if_host_cancelled()?;
             self.poll_gc_safepoint();
+            let wake = self
+                .nearest_timeout_deadline()
+                .map_or(until, |deadline| deadline.min(until));
             self.mn.wait_for(
-                until
-                    .saturating_duration_since(std::time::Instant::now())
+                wake.saturating_duration_since(std::time::Instant::now())
                     .min(COOP_SLEEP_SLICE),
             );
             self.mn_idle_rounds = 0;
@@ -11363,6 +11406,7 @@ impl Vm {
                 return result.map(Some);
             }
             self.fail_if_host_cancelled()?;
+            self.check_timeout()?;
             self.native_wait_deadline = Some(std::time::Instant::now() + COOP_SLEEP_SLICE);
             self.poll_gc_safepoint();
             if !self.scheduler_run_one()? {
@@ -11516,6 +11560,10 @@ impl Vm {
         {
             return true;
         }
+        if self.fire_expired_timeout() {
+            self.pending_timeout = true;
+            return true;
+        }
         if !self.should_timeslice_preempt() {
             return false;
         }
@@ -11547,6 +11595,9 @@ impl Vm {
             if self.mn_primary && self.mn.gc_request_pending() {
                 self.maybe_auto_gc();
             }
+        }
+        if self.fire_expired_timeout() {
+            self.pending_timeout = true;
         }
         // 安全点与时间片解耦：M:N 下仅当本 worker 或 injector 仍有其它活时才挂起。
         if !self.should_timeslice_preempt() {
@@ -11841,6 +11892,8 @@ impl Vm {
             return Err(RuntimeError::io_err("inline C callback cannot suspend"));
         }
         self.pending_suspend = false;
+        // 在取走 task_ctx 之前读取当前任务继承的最近超时截止时刻。
+        let timeout_deadline = self.nearest_timeout_deadline();
         let Some(ctx) = self.task_ctx.take() else {
             return Err(RuntimeError::msg(
                 "internal error: suspend without task context",
@@ -11852,6 +11905,10 @@ impl Vm {
             Some(SyncWaitResume::Sleep { until }) => Some(until),
             _ => None,
         };
+        // 任务 sleep 的定时器也须在最近的超时截止点唤醒，才能及时投递取消。
+        if let (Some(until), Some(deadline)) = (sleep_until, timeout_deadline) {
+            sleep_until = Some(until.min(deadline));
+        }
         self.fiber_insert(key, fiber);
         {
             let mut inner = ctx.task.borrow_mut();
@@ -11950,11 +12007,13 @@ impl Vm {
         }
         let saved_budget = self.budget_left;
         let saved_pending = self.pending_suspend;
+        let saved_pending_timeout = self.pending_timeout;
         let saved_block_suspend = self.block_suspend;
         let saved_call_retry = self.call_retry_armed;
         let saved_ucd = self.user_call_deferred;
         let saved_nested_suspend = self.nested_user_call_suspended;
         self.pending_suspend = false;
+        self.pending_timeout = false;
         // 任务内阻塞挂起不得泄漏到调用方（主 fiber 的 Channel.recv 等），
         // 否则调用方会误走 arm_call_retry / 把栈上残留的 Task 当成 recv 结果。
         self.block_suspend = false;
@@ -12087,6 +12146,7 @@ impl Vm {
         self.active_exception = saved_exception;
         self.budget_left = saved_budget;
         self.pending_suspend = saved_pending;
+        self.pending_timeout = saved_pending_timeout;
         self.block_suspend = saved_block_suspend;
         self.call_retry_armed = saved_call_retry;
         self.user_call_deferred = saved_ucd;
@@ -12097,6 +12157,7 @@ impl Vm {
     }
 
     pub(crate) fn scheduler_yield(&mut self) -> Result<()> {
+        self.check_timeout()?;
         self.flush_script_globals_to_map();
         // A timer may be the only source of ready work. M:1's queue-length bound must
         // include expired timers, otherwise `while (not task.done()) { suspend }` stalls.
@@ -12180,6 +12241,7 @@ impl Vm {
         let result = (|| {
             while std::time::Instant::now() < until {
                 self.fail_if_host_cancelled()?;
+                self.check_timeout()?;
                 self.poll_gc_safepoint();
                 if self.debug_break_requested {
                     break;
@@ -12187,15 +12249,19 @@ impl Vm {
                 if self.scheduler_run_one()? {
                     continue;
                 }
-                let wake = self
+                let mut wake = self
                     .mn
                     .next_sleep_deadline()
                     .map_or(until, |timer| timer.min(until));
+                if let Some(deadline) = self.nearest_timeout_deadline() {
+                    wake = wake.min(deadline);
+                }
                 self.mn.wait_for(
                     wake.saturating_duration_since(std::time::Instant::now())
                         .min(COOP_SLEEP_SLICE),
                 );
             }
+            self.check_timeout()?;
             Ok(Value::None)
         })();
         self.native_wait_deadline = saved_deadline;
@@ -12472,6 +12538,179 @@ impl Vm {
         }
     }
 
+    fn current_timeout_scopes(&self) -> Vec<Arc<crate::value::TimeoutScope>> {
+        if let Some(ctx) = &self.task_ctx {
+            ctx.task.borrow().timeouts.clone()
+        } else {
+            self.main_timeouts.clone()
+        }
+    }
+
+    /// 当前纤程是否已投递过该作用域的超时取消（每纤程只投递一次）。
+    fn timeout_delivered(&self, id: u64) -> bool {
+        if let Some(ctx) = &self.task_ctx {
+            ctx.task.borrow().delivered_timeouts.contains(&id)
+        } else {
+            self.main_delivered_timeouts.contains(&id)
+        }
+    }
+
+    fn mark_timeout_delivered(&mut self, id: u64) {
+        if let Some(ctx) = &self.task_ctx {
+            ctx.task.borrow_mut().delivered_timeouts.push(id);
+        } else {
+            self.main_delivered_timeouts.push(id);
+        }
+    }
+
+    fn forget_timeout_delivered(&mut self, id: u64) {
+        if let Some(ctx) = &self.task_ctx {
+            ctx.task
+                .borrow_mut()
+                .delivered_timeouts
+                .retain(|x| *x != id);
+        } else {
+            self.main_delivered_timeouts.retain(|x| *x != id);
+        }
+    }
+
+    /// 当前纤程最近的、尚未投递取消的超时截止时刻。
+    fn nearest_timeout_deadline(&self) -> Option<std::time::Instant> {
+        let mut nearest: Option<std::time::Instant> = None;
+        for scope in self.current_timeout_scopes() {
+            if scope.is_active() && !self.timeout_delivered(scope.id) {
+                nearest = Some(nearest.map_or(scope.deadline, |n| n.min(scope.deadline)));
+            }
+        }
+        nearest
+    }
+
+    /// 在超时作用域内创建的任务继承活跃作用域（弱登记，用于超时取消传播）。
+    fn inherit_timeout_scopes(&mut self, task: &Shared<TaskInner>) {
+        let scopes: Vec<_> = self
+            .current_timeout_scopes()
+            .into_iter()
+            .filter(|scope| scope.is_active())
+            .collect();
+        if scopes.is_empty() {
+            return;
+        }
+        task.borrow_mut().timeouts.extend(scopes.iter().cloned());
+        for scope in &scopes {
+            scope.register_child(task);
+        }
+    }
+
+    fn cancel_timeout_children(&mut self, children: Vec<Shared<TaskInner>>) {
+        let current = self.current_task_key();
+        for child in children {
+            if Self::task_ptr_key(&child) != current {
+                self.cancel_task(&child);
+            }
+        }
+    }
+
+    /// 向当前纤程投递已到期的超时作用域；首次投递时取消作用域内子任务。
+    fn fire_expired_timeout(&mut self) -> bool {
+        let now = std::time::Instant::now();
+        let mut expired = Vec::new();
+        for scope in self.current_timeout_scopes() {
+            if scope.is_active() && !self.timeout_delivered(scope.id) && now >= scope.deadline {
+                self.mark_timeout_delivered(scope.id);
+                expired.push(scope);
+            }
+        }
+        if expired.is_empty() {
+            return false;
+        }
+        for scope in expired {
+            if scope.mark_fired() {
+                let children = scope.take_children();
+                self.cancel_timeout_children(children);
+            }
+        }
+        true
+    }
+
+    fn check_timeout(&mut self) -> Result<()> {
+        if self.fire_expired_timeout() {
+            return Err(RuntimeError::cancelled("timeout"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn timeout_enter(&mut self, s: &Shared<crate::value::SyncInner>) -> Result<Value> {
+        use crate::value::{SyncInner, TimeoutScope};
+        let deadline = match &*s.borrow() {
+            SyncInner::TimeoutCtx { deadline, .. } => *deadline,
+            _ => return Err(RuntimeError::type_err("expected TimeoutCtx")),
+        };
+        // 进入时已过期（如 0/负数秒或构造后拖延）：直接取消，不执行块体。
+        if std::time::Instant::now() >= deadline {
+            return Err(RuntimeError::cancelled("timeout"));
+        }
+        let scope = Arc::new(TimeoutScope::new(deadline));
+        {
+            let mut inner = s.borrow_mut();
+            let SyncInner::TimeoutCtx { scopes, .. } = &mut *inner else {
+                unreachable!()
+            };
+            scopes.push(scope.clone());
+        }
+        if let Some(ctx) = &self.task_ctx {
+            ctx.task.borrow_mut().timeouts.push(scope);
+        } else {
+            self.main_timeouts.push(scope);
+        }
+        Ok(Value::Sync(s.clone()))
+    }
+
+    pub(crate) fn timeout_exit(
+        &mut self,
+        s: &Shared<crate::value::SyncInner>,
+        had_exception: bool,
+    ) -> Result<Value> {
+        use crate::value::SyncInner;
+        let scope = {
+            let mut inner = s.borrow_mut();
+            let SyncInner::TimeoutCtx { scopes, .. } = &mut *inner else {
+                return Err(RuntimeError::type_err("expected TimeoutCtx"));
+            };
+            scopes.pop()
+        };
+        let Some(scope) = scope else {
+            return Ok(Value::None);
+        };
+        // 正常退出先失活：子任务不再继承该截止时间；再弹出本纤程栈帧。
+        scope.deactivate();
+        if let Some(ctx) = &self.task_ctx {
+            let mut inner = ctx.task.borrow_mut();
+            if let Some(pos) = inner.timeouts.iter().rposition(|x| Arc::ptr_eq(x, &scope)) {
+                inner.timeouts.remove(pos);
+            }
+        } else if let Some(pos) = self
+            .main_timeouts
+            .iter()
+            .rposition(|x| Arc::ptr_eq(x, &scope))
+        {
+            self.main_timeouts.remove(pos);
+        }
+        let delivered = self.timeout_delivered(scope.id);
+        self.forget_timeout_delivered(scope.id);
+        // 块内没有任何可取消检查点、但退出时已过截止时间：在 __exit__ 补投递一次。
+        let now = std::time::Instant::now();
+        if !had_exception && !delivered && now >= scope.deadline {
+            if scope.mark_fired() {
+                let children = scope.take_children();
+                self.cancel_timeout_children(children);
+            }
+            return Err(RuntimeError::cancelled("timeout"));
+        }
+        // 无论正常退出还是异常退出，作用域都不再持有子任务引用。
+        scope.clear_children();
+        Ok(Value::None)
+    }
+
     pub(crate) fn taskgroup_run(
         &mut self,
         s: &Shared<crate::value::SyncInner>,
@@ -12499,6 +12738,7 @@ impl Vm {
                 task.borrow_mut().request_cancel();
             }
         }
+        self.inherit_timeout_scopes(&task);
         self.publish_script_globals();
         self.enqueue_new_task(task.clone());
         Ok(Value::Task(task))
@@ -12575,17 +12815,8 @@ impl Vm {
                 } => {
                     let mut cancel_siblings = false;
                     if let Some(err) = failed {
-                        let is_cancelled = exceptions::struct_is_a(self, &err, "Cancelled");
-                        if is_cancelled {
-                            // 组主动取消时的 Cancelled 不记为组错误。
-                            if !*cancel_requested && first_error.is_none() {
-                                *first_error = Some(err);
-                            }
-                        } else if first_error.is_none() {
-                            *first_error = Some(err);
-                            *cancel_requested = true;
-                            cancel_siblings = true;
-                        }
+                        cancel_siblings =
+                            Self::record_group_error(self, first_error, cancel_requested, err);
                     }
                     if *count > 0 {
                         *count -= 1;
@@ -12601,6 +12832,180 @@ impl Vm {
         if hit_zero {
             self.mn.notify_all();
         }
+    }
+
+    /// TaskGroup 与 gather 共用的组错误规则：返回是否应取消其余兄弟任务。
+    ///
+    /// 组主动取消导致的 `Cancelled` 不记为组错误；非 `Cancelled` 的首错记为
+    /// `first_error` 并触发取消；独立发生的 `Cancelled` 记为首错但不触发取消。
+    fn record_group_error(
+        vm: &Vm,
+        first_error: &mut Option<Value>,
+        cancel_requested: &mut bool,
+        err: Value,
+    ) -> bool {
+        let is_cancelled = exceptions::struct_is_a(vm, &err, "Cancelled");
+        if is_cancelled {
+            // 组主动取消时的 Cancelled 不记为组错误。
+            if !*cancel_requested && first_error.is_none() {
+                *first_error = Some(err);
+            }
+            false
+        } else if first_error.is_none() {
+            *first_error = Some(err);
+            *cancel_requested = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// R04：`std.async.gather(tasks)` — 结构化 fail-fast 汇合。
+    ///
+    /// 任一任务失败时取消其余未完成任务，等待它们全部收尾后重抛首个错误；
+    /// 成功时按输入顺序返回结果列表。取消/错误规则与 `TaskGroup` 对齐，另外
+    /// 独立 `Cancelled` 被记为首错时同样取消其余任务，避免 gather 永久等待。
+    pub(crate) fn await_tasks_gather(&mut self, items: &[Value]) -> Result<Value> {
+        let mut first_error: Option<Value> = None;
+        let mut cancel_requested = false;
+        loop {
+            let mut any_open = false;
+            for item in items {
+                let Value::Task(task) = item else {
+                    continue;
+                };
+                let state = task.borrow().state.clone();
+                match state {
+                    TaskState::Done(_) => {}
+                    TaskState::Failed(e) => {
+                        if first_error.is_none() {
+                            let cancel_siblings = Self::record_group_error(
+                                self,
+                                &mut first_error,
+                                &mut cancel_requested,
+                                e,
+                            );
+                            let should_cancel =
+                                cancel_siblings || (first_error.is_some() && !cancel_requested);
+                            if should_cancel {
+                                cancel_requested = true;
+                                for other in items {
+                                    if let Value::Task(t) = other {
+                                        let finished = matches!(
+                                            t.borrow().state,
+                                            TaskState::Done(_) | TaskState::Failed(_)
+                                        );
+                                        if !finished {
+                                            self.cancel_task(t);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TaskState::Pending { .. } | TaskState::Suspended => {
+                        any_open = true;
+                        self.ensure_task_runnable(task);
+                    }
+                    TaskState::Running => any_open = true,
+                }
+            }
+            if !any_open {
+                break;
+            }
+            self.wait_or_deadlock("gather blocked")?;
+            if self.block_suspend {
+                return Ok(Value::None);
+            }
+        }
+        if let Some(err) = first_error {
+            self.throw_value(err)?;
+            return Ok(Value::None);
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                Value::Task(task) => {
+                    let state = task.borrow().state.clone();
+                    match state {
+                        TaskState::Done(v) => out.push(v),
+                        TaskState::Failed(e) => {
+                            self.throw_value(e)?;
+                            return Ok(Value::None);
+                        }
+                        _ => {
+                            return Err(RuntimeError::msg(
+                                "gather: internal error, task did not finish",
+                            ))
+                        }
+                    }
+                }
+                other => out.push(other.clone()),
+            }
+        }
+        Ok(Value::List(Shared::new(out)))
+    }
+
+    /// R04：`std.async.join_all(tasks)` — 等待全部任务，按输入顺序返回
+    /// `{ ok, value, error }` 结果对象列表（失败不抛出，`error` 为异常值）。
+    pub(crate) fn await_tasks_join_all(&mut self, items: &[Value]) -> Result<Value> {
+        loop {
+            let mut any_open = false;
+            for item in items {
+                let Value::Task(task) = item else {
+                    continue;
+                };
+                let state = task.borrow().state.clone();
+                match state {
+                    TaskState::Done(_) | TaskState::Failed(_) => {}
+                    TaskState::Pending { .. } | TaskState::Suspended => {
+                        any_open = true;
+                        self.ensure_task_runnable(task);
+                    }
+                    TaskState::Running => any_open = true,
+                }
+            }
+            if !any_open {
+                break;
+            }
+            self.wait_or_deadlock("join_all blocked")?;
+            if self.block_suspend {
+                return Ok(Value::None);
+            }
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let mut d = DictMap::new();
+            match item {
+                Value::Task(task) => {
+                    let state = task.borrow().state.clone();
+                    match state {
+                        TaskState::Done(v) => {
+                            d.insert(ValueKey::Text("ok".into()), Value::Bool(true));
+                            d.insert(ValueKey::Text("value".into()), v);
+                            d.insert(ValueKey::Text("error".into()), Value::None);
+                        }
+                        TaskState::Failed(e) => {
+                            d.insert(ValueKey::Text("ok".into()), Value::Bool(false));
+                            d.insert(ValueKey::Text("value".into()), Value::None);
+                            d.insert(ValueKey::Text("error".into()), e);
+                        }
+                        _ => {
+                            return Err(RuntimeError::msg(
+                                "join_all: internal error, task did not finish",
+                            ))
+                        }
+                    }
+                }
+                other => {
+                    d.insert(ValueKey::Text("ok".into()), Value::Bool(true));
+                    d.insert(ValueKey::Text("value".into()), other.clone());
+                    d.insert(ValueKey::Text("error".into()), Value::None);
+                }
+            }
+            out.push(Value::Dict(Shared::new(d)));
+        }
+        Ok(Value::List(Shared::new(out)))
     }
 
     /// 请求协作式取消；已结束的任务不变。挂起/待运行任务会入队以便尽快以 `Cancelled` 收尾。
@@ -12687,15 +13092,17 @@ impl Vm {
         }
     }
 
-    /// 若当前任务已取消，返回 `Cancelled` 宿主错误。
-    pub(crate) fn fail_if_current_task_cancelled(&self) -> Result<()> {
+    /// 若当前任务已取消或当前 `with_timeout` 作用域到期，返回 `Cancelled` 宿主错误。
+    pub(crate) fn fail_if_current_task_cancelled(&mut self) -> Result<()> {
         self.fail_if_host_cancelled()?;
-        if let Some(ctx) = &self.task_ctx {
-            if ctx.task.borrow().should_abort_on_cancel() {
-                return Err(RuntimeError::cancelled("task cancelled"));
-            }
+        let task_cancelled = self
+            .task_ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.task.borrow().should_abort_on_cancel());
+        if task_cancelled {
+            return Err(RuntimeError::cancelled("task cancelled"));
         }
-        Ok(())
+        self.check_timeout()
     }
 
     pub(crate) fn fail_if_host_cancelled(&self) -> Result<()> {
@@ -13130,16 +13537,6 @@ fn compare_num(a: &Value, b: &Value) -> Result<i32> {
         std::cmp::Ordering::Less => Ok(-1),
         std::cmp::Ordering::Equal => Ok(0),
         std::cmp::Ordering::Greater => Ok(1),
-    }
-}
-
-fn compare_values(a: &Value, b: &Value) -> Result<std::cmp::Ordering> {
-    match (a, b) {
-        (Value::Num(x), Value::Num(y)) => Ok(x.cmp_num(y)),
-        (Value::Text(x), Value::Text(y)) => Ok(x.as_str().cmp(y.as_str())),
-        _ => Err(RuntimeError::type_err(
-            "comparison requires num or text (lexicographic)",
-        )),
     }
 }
 
@@ -14407,7 +14804,9 @@ mod python_layout_guards {
         // 2848 → 3128：JIT 常驻上下文 `JitCtx` / 调用目标缓存 / 回退热点统计
         // （`script_jit_hot`、`ctx`、`ctx_ready`、`last_target`、`bail_hotspots`
         // 与 top-bail 字段、`deopts` 计数），有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 3128);
+        // 3128 → 3176：`with_timeout` 作用域栈 `main_timeouts` 与热循环超时标记
+        // `pending_timeout`（R05 方案 A），有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 3176);
     }
 }
 

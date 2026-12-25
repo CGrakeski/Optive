@@ -1076,3 +1076,292 @@ r[0] and r[1] and r[2] and r[3]
         true,
     );
 }
+
+// ---------------------------------------------------------------------------
+// R04：gather fail-fast + join_all
+// ---------------------------------------------------------------------------
+
+#[test]
+fn async_gather_fails_fast_and_cancels_blocked_sibling() {
+    // 一个快速失败 + 一个永久阻塞：必须返回 ValueError("boom")，而非挂起。
+    assert_bool(
+        r#"
+var caught = ""
+let fast = go do { throw ValueError("boom") }
+let slow = go do {
+  let c = Channel()
+  c.recv()
+}
+try {
+  std.async.gather([fast, slow])
+} catch (e: ValueError) {
+  caught = e.message
+}
+caught == "boom" and slow.cancelled()
+"#,
+        true,
+    );
+}
+
+#[test]
+fn async_gather_fails_fast_inside_task() {
+    // gather 在任务内调用会挂起重试：重试后仍须 fail-fast 并重抛首错。
+    assert_text(
+        r#"
+let t = go do {
+  let fast = go do { throw ValueError("boom") }
+  let slow = go do {
+    let c = Channel()
+    c.recv()
+  }
+  try {
+    std.async.gather([fast, slow])
+    return "no error"
+  } catch (e: ValueError) {
+    return e.message
+  }
+}
+await t
+"#,
+        "boom",
+    );
+}
+
+#[test]
+fn async_gather_independent_cancel_is_error_and_cancels_siblings() {
+    // 独立发生的 Cancelled 记为首错；gather 仍须取消其余任务避免永久等待。
+    assert_bool(
+        r#"
+var caught = false
+let slow = go do {
+  let c = Channel()
+  c.recv()
+}
+let dead = go do { std.time.sleep(10.0) }
+dead.cancel()
+try {
+  std.async.gather([dead, slow])
+} catch (e: Cancelled) {
+  caught = true
+}
+caught and slow.cancelled()
+"#,
+        true,
+    );
+}
+
+#[test]
+fn async_join_all_returns_all_results() {
+    assert_bool(
+        r#"
+let tasks = [
+  go do { return 1 },
+  go do { throw ValueError("boom") },
+  go do {
+    std.time.sleep(0.01)
+    return 3
+  },
+]
+let rs = std.async.join_all(tasks)
+let shape = len(rs) == 3
+let first = rs[0]["ok"] and rs[0]["value"] == 1 and rs[0]["error"] == none
+let second = (not rs[1]["ok"]) and rs[1]["value"] == none
+let err = rs[1]["error"].message == "boom" and type(rs[1]["error"]) == "ValueError"
+let third = rs[2]["ok"] and rs[2]["value"] == 3 and rs[2]["error"] == none
+shape and first and second and err and third
+"#,
+        true,
+    );
+}
+
+#[test]
+fn async_join_all_inside_task_waits_for_all() {
+    assert_num(
+        r#"
+let t = go do {
+  let a = go do { return 1 }
+  let b = go do {
+    std.time.sleep(0.01)
+    return 2
+  }
+  let rs = std.async.join_all([a, b, 5])
+  return rs[0]["value"] + rs[1]["value"] + rs[2]["value"]
+}
+await t
+"#,
+        "8",
+    );
+}
+
+// ---------------------------------------------------------------------------
+// R05：with_timeout 方案 A（真正超时）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn with_timeout_interrupts_long_sleep() {
+    assert_bool(
+        r#"
+var caught = ""
+var reached = false
+let start = std.time.monotonic()
+try {
+  with (std.async.with_timeout(0.05) as ctx) {
+    std.time.sleep(5.0)
+    reached = true
+  }
+} catch (e: Cancelled) {
+  caught = e.message
+}
+let elapsed = std.time.monotonic() - start
+caught == "timeout" and (not reached) and elapsed < 2.0
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_interrupts_cpu_loop() {
+    // 热循环在安全点（tick_budget）投递超时，不应等块自然结束。
+    assert_bool(
+        r#"
+var caught = ""
+let start = std.time.monotonic()
+try {
+  with (std.async.with_timeout(0.05)) {
+    var x = 0
+    while (true) {
+      x = x + 1
+    }
+  }
+} catch (e: Cancelled) {
+  caught = e.message
+}
+let elapsed = std.time.monotonic() - start
+caught == "timeout" and elapsed < 2.0
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_inside_task_interrupts_sleep() {
+    assert_text(
+        r#"
+let t = go do {
+  var msg = "ok"
+  try {
+    with (std.async.with_timeout(0.05)) {
+      std.time.sleep(5.0)
+      msg = "reached"
+    }
+  } catch (e: Cancelled) {
+    msg = e.message
+  }
+  return msg
+}
+await t
+"#,
+        "timeout",
+    );
+}
+
+#[test]
+fn with_timeout_cancels_child_tasks() {
+    assert_bool(
+        r#"
+var child = none
+var finished = false
+var caught = ""
+try {
+  with (std.async.with_timeout(0.05)) {
+    child = go do {
+      std.time.sleep(5.0)
+      finished = true
+    }
+    await child
+  }
+} catch (e: Cancelled) {
+  caught = e.message
+}
+std.time.sleep(0.1)
+caught == "timeout" and (not finished) and child.cancelled()
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_normal_exit_does_not_leak_deadline() {
+    assert_bool(
+        r#"
+var ok = false
+with (std.async.with_timeout(0.02)) {
+  ok = true
+}
+std.time.sleep(0.06)
+ok
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_zero_and_negative_cancel_immediately() {
+    assert_bool(
+        r#"
+var z = 0
+var n = 0
+try {
+  with (std.async.with_timeout(0)) { z = 1 }
+} catch (e: Cancelled) {
+  if (e.message == "timeout") { z = 2 }
+}
+try {
+  with (std.async.with_timeout(-1.0)) { n = 1 }
+} catch (e: Cancelled) {
+  if (e.message == "timeout") { n = 2 }
+}
+z == 2 and n == 2
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_manual_api_preserved() {
+    assert_bool(
+        r#"
+let ctx = std.async.with_timeout(0.01)
+std.time.sleep(0.05)
+let expired_ok = ctx.expired() and ctx.cancelled()
+var check_ok = false
+try { ctx.check() } catch (e: Cancelled) { check_ok = e.message == "timeout" }
+expired_ok and check_ok
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_runs_defer_cleanup_once() {
+    // 超时只投递一次取消：块内 defer 清理（含 sleep）不得被二次取消打断。
+    assert_bool(
+        r#"
+var cleaned = false
+var caught = ""
+try {
+  with (std.async.with_timeout(0.03)) {
+    defer {
+      std.time.sleep(0.01)
+      cleaned = true
+    }
+    std.time.sleep(5.0)
+  }
+} catch (e: Cancelled) {
+  caught = e.message
+}
+cleaned and caught == "timeout"
+"#,
+        true,
+    );
+}

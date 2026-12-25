@@ -4,13 +4,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::ast::{
-    BinaryOp, Block, DestructElem, DestructPattern, Expr, ExprKind, ForItem, FuncParam, LValue,
-    Program, SourceLoc, Stmt, UnaryOp,
+    BinaryOp, Block, CatchPattern, DelTarget, DestructElem, DestructPattern, Expr, ExprKind,
+    FStringPart, ForItem, FuncParam, LValue, Pattern, PatternElem, Program, ProtocolMember,
+    SourceLoc, Stmt, UnaryOp,
 };
 use crate::compiler::const_effect;
 use crate::compiler::module_interface;
 use crate::error::RuntimeError;
-use crate::value::{FrozenValue, Num, Value, ValueKey};
+use crate::value::{compare_values, FrozenValue, Num, Value, ValueKey};
 use crate::Result;
 
 const MAX_CONST_STEPS: usize = 100_000;
@@ -39,7 +40,7 @@ impl CompileTimeModule {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ConstImports {
     pub values: HashMap<String, Value>,
     pub modules: HashMap<String, CompileTimeModule>,
@@ -50,6 +51,11 @@ pub struct ConstContext {
     values: HashMap<String, Value>,
     modules: HashMap<String, CompileTimeModule>,
     functions: HashMap<String, ConstFunction>,
+    /// User bindings declared at the program top level; these shadow globals.
+    top_bindings: HashSet<String>,
+    /// Every name bound anywhere in the program, used only for conservative
+    /// runtime-folding checks where the enclosing lexical scope is unknown.
+    all_bindings: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -65,6 +71,9 @@ struct ConstFunction {
 struct EvalLocals {
     values: HashMap<String, Value>,
     mutable: HashSet<String>,
+    /// True for opportunistic runtime folding, which does not know the
+    /// enclosing runtime function's local bindings.
+    conservative_builtins: bool,
 }
 
 struct EvalState {
@@ -129,10 +138,13 @@ impl ConstContext {
     }
 
     pub fn build_with_imports(program: &Program, imports: ConstImports) -> Result<Self> {
+        let bindings = collect_program_bindings(program);
         let mut cx = Self {
             values: imports.values,
             modules: imports.modules,
             functions: HashMap::new(),
+            top_bindings: bindings.top_level,
+            all_bindings: bindings.all,
         };
         for located in &program.stmts {
             if let Stmt::FuncDecl {
@@ -171,17 +183,20 @@ impl ConstContext {
             }
         }
         for (name, function) in &cx.functions {
+            let mut locals: HashSet<String> = HashSet::new();
             for param in &function.params {
+                locals.extend(param.bound_names());
                 if let Some(default) = &param.default_expr {
-                    cx.validate_expr(default)?;
+                    cx.validate_expr(default, &HashSet::new())?;
                 }
             }
-            cx.validate_block(&function.body).map_err(|error| {
-                RuntimeError::msg(format!(
-                    "const func `{name}` has forbidden effect: {}",
-                    error.message()
-                ))
-            })?;
+            cx.validate_block(&function.body, &mut locals)
+                .map_err(|error| {
+                    RuntimeError::msg(format!(
+                        "const func `{name}` has forbidden effect: {}",
+                        error.message()
+                    ))
+                })?;
         }
         let mut state = EvalState::new();
         for located in &program.stmts {
@@ -227,7 +242,11 @@ impl ConstContext {
     }
 
     pub fn try_eval(&self, expr: &Expr) -> Result<Option<Value>> {
-        match self.eval(expr, &EvalLocals::default(), &mut EvalState::new())? {
+        let locals = EvalLocals {
+            conservative_builtins: true,
+            ..EvalLocals::default()
+        };
+        match self.eval(expr, &locals, &mut EvalState::new())? {
             Some(ConstValue::Value(value)) => Ok(Some(value)),
             Some(ConstValue::Module(_)) | None => Ok(None),
         }
@@ -502,54 +521,64 @@ impl ConstContext {
                 values.push(value);
             }
         }
-        if const_effect::is_pure_builtin(name) {
-            if !named.is_empty() {
-                return Err(state.error(loc, "builtin does not accept keyword arguments"));
-            }
-            return Ok(Some(ConstValue::Value(
-                const_effect::eval_pure_builtin(name, &values)
-                    .map_err(|error| state.error(loc, error.message()))?,
-            )));
-        }
-        let Some(function) = self.functions.get(name).cloned() else {
+        // Local bindings and user functions take precedence over global
+        // builtins, matching runtime name resolution.
+        if locals.values.contains_key(name) {
             return Ok(None);
-        };
-        let mut positional = values.into_iter();
-        let mut bound = Vec::with_capacity(function.params.len());
-        for param in &function.params {
-            let value = if param.is_variadic {
-                Value::Frozen(Arc::new(FrozenValue::List(
-                    positional.by_ref().collect::<Vec<_>>().into(),
-                )))
-            } else if param.is_kwvariadic {
-                let entries = named
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect::<Vec<_>>();
-                named.clear();
-                Value::Frozen(Arc::new(FrozenValue::Dict(entries.into())))
-            } else if let Some(value) = positional.next() {
-                if named.contains_key(&ValueKey::Text(param.name.clone())) {
-                    return Err(state.error(
-                        loc,
-                        format!("multiple values for argument `{}`", param.name),
-                    ));
-                }
-                value
-            } else if let Some(value) = named.remove(&ValueKey::Text(param.name.clone())) {
-                value
-            } else if let Some(default) = &param.default_expr {
-                self.eval_required(default, &EvalLocals::default(), state)?
-            } else {
-                return Err(state.error(loc, format!("missing argument `{}`", param.name)));
-            };
-            bound.push(value);
         }
-        if positional.next().is_some() || !named.is_empty() {
-            return Err(state.error(loc, format!("unexpected arguments for `{name}`")));
+        if let Some(function) = self.functions.get(name).cloned() {
+            let mut positional = values.into_iter();
+            let mut bound = Vec::with_capacity(function.params.len());
+            for param in &function.params {
+                let value = if param.is_variadic {
+                    Value::Frozen(Arc::new(FrozenValue::List(
+                        positional.by_ref().collect::<Vec<_>>().into(),
+                    )))
+                } else if param.is_kwvariadic {
+                    let entries = named
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect::<Vec<_>>();
+                    named.clear();
+                    Value::Frozen(Arc::new(FrozenValue::Dict(entries.into())))
+                } else if let Some(value) = positional.next() {
+                    if named.contains_key(&ValueKey::Text(param.name.clone())) {
+                        return Err(state.error(
+                            loc,
+                            format!("multiple values for argument `{}`", param.name),
+                        ));
+                    }
+                    value
+                } else if let Some(value) = named.remove(&ValueKey::Text(param.name.clone())) {
+                    value
+                } else if let Some(default) = &param.default_expr {
+                    self.eval_required(default, &EvalLocals::default(), state)?
+                } else {
+                    return Err(state.error(loc, format!("missing argument `{}`", param.name)));
+                };
+                bound.push(value);
+            }
+            if positional.next().is_some() || !named.is_empty() {
+                return Err(state.error(loc, format!("unexpected arguments for `{name}`")));
+            }
+            let value = self.call_function(name, &function, bound, loc, state)?;
+            return Ok(Some(ConstValue::Value(value)));
         }
-        let value = self.call_function(name, &function, bound, loc, state)?;
-        Ok(Some(ConstValue::Value(value)))
+        if self.values.contains_key(name)
+            || self.modules.contains_key(name)
+            || self.top_bindings.contains(name)
+            || !const_effect::is_pure_builtin(name)
+            || (locals.conservative_builtins && self.all_bindings.contains(name))
+        {
+            return Ok(None);
+        }
+        if !named.is_empty() {
+            return Err(state.error(loc, "builtin does not accept keyword arguments"));
+        }
+        Ok(Some(ConstValue::Value(
+            const_effect::eval_pure_builtin(name, &values)
+                .map_err(|error| state.error(loc, error.message()))?,
+        )))
     }
 
     fn call_function(
@@ -886,49 +915,60 @@ impl ConstContext {
         Ok(Flow::Normal)
     }
 
-    fn validate_block(&self, block: &Block) -> Result<()> {
+    fn validate_block(&self, block: &Block, locals: &mut HashSet<String>) -> Result<()> {
         for located in block {
             match &located.stmt {
                 Stmt::Return(expr) => {
                     if let Some(expr) = expr {
-                        self.validate_expr(expr)?;
+                        self.validate_expr(expr, locals)?;
                     }
                 }
-                Stmt::VarDecl {
-                    init: Some(expr), ..
+                Stmt::VarDecl { name, init, .. } => {
+                    if let Some(expr) = init {
+                        self.validate_expr(expr, locals)?;
+                    }
+                    locals.insert(name.clone());
                 }
-                | Stmt::Expr(expr)
-                | Stmt::DestructDecl { init: expr, .. } => self.validate_expr(expr)?,
+                Stmt::DestructDecl { pattern, init, .. } => {
+                    self.validate_expr(init, locals)?;
+                    locals.extend(pattern.bound_names());
+                }
+                Stmt::Expr(expr) => self.validate_expr(expr, locals)?,
                 Stmt::Assign {
                     target: LValue::Name(_),
                     value,
                 }
-                | Stmt::DestructAssign { value, .. } => self.validate_expr(value)?,
+                | Stmt::DestructAssign { value, .. } => self.validate_expr(value, locals)?,
                 Stmt::If {
                     cond,
                     then_block,
                     elifs,
                     else_block,
                 } => {
-                    self.validate_expr(cond)?;
-                    self.validate_block(then_block)?;
+                    self.validate_expr(cond, locals)?;
+                    let mut branch = locals.clone();
+                    self.validate_block(then_block, &mut branch)?;
                     for (cond, body) in elifs {
-                        self.validate_expr(cond)?;
-                        self.validate_block(body)?;
+                        self.validate_expr(cond, locals)?;
+                        let mut branch = locals.clone();
+                        self.validate_block(body, &mut branch)?;
                     }
                     if let Some(body) = else_block {
-                        self.validate_block(body)?;
+                        let mut branch = locals.clone();
+                        self.validate_block(body, &mut branch)?;
                     }
                 }
                 Stmt::While { cond, body, .. } => {
-                    self.validate_expr(cond)?;
-                    self.validate_block(body)?;
+                    self.validate_expr(cond, locals)?;
+                    let mut body_locals = locals.clone();
+                    self.validate_block(body, &mut body_locals)?;
                 }
                 Stmt::Loop { count, body, .. } => {
                     if let Some(count) = count {
-                        self.validate_expr(count)?;
+                        self.validate_expr(count, locals)?;
                     }
-                    self.validate_block(body)?;
+                    let mut body_locals = locals.clone();
+                    self.validate_block(body, &mut body_locals)?;
                 }
                 Stmt::For {
                     items,
@@ -936,23 +976,29 @@ impl ConstContext {
                     else_block,
                     ..
                 } => {
+                    let mut body_locals = locals.clone();
                     for item in items {
-                        self.validate_expr(&item.iterable)?;
+                        self.validate_expr(&item.iterable, locals)?;
+                        body_locals.extend(item.bound_names());
                     }
-                    self.validate_block(body)?;
+                    self.validate_block(body, &mut body_locals)?;
                     if let Some(else_block) = else_block {
-                        self.validate_block(else_block)?;
+                        let mut else_locals = locals.clone();
+                        self.validate_block(else_block, &mut else_locals)?;
                     }
                 }
                 Stmt::Break(_) | Stmt::Continue(_) | Stmt::Comment { .. } => {}
-                Stmt::Block(body) => self.validate_block(body)?,
+                Stmt::Block(body) => {
+                    let mut inner = locals.clone();
+                    self.validate_block(body, &mut inner)?;
+                }
                 _ => return Err(RuntimeError::msg("statement is not compile-time pure")),
             }
         }
         Ok(())
     }
 
-    fn validate_expr(&self, expr: &Expr) -> Result<()> {
+    fn validate_expr(&self, expr: &Expr, locals: &HashSet<String>) -> Result<()> {
         match &expr.kind {
             ExprKind::Number(_)
             | ExprKind::String(_)
@@ -962,40 +1008,40 @@ impl ConstContext {
             | ExprKind::Var(_) => Ok(()),
             ExprKind::Tuple(items) => {
                 for item in items {
-                    self.validate_expr(item)?;
+                    self.validate_expr(item, locals)?;
                 }
                 Ok(())
             }
             ExprKind::List(items) | ExprKind::Set(items) => {
                 for item in items {
-                    self.validate_expr(item)?;
+                    self.validate_expr(item, locals)?;
                 }
                 Ok(())
             }
             ExprKind::Dict(items) => {
                 for (key, value) in items {
-                    self.validate_expr(key)?;
-                    self.validate_expr(value)?;
+                    self.validate_expr(key, locals)?;
+                    self.validate_expr(value, locals)?;
                 }
                 Ok(())
             }
-            ExprKind::Unary { operand, .. } => self.validate_expr(operand),
+            ExprKind::Unary { operand, .. } => self.validate_expr(operand, locals),
             ExprKind::Binary { left, right, .. } => {
-                self.validate_expr(left)?;
-                self.validate_expr(right)
+                self.validate_expr(left, locals)?;
+                self.validate_expr(right, locals)
             }
             ExprKind::IfThenElse {
                 cond,
                 then_expr,
                 else_expr,
             } => {
-                self.validate_expr(cond)?;
-                self.validate_expr(then_expr)?;
-                self.validate_expr(else_expr)
+                self.validate_expr(cond, locals)?;
+                self.validate_expr(then_expr, locals)?;
+                self.validate_expr(else_expr, locals)
             }
             ExprKind::Index { object, index } => {
-                self.validate_expr(object)?;
-                self.validate_expr(index)
+                self.validate_expr(object, locals)?;
+                self.validate_expr(index, locals)
             }
             ExprKind::Slice {
                 object,
@@ -1003,30 +1049,42 @@ impl ConstContext {
                 end,
                 step,
             } => {
-                self.validate_expr(object)?;
+                self.validate_expr(object, locals)?;
                 if let Some(start) = start {
-                    self.validate_expr(start)?;
+                    self.validate_expr(start, locals)?;
                 }
                 if let Some(end) = end {
-                    self.validate_expr(end)?;
+                    self.validate_expr(end, locals)?;
                 }
                 if let Some(step) = step {
-                    self.validate_expr(step)?;
+                    self.validate_expr(step, locals)?;
                 }
                 Ok(())
             }
-            ExprKind::Member { object, .. } => self.validate_expr(object),
+            ExprKind::Member { object, .. } => self.validate_expr(object, locals),
             ExprKind::Call { callee, args } => {
                 let ExprKind::Var(name) = &callee.kind else {
                     return Err(RuntimeError::msg("dynamic call"));
                 };
-                if !const_effect::is_pure_builtin(name) && !self.functions.contains_key(name) {
+                let callable = if locals.contains(name) {
+                    false
+                } else if self.functions.contains_key(name) {
+                    true
+                } else if self.values.contains_key(name)
+                    || self.modules.contains_key(name)
+                    || self.top_bindings.contains(name)
+                {
+                    false
+                } else {
+                    const_effect::is_pure_builtin(name)
+                };
+                if !callable {
                     return Err(RuntimeError::msg(format!(
                         "call to runtime function `{name}`"
                     )));
                 }
                 for arg in args {
-                    self.validate_expr(&arg.value)?;
+                    self.validate_expr(&arg.value, locals)?;
                 }
                 Ok(())
             }
@@ -1578,12 +1636,7 @@ fn eval_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value> {
         BinaryOp::Is => Value::Bool(left.identical(right)),
         BinaryOp::IsNot => Value::Bool(!left.identical(right)),
         BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-            let (Value::Num(a), Value::Num(b)) = (left, right) else {
-                return Err(RuntimeError::msg(
-                    "compile-time ordering currently requires numbers",
-                ));
-            };
-            let ord = a.to_rational().cmp(&b.to_rational());
+            let ord = compare_values(left, right)?;
             Value::Bool(match op {
                 BinaryOp::Lt => ord.is_lt(),
                 BinaryOp::Le => ord.is_le(),
@@ -1595,4 +1648,649 @@ fn eval_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value> {
         BinaryOp::And | BinaryOp::Or => right.clone(),
         BinaryOp::In => Value::Bool(const_effect::value_in(left, right)?),
     })
+}
+
+#[derive(Default)]
+struct ProgramBindings {
+    top_level: HashSet<String>,
+    all: HashSet<String>,
+}
+
+impl ProgramBindings {
+    fn bind_name(&mut self, name: &str, top_level: bool) {
+        self.all.insert(name.to_string());
+        if top_level {
+            self.top_level.insert(name.to_string());
+        }
+    }
+
+    fn bind_destruct(&mut self, pattern: &DestructPattern, top_level: bool) {
+        for name in pattern.bound_names() {
+            self.bind_name(&name, top_level);
+        }
+    }
+
+    fn bind_param(&mut self, param: &FuncParam, top_level: bool) {
+        for name in param.bound_names() {
+            self.bind_name(&name, top_level);
+        }
+    }
+
+    fn bind_for_item(&mut self, item: &ForItem, top_level: bool) {
+        for name in item.bound_names() {
+            self.bind_name(&name, top_level);
+        }
+    }
+}
+
+fn collect_program_bindings(program: &Program) -> ProgramBindings {
+    let mut bindings = ProgramBindings::default();
+    for located in &program.stmts {
+        collect_stmt_bindings(&located.stmt, &mut bindings, true);
+    }
+    bindings
+}
+
+fn collect_block_bindings(block: &Block, out: &mut ProgramBindings) {
+    for located in block {
+        collect_stmt_bindings(&located.stmt, out, false);
+    }
+}
+
+fn collect_stmt_bindings(stmt: &Stmt, out: &mut ProgramBindings, top_level: bool) {
+    match stmt {
+        Stmt::VarDecl { name, init, .. } => {
+            out.bind_name(name, top_level);
+            if let Some(init) = init {
+                collect_expr_bindings(init, out, false);
+            }
+        }
+        Stmt::DestructDecl { pattern, init, .. } => {
+            out.bind_destruct(pattern, top_level);
+            collect_destruct_defaults(pattern, out);
+            collect_expr_bindings(init, out, false);
+        }
+        Stmt::Assign { target, value } => {
+            collect_lvalue_bindings(target, out);
+            collect_expr_bindings(value, out, false);
+        }
+        Stmt::DestructAssign { pattern, value } => {
+            out.bind_destruct(pattern, false);
+            collect_destruct_defaults(pattern, out);
+            collect_expr_bindings(value, out, false);
+        }
+        Stmt::FuncDecl {
+            name,
+            params,
+            body,
+            decorators,
+            return_type,
+            return_wrapper,
+            descriptors,
+            ..
+        } => {
+            out.bind_name(name, top_level);
+            for param in params {
+                out.bind_param(param, false);
+                if let Some(expr) = &param.type_expr {
+                    collect_expr_bindings(expr, out, false);
+                }
+                if let Some(expr) = &param.default_expr {
+                    collect_expr_bindings(expr, out, false);
+                }
+            }
+            for decorator in decorators {
+                collect_expr_bindings(decorator, out, false);
+            }
+            if let Some(expr) = return_type {
+                collect_expr_bindings(expr, out, false);
+            }
+            if let Some(expr) = return_wrapper {
+                collect_expr_bindings(expr, out, false);
+            }
+            for descriptor in descriptors {
+                for arg in &descriptor.args {
+                    collect_expr_bindings(arg, out, false);
+                }
+            }
+            collect_block_bindings(body, out);
+        }
+        Stmt::ProtocolDecl { name, members, .. } => {
+            out.bind_name(name, top_level);
+            for member in members {
+                match member {
+                    ProtocolMember::Method {
+                        params,
+                        return_type,
+                        ..
+                    } => {
+                        for param in params {
+                            out.bind_param(param, false);
+                            if let Some(expr) = &param.type_expr {
+                                collect_expr_bindings(expr, out, false);
+                            }
+                            if let Some(expr) = &param.default_expr {
+                                collect_expr_bindings(expr, out, false);
+                            }
+                        }
+                        if let Some(expr) = return_type {
+                            collect_expr_bindings(expr, out, false);
+                        }
+                    }
+                    ProtocolMember::Field { type_expr, .. } => {
+                        if let Some(expr) = type_expr {
+                            collect_expr_bindings(expr, out, false);
+                        }
+                    }
+                }
+            }
+        }
+        Stmt::Return(Some(expr)) | Stmt::Yield(Some(expr)) | Stmt::Throw(expr) => {
+            collect_expr_bindings(expr, out, false);
+        }
+        Stmt::YieldFrom(expr) => collect_expr_bindings(expr, out, false),
+        Stmt::If {
+            cond,
+            then_block,
+            elifs,
+            else_block,
+        } => {
+            collect_expr_bindings(cond, out, false);
+            collect_block_bindings(then_block, out);
+            for (cond, body) in elifs {
+                collect_expr_bindings(cond, out, false);
+                collect_block_bindings(body, out);
+            }
+            if let Some(body) = else_block {
+                collect_block_bindings(body, out);
+            }
+        }
+        Stmt::While { cond, body, .. } => {
+            collect_expr_bindings(cond, out, false);
+            collect_block_bindings(body, out);
+        }
+        Stmt::Loop { count, body, .. } => {
+            if let Some(count) = count {
+                collect_expr_bindings(count, out, false);
+            }
+            collect_block_bindings(body, out);
+        }
+        Stmt::For {
+            items,
+            body,
+            else_block,
+            ..
+        } => {
+            collect_for_items_bindings(items, out);
+            collect_block_bindings(body, out);
+            if let Some(body) = else_block {
+                collect_block_bindings(body, out);
+            }
+        }
+        Stmt::Defer(body) => collect_block_bindings(body, out),
+        Stmt::Try {
+            body,
+            catches,
+            else_block,
+        } => {
+            collect_block_bindings(body, out);
+            for catch in catches {
+                if let CatchPattern::Bind { name, .. } = &catch.pattern {
+                    out.bind_name(name, false);
+                }
+                collect_block_bindings(&catch.body, out);
+            }
+            if let Some(body) = else_block {
+                collect_block_bindings(body, out);
+            }
+        }
+        Stmt::Match {
+            subject,
+            cases,
+            else_block,
+        } => {
+            collect_expr_bindings(subject, out, false);
+            for case in cases {
+                collect_pattern_bindings(&case.pattern, out);
+                collect_block_bindings(&case.body, out);
+            }
+            if let Some(body) = else_block {
+                collect_block_bindings(body, out);
+            }
+        }
+        Stmt::Del(target) => collect_del_bindings(target, out),
+        Stmt::With {
+            context,
+            alias,
+            body,
+        } => {
+            collect_expr_bindings(context, out, false);
+            if let Some(alias) = alias {
+                out.bind_destruct(alias, false);
+                collect_destruct_defaults(alias, out);
+            }
+            collect_block_bindings(body, out);
+        }
+        Stmt::Import { alias, .. } => {
+            if let Some(alias) = alias {
+                out.bind_name(alias, top_level);
+            }
+        }
+        Stmt::Use { items, .. } => {
+            for item in items {
+                let bound = item.alias.as_deref().unwrap_or(&item.name);
+                out.bind_name(bound, top_level);
+            }
+        }
+        Stmt::StructDecl {
+            name,
+            fields,
+            methods,
+            layout,
+            ..
+        } => {
+            out.bind_name(name, top_level);
+            for field in fields {
+                if let Some(expr) = &field.type_expr {
+                    collect_expr_bindings(expr, out, false);
+                }
+                if let Some(expr) = &field.default_expr {
+                    collect_expr_bindings(expr, out, false);
+                }
+            }
+            for method in methods {
+                for param in &method.params {
+                    out.bind_param(param, false);
+                    if let Some(expr) = &param.type_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                    if let Some(expr) = &param.default_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                }
+                if let Some(expr) = &method.return_type {
+                    collect_expr_bindings(expr, out, false);
+                }
+                if let Some(expr) = &method.return_wrapper {
+                    collect_expr_bindings(expr, out, false);
+                }
+                collect_block_bindings(&method.body, out);
+            }
+            if let Some(expr) = layout {
+                collect_expr_bindings(expr, out, false);
+            }
+        }
+        Stmt::MacroDecl {
+            name,
+            param_name,
+            body,
+            ..
+        } => {
+            out.bind_name(name, top_level);
+            out.bind_name(param_name, false);
+            collect_block_bindings(body, out);
+        }
+        Stmt::FriendFuncDecl {
+            name,
+            params,
+            body,
+            return_type,
+            return_wrapper,
+            ..
+        } => {
+            out.bind_name(name, top_level);
+            if let Some(params) = params {
+                for param in params {
+                    out.bind_param(param, false);
+                    if let Some(expr) = &param.type_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                    if let Some(expr) = &param.default_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                }
+            }
+            if let Some(expr) = return_type {
+                collect_expr_bindings(expr, out, false);
+            }
+            if let Some(expr) = return_wrapper {
+                collect_expr_bindings(expr, out, false);
+            }
+            if let Some(body) = body {
+                collect_block_bindings(body, out);
+            }
+        }
+        Stmt::EnumDecl {
+            name,
+            members,
+            methods,
+            ..
+        } => {
+            out.bind_name(name, top_level);
+            for member in members {
+                if let Some(expr) = &member.value {
+                    collect_expr_bindings(expr, out, false);
+                }
+            }
+            for method in methods {
+                for param in &method.params {
+                    out.bind_param(param, false);
+                    if let Some(expr) = &param.type_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                    if let Some(expr) = &param.default_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                }
+                collect_block_bindings(&method.body, out);
+            }
+        }
+        Stmt::VariantDecl { name, cases, .. } => {
+            out.bind_name(name, top_level);
+            for case in cases {
+                for field in &case.fields {
+                    if let Some(expr) = &field.type_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                    if let Some(expr) = &field.default_expr {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                }
+            }
+        }
+        Stmt::Expr(expr) => collect_expr_bindings(expr, out, top_level),
+        Stmt::Block(body) => collect_block_bindings(body, out),
+        Stmt::Return(None)
+        | Stmt::Yield(None)
+        | Stmt::Break(_)
+        | Stmt::Continue(_)
+        | Stmt::Comment { .. } => {}
+    }
+}
+
+fn collect_for_items_bindings(items: &[ForItem], out: &mut ProgramBindings) {
+    for item in items {
+        out.bind_for_item(item, false);
+        collect_expr_bindings(&item.iterable, out, false);
+    }
+}
+
+fn collect_destruct_defaults(pattern: &DestructPattern, out: &mut ProgramBindings) {
+    match pattern {
+        DestructPattern::Name(_) | DestructPattern::Discard => {}
+        DestructPattern::Tuple(items) | DestructPattern::List(items) => {
+            for item in items {
+                if let DestructElem::Pat(pattern) = item {
+                    collect_destruct_defaults(pattern, out);
+                }
+            }
+        }
+        DestructPattern::Dict { entries, .. } => {
+            for entry in entries {
+                if let Some(default) = &entry.default {
+                    collect_expr_bindings(default, out, false);
+                }
+            }
+        }
+    }
+}
+
+fn collect_pattern_bindings(pattern: &Pattern, out: &mut ProgramBindings) {
+    match pattern {
+        Pattern::Destruct(pattern) => {
+            out.bind_destruct(pattern, false);
+            collect_destruct_defaults(pattern, out);
+        }
+        Pattern::Bind(name) => out.bind_name(name, false),
+        Pattern::Value(expr) => collect_expr_bindings(expr, out, false),
+        Pattern::List(items) | Pattern::Tuple(items) => {
+            for item in items {
+                match item {
+                    PatternElem::Bind(name) => out.bind_name(name, false),
+                    PatternElem::Nested(pattern) => collect_pattern_bindings(pattern, out),
+                    PatternElem::Value(expr) => collect_expr_bindings(expr, out, false),
+                }
+            }
+        }
+        Pattern::Struct { fields, .. } => {
+            for field in fields {
+                out.bind_name(field, false);
+            }
+        }
+        Pattern::Or(patterns) => {
+            for pattern in patterns {
+                collect_pattern_bindings(pattern, out);
+            }
+        }
+        Pattern::Call { args, .. } => {
+            for pattern in args {
+                collect_pattern_bindings(pattern, out);
+            }
+        }
+    }
+}
+
+fn collect_lvalue_bindings(target: &LValue, out: &mut ProgramBindings) {
+    match target {
+        LValue::Name(_) => {}
+        LValue::Member { object, .. } => collect_expr_bindings(object, out, false),
+        LValue::Index { object, index } => {
+            collect_expr_bindings(object, out, false);
+            collect_expr_bindings(index, out, false);
+        }
+        LValue::Slice {
+            object,
+            start,
+            end,
+            step,
+        } => {
+            collect_expr_bindings(object, out, false);
+            for bound in [start, end, step].into_iter().flatten() {
+                collect_expr_bindings(bound, out, false);
+            }
+        }
+    }
+}
+
+fn collect_del_bindings(target: &DelTarget, out: &mut ProgramBindings) {
+    match target {
+        DelTarget::Name(_) => {}
+        DelTarget::Member { object, .. } => collect_expr_bindings(object, out, false),
+        DelTarget::Index { object, index } => {
+            collect_expr_bindings(object, out, false);
+            collect_expr_bindings(index, out, false);
+        }
+    }
+}
+
+fn collect_expr_bindings(expr: &Expr, out: &mut ProgramBindings, top_level: bool) {
+    match &expr.kind {
+        ExprKind::Number(_)
+        | ExprKind::String(_)
+        | ExprKind::Bool(_)
+        | ExprKind::None
+        | ExprKind::Bytes(_)
+        | ExprKind::Var(_)
+        | ExprKind::Placeholder
+        | ExprKind::Suspend
+        | ExprKind::MacroCall { .. }
+        | ExprKind::Const(_) => {}
+        ExprKind::FString(parts) => {
+            for part in parts {
+                match part {
+                    FStringPart::Text(_) => {}
+                    FStringPart::Expr(expr) | FStringPart::Formatted { expr, .. } => {
+                        collect_expr_bindings(expr, out, false);
+                    }
+                }
+            }
+        }
+        ExprKind::Unary { operand, .. }
+        | ExprKind::Handle { operand }
+        | ExprKind::Go { operand }
+        | ExprKind::Snap { operand }
+        | ExprKind::TryPropagate { operand }
+        | ExprKind::Await { operand } => collect_expr_bindings(operand, out, false),
+        ExprKind::Binary { left, right, .. } | ExprKind::Pipeline { left, right, .. } => {
+            collect_expr_bindings(left, out, false);
+            collect_expr_bindings(right, out, false);
+        }
+        ExprKind::Call { callee, args } => {
+            collect_expr_bindings(callee, out, false);
+            for arg in args {
+                collect_expr_bindings(&arg.value, out, false);
+            }
+        }
+        ExprKind::Member { object, .. } => collect_expr_bindings(object, out, false),
+        ExprKind::Index { object, index } => {
+            collect_expr_bindings(object, out, false);
+            collect_expr_bindings(index, out, false);
+        }
+        ExprKind::Slice {
+            object,
+            start,
+            end,
+            step,
+        } => {
+            collect_expr_bindings(object, out, false);
+            for bound in [start, end, step].into_iter().flatten() {
+                collect_expr_bindings(bound, out, false);
+            }
+        }
+        ExprKind::TypeConvert { type_expr, value } => {
+            collect_expr_bindings(type_expr, out, false);
+            collect_expr_bindings(value, out, false);
+        }
+        ExprKind::List(items)
+        | ExprKind::Set(items)
+        | ExprKind::Tuple(items)
+        | ExprKind::ParBlock { exprs: items } => {
+            for item in items {
+                collect_expr_bindings(item, out, false);
+            }
+        }
+        ExprKind::Dict(entries) => {
+            for (key, value) in entries {
+                collect_expr_bindings(key, out, false);
+                collect_expr_bindings(value, out, false);
+            }
+        }
+        ExprKind::ListComp {
+            elem,
+            items,
+            guards,
+        }
+        | ExprKind::SetComp {
+            elem,
+            items,
+            guards,
+        }
+        | ExprKind::GeneratorExp {
+            elem,
+            items,
+            guards,
+        } => {
+            collect_expr_bindings(elem, out, false);
+            collect_for_items_bindings(items, out);
+            for guard in guards {
+                collect_expr_bindings(guard, out, false);
+            }
+        }
+        ExprKind::DictComp {
+            key,
+            value,
+            items,
+            guards,
+        } => {
+            collect_expr_bindings(key, out, false);
+            collect_expr_bindings(value, out, false);
+            collect_for_items_bindings(items, out);
+            for guard in guards {
+                collect_expr_bindings(guard, out, false);
+            }
+        }
+        ExprKind::IfThenElse {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_expr_bindings(cond, out, false);
+            collect_expr_bindings(then_expr, out, false);
+            collect_expr_bindings(else_expr, out, false);
+        }
+        ExprKind::ParFor { items, body } => {
+            collect_for_items_bindings(items, out);
+            collect_block_bindings(body, out);
+        }
+        ExprKind::Select { cases, else_block } => {
+            for case in cases {
+                if let Some(bind) = &case.bind {
+                    out.bind_name(bind, false);
+                }
+                collect_expr_bindings(&case.event, out, false);
+                collect_block_bindings(&case.body, out);
+            }
+            if let Some(body) = else_block {
+                collect_block_bindings(body, out);
+            }
+        }
+        ExprKind::NamedAssign { name, value } => {
+            out.bind_name(name, top_level);
+            collect_expr_bindings(value, out, false);
+        }
+        ExprKind::DoFunc {
+            params,
+            return_type,
+            return_wrapper,
+            body,
+            ..
+        } => {
+            for param in params {
+                out.bind_param(param, false);
+                if let Some(expr) = &param.type_expr {
+                    collect_expr_bindings(expr, out, false);
+                }
+                if let Some(expr) = &param.default_expr {
+                    collect_expr_bindings(expr, out, false);
+                }
+            }
+            if let Some(expr) = return_type {
+                collect_expr_bindings(expr, out, false);
+            }
+            if let Some(expr) = return_wrapper {
+                collect_expr_bindings(expr, out, false);
+            }
+            collect_block_bindings(body, out);
+        }
+        ExprKind::Quote {
+            hygienic_names,
+            placeholders,
+            body,
+        }
+        | ExprKind::QuoteToken {
+            hygienic_names,
+            placeholders,
+            body,
+            ..
+        } => {
+            for name in hygienic_names.iter().chain(placeholders) {
+                out.bind_name(name, false);
+            }
+            collect_block_bindings(body, out);
+        }
+        ExprKind::Match {
+            subject,
+            cases,
+            else_block,
+        } => {
+            collect_expr_bindings(subject, out, false);
+            for case in cases {
+                collect_pattern_bindings(&case.pattern, out);
+                collect_block_bindings(&case.body, out);
+            }
+            if let Some(body) = else_block {
+                collect_block_bindings(body, out);
+            }
+        }
+    }
 }

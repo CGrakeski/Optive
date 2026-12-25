@@ -127,11 +127,23 @@ impl LockFile {
                     &format!("edge `{}` source is not normalized", edge.name),
                 ));
             }
-            if !is_full_object_id(&edge.commit) {
-                return Err(rebuild_error(
-                    path,
-                    &format!("edge `{}` commit is not a full object id", edge.name),
-                ));
+            match super::store::normalize_commit_id(&edge.commit) {
+                Ok(commit) if commit == edge.commit => {}
+                Ok(commit) => {
+                    return Err(rebuild_error(
+                        path,
+                        &format!(
+                            "edge `{}` commit is not normalized (expected {commit})",
+                            edge.name
+                        ),
+                    ));
+                }
+                Err(_) => {
+                    return Err(rebuild_error(
+                        path,
+                        &format!("edge `{}` commit is not a full object id", edge.name),
+                    ));
+                }
             }
             if !is_full_object_id(&edge.tree) {
                 return Err(rebuild_error(
@@ -294,5 +306,17 @@ mod tests {
         assert!(err.contains("delete"), "{err}");
         assert!(err.contains("Optive update"), "{err}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn uppercase_commit_is_rejected_as_non_normalized() {
+        let mut e = edge("https://example.com/a.git", None);
+        e.commit = "A".repeat(40);
+        e.package_id = super::super::store::content_id(&e.source, &e.commit);
+        let lock = LockFile::new(vec![e]);
+        let err = lock
+            .validate(std::path::Path::new("Optive.lock"))
+            .unwrap_err();
+        assert!(err.contains("commit"), "{err}");
     }
 }

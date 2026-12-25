@@ -37,7 +37,7 @@ print(add(answer, count))
 
 - `:` 是软注解，`::` 是强约束；
 - `func twice[T: Multiplyable](x: T) -> T { x * 2 }` 声明带约束的泛型函数，调用时可显式写 `twice[num](5)`；
-- `is_a(value, Type)` 在运行时检查类型；`isinstanceof`、`type` 与 `convert` 可用于动态类型场景。
+- `isinstance(value, Type)` 在运行时检查类型；`type` 与 `convert(Type, value)` 可用于动态类型场景。
 
 ```tive
 struct Point {
@@ -66,14 +66,14 @@ print(p.x + p.y)  // 7
 ```tive
 // math_helpers.tive
 export func double(x) { x * 2 }
-intern func private_helper() { 0 }
+func private_helper() { 0 }
 
 // main.tive
 use "math_helpers.tive".{ double }
 print(double(21))  // 42
 ```
 
-- 同目录模块用相对路径导入；`export` 导出符号，`intern` 限制在包内，未标注声明默认不导出；
+- 同目录模块用相对路径导入；`export` 导出符号，未标注声明默认不导出、只在本模块内可用；
 - 标准库通过 `std.<module>` 使用，例如 `use std.test.{ assert_eq }`、`use std.math.{ range }`、`use std.language.{ Python }`；
 - 包依赖在 `Optive.toml` 中声明，由 `Optive add/update/run` 解析并写入 `Optive.lock`。
 

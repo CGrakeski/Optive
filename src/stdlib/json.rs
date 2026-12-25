@@ -195,6 +195,11 @@ impl JsonParser<'_> {
                     }
                     _ => return Err(crate::error::RuntimeError::msg("json parse: bad escape")),
                 },
+                Some(c) if c < '\u{20}' => {
+                    return Err(crate::error::RuntimeError::msg(
+                        "json parse: unescaped control character in string",
+                    ))
+                }
                 Some(c) => out.push(c),
                 None => {
                     return Err(crate::error::RuntimeError::msg(
@@ -210,12 +215,33 @@ impl JsonParser<'_> {
         if self.peek() == Some('-') {
             self.i += 1;
         }
-        self.skip_digits();
+        match self.peek() {
+            Some('0') => {
+                self.i += 1;
+                if matches!(self.peek(), Some('0'..='9')) {
+                    return Err(crate::error::RuntimeError::msg(format!(
+                        "json parse: leading zero in number at byte {start}"
+                    )));
+                }
+            }
+            Some('1'..='9') => self.skip_digits(),
+            _ => {
+                return Err(crate::error::RuntimeError::msg(format!(
+                    "json parse: invalid number at byte {start}"
+                )))
+            }
+        }
         let mut is_float = false;
         if self.peek() == Some('.') {
             is_float = true;
             self.i += 1;
+            let fraction_start = self.i;
             self.skip_digits();
+            if self.i == fraction_start {
+                return Err(crate::error::RuntimeError::msg(format!(
+                    "json parse: expected digits after decimal point at byte {start}"
+                )));
+            }
         }
         if matches!(self.peek(), Some('e' | 'E')) {
             is_float = true;
@@ -223,7 +249,13 @@ impl JsonParser<'_> {
             if matches!(self.peek(), Some('+' | '-')) {
                 self.i += 1;
             }
+            let exponent_start = self.i;
             self.skip_digits();
+            if self.i == exponent_start {
+                return Err(crate::error::RuntimeError::msg(format!(
+                    "json parse: expected exponent digits at byte {start}"
+                )));
+            }
         }
         let s = &self.src[start..self.i];
         if is_float {

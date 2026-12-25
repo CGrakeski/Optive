@@ -71,11 +71,11 @@ next(it) + next(it)
 }
 
 #[test]
-fn p0_is_a_subtype() {
+fn p0_isinstance_subtype() {
     assert_bool(
         r#"
 struct SubText : text { let value }
-is_a(SubText("hi"), text)
+isinstance(SubText("hi"), text)
 "#,
         true,
     );

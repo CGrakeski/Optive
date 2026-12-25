@@ -64,115 +64,37 @@ impl InputStatus {
 
 /// Classify whether more input can complete the current token/delimiter stream.
 ///
-/// This deliberately does not validate syntax; it only tracks lexical constructs that may span
-/// REPL reads: delimiters, block comments, and normal/raw/f/bytes (including triple) literals.
+/// This deliberately does not validate syntax; it reuses the real lexer so
+/// strings/comments/f-strings (including nested interpolations) are classified
+/// exactly as they are tokenized.
 #[must_use]
 pub fn input_status(source: &str) -> InputStatus {
-    #[derive(Clone, Copy)]
-    enum State {
-        Code,
-        LineComment,
-        BlockComment,
-        String {
-            raw: bool,
-            triple: bool,
-            escaped: bool,
-        },
-    }
-
-    let chars: Vec<char> = source.chars().collect();
-    let mut state = State::Code;
+    let mut lexer = Lexer::new(source);
+    lexer.skip_bom();
     let (mut paren, mut bracket, mut brace) = (0usize, 0usize, 0usize);
-    let mut i = 0usize;
-    while i < chars.len() {
-        match state {
-            State::LineComment => {
-                if chars[i] == '\n' {
-                    state = State::Code;
+    loop {
+        match lexer.next_spanned_token() {
+            Ok(None) => break,
+            Ok(Some((_, _, tok))) => match tok.kind {
+                TokenKind::LParen => paren += 1,
+                TokenKind::RParen => paren = paren.saturating_sub(1),
+                TokenKind::LBracket => bracket += 1,
+                TokenKind::RBracket => bracket = bracket.saturating_sub(1),
+                TokenKind::LBrace => brace += 1,
+                TokenKind::RBrace => brace = brace.saturating_sub(1),
+                _ => {}
+            },
+            Err(LexError::Message { message, .. }) => {
+                // EOF 处的“未闭合/未结束”构造还可能由后续输入补全；
+                // 其它词法错误已经是确定的非法输入。
+                if message.starts_with("unterminated") || message.starts_with("unclosed") {
+                    return InputStatus::Incomplete;
                 }
-                i += 1;
-            }
-            State::BlockComment => {
-                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    state = State::Code;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            State::String {
-                raw,
-                triple,
-                escaped,
-            } => {
-                if triple
-                    && (raw || !escaped)
-                    && chars[i] == '"'
-                    && chars.get(i + 1) == Some(&'"')
-                    && chars.get(i + 2) == Some(&'"')
-                {
-                    state = State::Code;
-                    i += 3;
-                } else if !triple && chars[i] == '"' && (raw || !escaped) {
-                    state = State::Code;
-                    i += 1;
-                } else {
-                    let next_escaped = !raw && !escaped && chars[i] == '\\';
-                    state = State::String {
-                        raw,
-                        triple,
-                        escaped: next_escaped,
-                    };
-                    i += 1;
-                }
-            }
-            State::Code => {
-                if chars[i] == '#' || (chars[i] == '/' && chars.get(i + 1) == Some(&'/')) {
-                    state = State::LineComment;
-                    i += usize::from(chars[i] == '/');
-                } else if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    state = State::BlockComment;
-                    i += 2;
-                } else {
-                    let at_token_start = i == 0 || !is_ident_continue(chars[i - 1]);
-                    let (raw, quote_at) = if at_token_start
-                        && matches!(chars[i], 'r' | 'f' | 'b')
-                        && chars.get(i + 1) == Some(&'"')
-                    {
-                        (chars[i] == 'r', i + 1)
-                    } else if chars[i] == '"' {
-                        (false, i)
-                    } else {
-                        match chars[i] {
-                            '(' => paren += 1,
-                            ')' => paren = paren.saturating_sub(1),
-                            '[' => bracket += 1,
-                            ']' => bracket = bracket.saturating_sub(1),
-                            '{' => brace += 1,
-                            '}' => brace = brace.saturating_sub(1),
-                            _ => {}
-                        }
-                        i += 1;
-                        continue;
-                    };
-                    let triple = chars.get(quote_at + 1) == Some(&'"')
-                        && chars.get(quote_at + 2) == Some(&'"');
-                    state = State::String {
-                        raw,
-                        triple,
-                        escaped: false,
-                    };
-                    i = quote_at + if triple { 3 } else { 1 };
-                }
+                break;
             }
         }
     }
-
-    if matches!(state, State::BlockComment | State::String { .. })
-        || paren > 0
-        || bracket > 0
-        || brace > 0
-    {
+    if paren > 0 || bracket > 0 || brace > 0 {
         InputStatus::Incomplete
     } else {
         InputStatus::Complete
@@ -238,19 +160,7 @@ impl Lexer {
             }
             let tok = self.next_token();
             if tok.kind == TokenKind::Mismatch {
-                let message = if tok.value.starts_with("unterminated")
-                    || tok.value.starts_with("non-ASCII")
-                    || tok.value.contains(' ')
-                {
-                    tok.value
-                } else if tok.value.is_empty() {
-                    format!("unexpected character {:?}", self.peek_char())
-                } else {
-                    format!(
-                        "unexpected character {:?}",
-                        tok.value.chars().next().unwrap_or('?')
-                    )
-                };
+                let message = self.mismatch_message(&tok);
                 // Mismatch token 自带的行列即出错位置：常规 mismatch 与
                 // token 起点一致，f-string 插值错误则指向出错的 `{`。
                 return Err(LexError::Message {
@@ -264,6 +174,113 @@ impl Lexer {
         }
         tokens.push(Token::new(TokenKind::End, "", self.line, self.column));
         Ok(tokens)
+    }
+
+    /// 读取下一个非空白 token 及其在当前源码中的字节区间。
+    /// 注释作为 token 返回；词法错误与 `tokenize` 共用同一套诊断。
+    pub(crate) fn next_spanned_token(&mut self) -> Result<Option<(usize, usize, Token)>, LexError> {
+        loop {
+            if self.is_at_end() {
+                return Ok(None);
+            }
+            if self.skip_whitespace() {
+                continue;
+            }
+            let start_line = self.line;
+            let start_col = self.column;
+            let start = self.pos;
+            if let Some(tok) = self.lex_comment(start_line, start_col) {
+                if self.unclosed_block_comment {
+                    return Err(LexError::Message {
+                        line: start_line,
+                        column: start_col,
+                        message: "unterminated block comment".into(),
+                    });
+                }
+                return Ok(Some((start, self.pos, tok)));
+            }
+            let tok = self.next_token();
+            if tok.kind == TokenKind::Mismatch {
+                let message = self.mismatch_message(&tok);
+                return Err(LexError::Message {
+                    line: tok.line,
+                    column: tok.column,
+                    message,
+                });
+            }
+            if tok.kind == TokenKind::End {
+                return Ok(None);
+            }
+            self.last_kind = Some(tok.kind);
+            return Ok(Some((start, self.pos, tok)));
+        }
+    }
+
+    /// 边界扫描用：未知的单字符错误不终止扫描，让真正的表达式解析器在
+    /// 绝对位置报告该错误；未闭合字面量/注释仍返回错误。
+    pub(crate) fn next_spanned_token_lenient(
+        &mut self,
+    ) -> Result<Option<(usize, usize, Token)>, LexError> {
+        loop {
+            if self.is_at_end() {
+                return Ok(None);
+            }
+            if self.skip_whitespace() {
+                continue;
+            }
+            let start_line = self.line;
+            let start_col = self.column;
+            let start = self.pos;
+            if let Some(tok) = self.lex_comment(start_line, start_col) {
+                if self.unclosed_block_comment {
+                    return Err(LexError::Message {
+                        line: start_line,
+                        column: start_col,
+                        message: "unterminated block comment".into(),
+                    });
+                }
+                return Ok(Some((start, self.pos, tok)));
+            }
+            let tok = self.next_token();
+            if tok.kind == TokenKind::Mismatch {
+                let message = self.mismatch_message(&tok);
+                let recoverable = !tok.value.starts_with("unterminated")
+                    && !tok.value.starts_with("non-ASCII")
+                    && !tok.value.contains(' ');
+                if !recoverable {
+                    return Err(LexError::Message {
+                        line: tok.line,
+                        column: tok.column,
+                        message,
+                    });
+                }
+                if self.pos == start {
+                    self.consume_char();
+                }
+                return Ok(Some((start, self.pos, tok)));
+            }
+            if tok.kind == TokenKind::End {
+                return Ok(None);
+            }
+            self.last_kind = Some(tok.kind);
+            return Ok(Some((start, self.pos, tok)));
+        }
+    }
+
+    fn mismatch_message(&self, tok: &Token) -> String {
+        if tok.value.starts_with("unterminated")
+            || tok.value.starts_with("non-ASCII")
+            || tok.value.contains(' ')
+        {
+            tok.value.clone()
+        } else if tok.value.is_empty() {
+            format!("unexpected character {:?}", self.peek_char())
+        } else {
+            format!(
+                "unexpected character {:?}",
+                tok.value.chars().next().unwrap_or('?')
+            )
+        }
     }
 
     /// REPL / 高亮用：尽力产出 `(byte_start, byte_end, kind)`，遇错截断且不失败。
@@ -995,32 +1012,35 @@ impl Lexer {
             );
         }
         let digits = &self.source[digits_start..self.pos];
-        match i64::from_str_radix(digits, radix) {
-            Ok(n) => {
-                let n = if negative {
-                    match n.checked_neg() {
-                        Some(v) => v,
-                        None => {
-                            return Token::new(
-                                TokenKind::Mismatch,
-                                format!("invalid {kind} literal: -{prefix}{digits}"),
-                                line,
-                                col,
-                            );
-                        }
-                    }
-                } else {
-                    n
-                };
-                Token::new(TokenKind::NumLiteral, n.to_string(), line, col)
-            }
-            Err(_) => Token::new(
+        let Some(value) = num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix) else {
+            return Token::new(
                 TokenKind::Mismatch,
                 format!("invalid {kind} literal: {prefix}{digits}"),
                 line,
                 col,
-            ),
+            );
+        };
+        let value = if negative { -value } else { value };
+        // 与十进制字面量共用同一份后缀表；未知后缀不吞掉，交回标识符扫描。
+        let saved = self.pos;
+        let saved_col = self.column;
+        let mut suffix = "";
+        if let Some(ch) = self.peek_char() {
+            if ch.is_ascii_alphabetic() {
+                let suf_start = self.pos;
+                while matches!(self.peek_char(), Some(c) if c.is_ascii_alphanumeric()) {
+                    self.consume_char();
+                }
+                let candidate = &self.source[suf_start..self.pos];
+                if crate::sized::LITERAL_SUFFIXES.contains(&candidate) {
+                    suffix = candidate;
+                } else {
+                    self.pos = saved;
+                    self.column = saved_col;
+                }
+            }
         }
+        Token::new(TokenKind::NumLiteral, format!("{value}{suffix}"), line, col)
     }
 
     /// 无限循环小数后缀：`123.12(34)...` 或 `123.1234...`（末位循环）。
@@ -1077,11 +1097,11 @@ impl Lexer {
     }
 }
 
-fn is_ident_start(ch: char) -> bool {
+pub(crate) fn is_ident_start(ch: char) -> bool {
     ch == '_' || ch.is_alphabetic()
 }
 
-pub(super) fn is_ident_continue(ch: char) -> bool {
+pub(crate) fn is_ident_continue(ch: char) -> bool {
     ch == '_' || ch.is_alphanumeric()
 }
 

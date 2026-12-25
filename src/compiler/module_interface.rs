@@ -131,7 +131,6 @@ pub fn visibility_name(visibility: Visibility) -> &'static str {
     match visibility {
         Visibility::Default => "default",
         Visibility::Exported => "export",
-        Visibility::Internal => "internal",
     }
 }
 
@@ -143,7 +142,7 @@ pub fn exports_of(program: &Program, consts: &ConstContext) -> Result<Vec<Export
         let Some(mut export) = export_of(&located.stmt)? else {
             continue;
         };
-        if export.visibility == "internal" {
+        if export.visibility != "export" {
             continue;
         }
         if export.compile_time && export.kind == "value" {
@@ -597,5 +596,29 @@ mod tests {
             String::from_utf8(canonical_json_bytes(&value)).unwrap(),
             r#"{"a":2,"b":1}"#
         );
+    }
+
+    #[test]
+    fn exports_only_include_exported_declarations() {
+        let source = "\
+let hidden_let = 1
+var hidden_var = 2
+const HIDDEN_CONST = 3
+func hidden_func() { return 4 }
+struct HiddenStruct { let x }
+enum HiddenEnum { A }
+variant HiddenVariant { A = struct { let x } }
+protocol HiddenProtocol { func m(self) {} }
+
+export let shown_let = 5
+export func shown_func() { return 6 }
+export struct ShownStruct { let x }
+";
+        let program = crate::frontend::parser::Parser::parse(source).unwrap();
+        let consts = ConstContext::build(&program).unwrap();
+        let exports = exports_of(&program, &consts).unwrap();
+        let names: Vec<&str> = exports.iter().map(|export| export.name.as_str()).collect();
+        assert_eq!(names, vec!["ShownStruct", "shown_func", "shown_let"]);
+        assert!(exports.iter().all(|export| export.visibility == "export"));
     }
 }

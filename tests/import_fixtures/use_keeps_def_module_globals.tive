@@ -1,5 +1,5 @@
 // 定义模块：KEYWORD 表仅存在于此模块
-intern let KEYWORDS = {
+let KEYWORDS = {
     "let": "KwLet",
 }
 

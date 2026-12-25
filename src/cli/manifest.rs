@@ -257,23 +257,8 @@ impl Project {
         caps: &optive::caps::Capabilities,
     ) -> Result<PathBuf, String> {
         if let Some(entry) = &self.manifest.package.entry {
-            use std::path::{Component, Path};
-            let entry_path = Path::new(entry);
-            if entry_path.is_absolute() {
-                return Err(format!(
-                    "entry must be relative to package root, got absolute: {entry} (from {})",
-                    self.manifest_path.display()
-                ));
-            }
-            if entry_path
-                .components()
-                .any(|c| matches!(c, Component::ParentDir))
-            {
-                return Err(format!(
-                    "entry must not contain '..': {entry} (from {})",
-                    self.manifest_path.display()
-                ));
-            }
+            optive::compiler::module_resolve::validate_package_entry(entry)
+                .map_err(|e| format!("{e} (from {})", self.manifest_path.display()))?;
             let p = self.root.join(entry);
             if !caps
                 .is_file("project entry", &p)
@@ -471,6 +456,10 @@ pub fn load_project(manifest_path: &Path) -> Result<Project, String> {
             manifest_path.display()
         ));
     }
+    if let Some(entry) = &manifest.package.entry {
+        optive::compiler::module_resolve::validate_package_entry(entry)
+            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    }
     if let Some(lang) = &manifest.package.language_version {
         if !optive::versions::language_compatible(lang) {
             return Err(format!(
@@ -502,10 +491,10 @@ pub fn load_project(manifest_path: &Path) -> Result<Project, String> {
         .parent()
         .map_or_else(|| PathBuf::from("."), std::path::Path::to_path_buf);
     let root = root.canonicalize().unwrap_or(root);
-    let root = strip_windows_verbatim(root);
+    let root = optive::paths::strip_windows_verbatim_path(root);
     Ok(Project {
         root,
-        manifest_path: strip_windows_verbatim(manifest_path.to_path_buf()),
+        manifest_path: optive::paths::strip_windows_verbatim_path(manifest_path.to_path_buf()),
         manifest,
     })
 }
@@ -528,18 +517,6 @@ fn reject_forbidden_package_version(text: &str, manifest_path: &Path) -> Result<
         ));
     }
     Ok(())
-}
-
-/// Windows `canonicalize` 会得到 `\\?\D:\...`；用户可见路径去掉此前缀。
-fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
-    let s = path.to_string_lossy();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        if let Some(unc) = rest.strip_prefix("UNC\\") {
-            return PathBuf::from(format!(r"\\{unc}"));
-        }
-        return PathBuf::from(rest);
-    }
-    path
 }
 
 #[cfg(test)]
@@ -684,6 +661,41 @@ requires_optive = ">={}"
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         assert!(read_deps_if_exists(&dir).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn package_entry_rejects_cross_platform_escapes_and_nul() {
+        let dir = std::env::temp_dir().join(format!("optive_entry_escape_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = dir.join("Optive.toml");
+        fs::write(
+            &manifest,
+            "[package]\nname = \"demo\"\nentry = \"main.tive\"\n",
+        )
+        .unwrap();
+        let mut project = load_project(&manifest).unwrap();
+        let caps = optive::caps::Capabilities::full();
+        for bad in [
+            "..\\outside.tive",
+            "C:\\outside.tive",
+            "C:outside.tive",
+            "\\\\server\\share\\main.tive",
+            "\\outside.tive",
+            "src/\0main.tive",
+        ] {
+            project.manifest.package.entry = Some(bad.to_string());
+            let err = project.entry_path_with_caps(&caps).unwrap_err();
+            assert!(err.contains("invalid [package].entry"), "{bad:?}: {err}");
+        }
+        fs::write(
+            &manifest,
+            "[package]\nname = \"demo\"\nentry = \"..\\\\outside.tive\"\n",
+        )
+        .unwrap();
+        let err = load_project(&manifest).unwrap_err();
+        assert!(err.contains("invalid [package].entry"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
 }

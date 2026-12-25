@@ -288,3 +288,38 @@ print(chain{5})
 "#;
     assert_eq!(stdout_of(src), "42\n105\n105\n");
 }
+
+#[test]
+fn token_categories_are_consistent_across_kind_and_predicates() {
+    let src = r##"
+let ell = std.tokens.lex("...")
+print(std.tokens.kind(ell[0]))
+print(std.tokens.is_punct(ell[0]))
+print(std.tokens.is_op(ell[0]))
+print(std.tokens.is_keyword(ell[0]))
+let ph = std.tokens.lex("_")
+print(std.tokens.kind(ph[0]))
+print(std.tokens.is_punct(ph[0]))
+print(std.tokens.is_keyword(ph[0]))
+let hash = std.tokens.lex("#")
+print(std.tokens.kind(hash[0]))
+print(std.tokens.is_punct(hash[0]))
+print(std.tokens.kind(std.tokens.punct("...")))
+print(std.tokens.kind(std.tokens.punct("_")))
+print(std.tokens.kind(std.tokens.punct("#")))
+print(std.tokens.is_ident(std.tokens.ident("_α1")))
+"##;
+    assert_eq!(
+        stdout_of(src),
+        "punct\ntrue\nfalse\nfalse\npunct\ntrue\nfalse\npunct\ntrue\npunct\npunct\npunct\ntrue\n"
+    );
+}
+
+#[test]
+fn ellipsis_placeholder_and_hash_are_punct_constructors() {
+    for symbol in ["...", "_", "#"] {
+        run_source(&format!("std.tokens.punct({symbol:?})")).expect("punct constructor");
+    }
+    assert!(run_source(r#"std.tokens.op("...")"#).is_err());
+    assert!(run_source(r#"std.tokens.ident("_")"#).is_err());
+}

@@ -618,30 +618,31 @@ fn resolve_effective_rev(
     cache: &ProjectCache,
     mode: ResolveMode,
 ) -> Result<String, ResolveError> {
-    match &dep.rev {
-        RevSpec::Commit(r) => Ok(r.clone()),
+    let commit = match &dep.rev {
+        RevSpec::Commit(r) => store::normalize_commit_id(r).map_err(ResolveError::from)?,
         // tag → 剥皮为 commit SHA，保证 CAS id / lock 可复现。
-        RevSpec::Tag(t) => Ok(git_ops::resolve_tag_commit(&dep.git, t)?),
-        RevSpec::IndexVersion(v) => Ok(git_ops::resolve_version_commit(&dep.git, v)?),
+        RevSpec::Tag(t) => git_ops::resolve_tag_commit(&dep.git, t)?,
+        RevSpec::IndexVersion(v) => git_ops::resolve_version_commit(&dep.git, v)?,
         RevSpec::Branch(b) => {
             if force_fetch_tips || mode == ResolveMode::DryRun {
-                Ok(git_ops::resolve_remote_tip(&dep.git, Some(b))?)
+                git_ops::resolve_remote_tip(&dep.git, Some(b))?
             } else if let Some(c) = cache.get_commit(&dep.git, Some(b)) {
-                Ok(c.to_string())
+                c.to_string()
             } else {
-                Ok(git_ops::resolve_remote_tip(&dep.git, Some(b))?)
+                git_ops::resolve_remote_tip(&dep.git, Some(b))?
             }
         }
         RevSpec::None => {
             if force_fetch_tips || mode == ResolveMode::DryRun {
-                Ok(git_ops::resolve_remote_tip(&dep.git, None)?)
+                git_ops::resolve_remote_tip(&dep.git, None)?
             } else if let Some(c) = cache.get_commit(&dep.git, None) {
-                Ok(c.to_string())
+                c.to_string()
             } else {
-                Ok(git_ops::resolve_remote_tip(&dep.git, None)?)
+                git_ops::resolve_remote_tip(&dep.git, None)?
             }
         }
-    }
+    };
+    store::normalize_commit_id(&commit).map_err(ResolveError::from)
 }
 
 /// 预览 update 变更（根依赖）。
@@ -688,4 +689,29 @@ pub fn dry_run_summary(
         lines.push("(no changes)".into());
     }
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commit_rev_is_normalized_before_lock_and_pack() {
+        let upper = "AB".repeat(20);
+        let dep =
+            Dependency::pinned_commit("https://example.com/shared.git", format!("  {upper}  "));
+        let cache = ProjectCache::load(std::path::Path::new("__optive_missing_project_cache__"));
+        let rev = resolve_effective_rev(&dep, false, &cache, ResolveMode::Run).unwrap();
+        assert_eq!(rev, "ab".repeat(20));
+        let source = store::normalize_git_url(&dep.git);
+        let id = store::content_id(&source, &rev);
+        assert_eq!(id, store::content_id(&source, &upper));
+    }
+
+    #[test]
+    fn invalid_commit_rev_is_rejected() {
+        let dep = Dependency::pinned_commit("https://example.com/shared.git", "abc123");
+        let cache = ProjectCache::load(std::path::Path::new("__optive_missing_project_cache__"));
+        assert!(resolve_effective_rev(&dep, false, &cache, ResolveMode::Run).is_err());
+    }
 }

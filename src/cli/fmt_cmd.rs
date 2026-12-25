@@ -7,6 +7,7 @@ use optive::diagnostics;
 use optive::fmt::format_source;
 
 use super::check;
+use super::error::usage;
 use super::manifest;
 
 pub fn cmd_fmt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -17,32 +18,24 @@ pub fn cmd_fmt(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         match a.as_str() {
             "-o" | "--out" => out_only = true,
             "--check" => check_only = true,
-            "-h" | "--help" => {
-                println!("usage: Optive fmt [path] [--check] [-o|--out]");
-                println!("  no path: format src/ and tests/ of the current project");
-                println!("  default: write formatted source back");
-                println!("  --check: exit non-zero if any file would change");
-                println!("  -o, --out: print formatted source to stdout only (single file)");
-                return Ok(());
-            }
-            s if s.starts_with('-') => return Err(format!("unknown fmt flag: {s}").into()),
+            s if s.starts_with('-') => return Err(usage(format!("unknown fmt flag: {s}"))),
             s => {
                 if path.is_some() {
-                    return Err("usage: Optive fmt [path] [--check] [-o|--out]".into());
+                    return Err(usage("usage: Optive fmt [path] [--check] [-o|--out]"));
                 }
                 path = Some(s);
             }
         }
     }
     if out_only && check_only {
-        return Err("--check and --out cannot be combined".into());
+        return Err(usage("--check and --out cannot be combined"));
     }
     let files = collect_fmt_targets(path)?;
     if files.is_empty() {
         return Err("no .tive files to format".into());
     }
     if out_only && files.len() != 1 {
-        return Err("--out requires a single file".into());
+        return Err(usage("--out requires a single file"));
     }
     let mut dirty = 0usize;
     for file in &files {

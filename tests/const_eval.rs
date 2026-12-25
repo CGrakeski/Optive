@@ -204,7 +204,7 @@ const func total(xs) {
         if (item > 8) { break }
         sum = sum + item
     }
-    return sum + min(2, 9) + max(1, 3) + abs(-4) + len(range(3))
+    return sum + len((2, 9)) + int("6") + len(str(1234))
 }
 const RESULT = total((1, 2, 3, 10))
 RESULT

@@ -62,21 +62,36 @@ pub(super) fn enc_hex_decode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 pub(super) fn enc_url_encode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("url_encode", args, 1)?;
     let s = expect_text("url_encode", args, 0)?;
-    let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    Ok(Value::Text(out))
+    Ok(Value::Text(percent_encode(&s, false)))
 }
 
 pub(super) fn enc_url_decode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     expect_arity("url_decode", args, 1)?;
     let s = expect_text("url_decode", args, 0)?;
-    let bytes = s.as_bytes();
+    Ok(Value::Text(percent_decode(&s, false)?))
+}
+
+/// Shared RFC 3986 percent codec for `std.encoding.url_*` and `std.uri.*`.
+/// `query` is the only mode that treats `+` as a space; path-style decoding preserves it.
+pub(super) fn percent_encode(text: &str, query: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else if query && b == b' ' {
+            out.push('+');
+        } else {
+            out.push('%');
+            out.push(char::from(HEX[(b >> 4) as usize]));
+            out.push(char::from(HEX[(b & 15) as usize]));
+        }
+    }
+    out
+}
+
+pub(super) fn percent_decode(text: &str, query: bool) -> Result<String> {
+    let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -84,14 +99,14 @@ pub(super) fn enc_url_decode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         if b == b'%' {
             if i + 2 >= bytes.len() {
                 return Err(crate::error::RuntimeError::value_err(
-                    "url_decode: incomplete %XX escape",
+                    "incomplete percent escape",
                 ));
             }
             let hi = hex_val(bytes[i + 1])?;
             let lo = hex_val(bytes[i + 2])?;
             out.push((hi << 4) | lo);
             i += 3;
-        } else if b == b'+' {
+        } else if query && b == b'+' {
             out.push(b' ');
             i += 1;
         } else {
@@ -99,9 +114,8 @@ pub(super) fn enc_url_decode(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
             i += 1;
         }
     }
-    Ok(Value::Text(String::from_utf8(out).map_err(|e| {
-        crate::error::RuntimeError::value_err(format!("url_decode: {e}"))
-    })?))
+    String::from_utf8(out)
+        .map_err(|_| crate::error::RuntimeError::value_err("decoded URI is not UTF-8"))
 }
 
 pub(super) fn hex_val(b: u8) -> Result<u8> {
@@ -110,7 +124,7 @@ pub(super) fn hex_val(b: u8) -> Result<u8> {
         b'a'..=b'f' => Ok(b - b'a' + 10),
         b'A'..=b'F' => Ok(b - b'A' + 10),
         _ => Err(crate::error::RuntimeError::value_err(format!(
-            "url_decode: invalid hex digit '{}'",
+            "invalid percent escape: '{}'",
             b as char
         ))),
     }

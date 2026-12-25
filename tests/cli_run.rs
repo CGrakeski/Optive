@@ -448,14 +448,367 @@ fn build_exe_is_self_contained_and_runnable() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("42"));
 
-    // Flag-looking arguments belong to the packaged application, not Optive.
+    // Flag-looking arguments after `--` belong to the packaged application, not Optive.
     let output = Command::new(&executable)
+        .arg("--")
         .arg("--quiet")
         .current_dir(&root)
         .output()
         .expect("run standalone executable with flag-like argument");
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("--quiet"));
+}
+
+fn write_arg_echo_project(root: &std::path::Path, name: &str, script: &str) {
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Optive.toml"),
+        format!("[package]\nname = \"{name}\"\nentry = \"src/main.tive\"\n"),
+    )
+    .unwrap();
+    fs::write(root.join("src/main.tive"), script).unwrap();
+}
+
+#[test]
+fn run_dashdash_preserves_flag_like_script_args() {
+    let root = tempfile_project("run_dashdash_flags");
+    write_arg_echo_project(
+        &root,
+        "run_dashdash_flags",
+        "let a = std.os.args()\nprint(a[len(a) - 3])\nprint(a[len(a) - 2])\nprint(a[len(a) - 1])\n",
+    );
+
+    let (code, stdout, stderr) = run_optive(
+        &["run", "--", "--quiet", "--no-network", "--custom=y"],
+        &root,
+    );
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    assert!(lines.contains(&"--quiet"), "stdout={stdout}");
+    assert!(lines.contains(&"--no-network"), "stdout={stdout}");
+    assert!(lines.contains(&"--custom=y"), "stdout={stdout}");
+    assert!(
+        lines.iter().position(|l| *l == "--quiet").unwrap()
+            < lines.iter().position(|l| *l == "--custom=y").unwrap(),
+        "script args must keep their order: {stdout}"
+    );
+}
+
+#[test]
+fn quiet_after_dashdash_is_script_arg() {
+    let root = tempfile_project("quiet_after_dashdash");
+    write_arg_echo_project(
+        &root,
+        "quiet_after_dashdash",
+        "let a = std.os.args()\nprint(a[len(a) - 1])\n",
+    );
+
+    // `run -- --quiet`: --quiet is a script argument and must not silence status lines.
+    let (code, stdout, stderr) = run_optive(&["run", "--", "--quiet"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    assert!(stdout.contains("--quiet"), "stdout={stdout}");
+    assert!(
+        stderr.contains("Running"),
+        "post-'--' --quiet must not quiet the interpreter: {stderr}"
+    );
+
+    // `--quiet run -- --quiet`: the global flag quiets status lines, while the script
+    // still receives the flag-like argument after `--`.
+    let (code, stdout, stderr) = run_optive(&["--quiet", "run", "--", "--quiet"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    assert!(stdout.contains("--quiet"), "stdout={stdout}");
+    assert!(
+        !stderr.contains("Running"),
+        "pre-'--' --quiet should quiet status lines: {stderr}"
+    );
+}
+
+#[test]
+fn capability_flags_before_dashdash_apply_but_after_dashdash_are_script_args() {
+    let root = tempfile_project("run_caps_boundary");
+    let outside = root.parent().unwrap().join(format!(
+        "optive_run_caps_outside_{}.txt",
+        std::process::id()
+    ));
+    fs::write(&outside, "secret").unwrap();
+    let outside_text = outside.to_string_lossy().replace('\\', "/");
+    write_arg_echo_project(
+        &root,
+        "run_caps_boundary",
+        &format!(
+            "let a = std.os.args()\nlet t = std.fs.read_text(\"{outside_text}\")\nprint(\"outside=\" + t)\nprint(a[len(a) - 1])\n"
+        ),
+    );
+
+    // `--sandbox` before `--` applies to the interpreter.
+    let (code, stdout, stderr) = run_optive(&["run", "--sandbox", "--", "x"], &root);
+    assert_ne!(code, 0, "stdout={stdout}\nstderr={stderr}");
+    assert!(stderr.contains("sandbox"), "stderr={stderr}");
+    assert!(!stdout.contains("outside=secret"), "stdout={stdout}");
+
+    // `--sandbox` after `--` is a script argument and does not enable the sandbox.
+    let (code, stdout, stderr) = run_optive(&["run", "--", "--sandbox"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    assert!(stdout.contains("outside=secret"), "stdout={stdout}");
+    assert!(stdout.contains("--sandbox"), "stdout={stdout}");
+
+    let _ = fs::remove_file(&outside);
+}
+
+#[test]
+fn test_dashdash_passes_flag_like_args() {
+    let root = tempfile_project("test_dashdash_flags");
+    write_arg_echo_project(&root, "test_dashdash_flags", "print(1)\n");
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(
+        root.join("tests/args.tive"),
+        r#"
+use std.test.{ assert_eq }
+let a = std.os.args()
+assert_eq(a[len(a) - 2], "--quiet")
+assert_eq(a[len(a) - 1], "--no-network")
+"#,
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run_optive(&["test", "--", "--quiet", "--no-network"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    assert!(stdout.contains("test result: ok"), "stdout={stdout}");
+}
+
+#[test]
+fn subcommand_help_exits_zero_without_side_effects() {
+    let root = tempfile_project("subcommand_help");
+    let cases: &[&[&str]] = &[
+        &["run", "--help"],
+        &["up", "--help"],
+        &["new", "--help"],
+        &["init", "--help"],
+        &["build", "--help"],
+        &["add", "--help"],
+        &["search", "--help"],
+        &["remove", "--help"],
+        &["update", "--help"],
+        &["publish", "--help"],
+        &["cache", "--help"],
+        &["cache", "gc", "--help"],
+        &["deps", "--help"],
+        &["deps", "list", "--help"],
+        &["deps", "doctor", "--help"],
+        &["env", "--help"],
+        &["change", "--help"],
+        &["fmt", "--help"],
+        &["debug", "--help"],
+        &["test", "--help"],
+        &["check", "--help"],
+        &["index", "--help"],
+        &["index", "sync", "--help"],
+        &["index", "change", "--help"],
+        &["custom", "--help"],
+        &["repl", "--help"],
+        &["help"],
+        &["help", "build"],
+        &["help", "cache", "gc"],
+    ];
+    for args in cases {
+        let (code, stdout, stderr) = run_optive(args, &root);
+        assert_eq!(code, 0, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+        assert!(
+            stdout.contains("usage:") || stdout.contains("Optive"),
+            "args={args:?} stdout={stdout}"
+        );
+    }
+    for args in [&["lsp", "--help"][..], &["dap", "--help"][..]] {
+        let (code, stdout, stderr) =
+            run_optive_with_timeout(args, &root, std::time::Duration::from_secs(20))
+                .unwrap_or_else(|| panic!("{args:?} did not exit; --help must not start stdio"));
+        assert_eq!(code, 0, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+        assert!(stdout.contains("usage:"), "args={args:?} stdout={stdout}");
+    }
+    assert!(
+        !root.join("--help").exists(),
+        "`Optive new --help` must not create ./--help"
+    );
+    assert!(
+        !root.join("Optive.toml").exists(),
+        "help must not create project files"
+    );
+    let (_, via_help, _) = run_optive(&["help", "build"], &root);
+    let (_, via_flag, _) = run_optive(&["build", "--help"], &root);
+    assert_eq!(via_help, via_flag);
+}
+
+#[test]
+fn usage_errors_exit_2_and_update_missing_dependency_exits_1() {
+    let root = tempfile_project("usage_exit_codes");
+    write_arg_echo_project(&root, "usage_exit_codes", "print(1)\n");
+
+    let cases: &[&[&str]] = &[
+        &["add"],
+        &["deps", "--bogus"],
+        &["cache", "bogus"],
+        &["cache", "gc", "--bogus"],
+        &["update", "--bogus"],
+        &["deps", "doctor", "--bogus"],
+        &["run", "--frozen"],
+        &["build", "--bogus"],
+        &["new", "-x"],
+        &["test", "--bogus"],
+        &["change", "track_latest=maybe"],
+    ];
+    for args in cases {
+        let (code, stdout, stderr) = run_optive(args, &root);
+        assert_eq!(code, 2, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+    }
+
+    let (code, stdout, stderr) = run_optive(&["update", "nosuch"], &root);
+    assert_eq!(code, 1, "stdout={stdout}\nstderr={stderr}");
+    assert!(stderr.contains("nosuch"), "stderr={stderr}");
+    assert!(
+        stderr.contains("not found") || stderr.contains("not declared"),
+        "stderr={stderr}"
+    );
+    assert!(
+        !root.join("Optive.lock").exists(),
+        "failed `update nosuch` must not write Optive.lock"
+    );
+
+    let (code, stdout, stderr) = run_optive(&["deps"], &root);
+    assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
+}
+
+#[test]
+fn standalone_exe_honors_sandbox() {
+    let root = tempfile_project("standalone_sandbox");
+    let outside = root.parent().unwrap().join(format!(
+        "optive_standalone_sandbox_outside_{}.txt",
+        std::process::id()
+    ));
+    fs::write(&outside, "secret").unwrap();
+    let outside_text = outside.to_string_lossy().replace('\\', "/");
+    write_arg_echo_project(
+        &root,
+        "standalone_sandbox",
+        &format!(
+            "let a = std.os.args()\nlet t = std.fs.read_text(\"{outside_text}\")\nprint(\"outside=\" + t)\nprint(a[len(a) - 1])\n"
+        ),
+    );
+
+    let (code, stdout, stderr) = run_optive(&["build", "--exe"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    let name = if cfg!(windows) { "app.exe" } else { "app" };
+    let executable = root.join(".optive/build").join(name);
+    assert!(executable.is_file(), "missing {}", executable.display());
+
+    // `--sandbox` is an interpreter flag and applies to the embedded bundle.
+    let output = Command::new(&executable)
+        .arg("--sandbox")
+        .current_dir(&root)
+        .output()
+        .expect("run standalone executable with sandbox");
+    assert!(
+        !output.status.success(),
+        "standalone --sandbox must reject outside files; stdout={}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("sandbox"),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // `-- --sandbox` disables the sandbox flag and passes it to the script.
+    let output = Command::new(&executable)
+        .args(["--", "--sandbox"])
+        .current_dir(&root)
+        .output()
+        .expect("run standalone executable with dashdash");
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("outside=secret"), "stdout={stdout}");
+    assert!(stdout.contains("--sandbox"), "stdout={stdout}");
+
+    // `--allow-path DIR` is honored by the standalone executable too.
+    let parent = root.parent().unwrap().to_string_lossy().to_string();
+    let output = Command::new(&executable)
+        .args(["--sandbox", "--allow-path", &parent])
+        .current_dir(&root)
+        .output()
+        .expect("run standalone executable with allow-path");
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("outside=secret"),
+        "stdout={}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let _ = fs::remove_file(&outside);
+}
+
+#[test]
+fn standalone_exe_passes_args_after_dashdash_and_honors_quiet() {
+    let root = tempfile_project("standalone_args");
+    write_arg_echo_project(
+        &root,
+        "standalone_args",
+        "let a = std.os.args()\nprint(len(a))\nprint(a[len(a) - 1])\n",
+    );
+
+    let (code, stdout, stderr) = run_optive(&["build", "--exe"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    let name = if cfg!(windows) { "app.exe" } else { "app" };
+    let executable = root.join(".optive/build").join(name);
+
+    // `--quiet` before `--` silences the status line and is not passed to the script.
+    let output = Command::new(&executable)
+        .arg("--quiet")
+        .current_dir(&root)
+        .output()
+        .expect("run standalone executable with --quiet");
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stdout.lines().any(|line| line.trim() == "2"),
+        "stdout={stdout}"
+    );
+    assert!(!stdout.contains("--quiet"), "stdout={stdout}");
+    assert!(!stderr.contains("Running"), "stderr={stderr}");
+
+    // Flag-like arguments after `--` reach the script unchanged.
+    let output = Command::new(&executable)
+        .args(["--", "--quiet", "--custom=y", "--no-network"])
+        .current_dir(&root)
+        .output()
+        .expect("run standalone executable with script args");
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.lines().any(|line| line.trim() == "5"),
+        "stdout={stdout}"
+    );
+    assert!(stdout.contains("--no-network"), "stdout={stdout}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Running"),
+        "post-'--' --quiet must not silence status lines: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
@@ -1755,6 +2108,344 @@ entry = "src/main.tive"
     assert_eq!(code, 0, "stdout={stdout}\nstderr={stderr}");
 }
 
+#[test]
+fn python_option_requires_value_and_does_not_swallow_capability_flags() {
+    let root = tempfile_project("python_option_validation");
+    write_arg_echo_project(
+        &root,
+        "python_option_validation",
+        "print(std.os.getenv(\"OPTIVE_PYTHON\"))\n",
+    );
+
+    for args in [
+        &["run", "--python"][..],
+        &["run", "--python", "--sandbox"][..],
+        &["run", "--python", "--no-network"][..],
+        &["run", "--python="][..],
+        &["-c", "print(1)", "--python"][..],
+        &["-c", "print(1)", "--python", "--sandbox"][..],
+    ] {
+        let (code, stdout, stderr) = run_optive(args, &root);
+        assert_eq!(code, 2, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+        assert!(
+            stderr.contains("--python"),
+            "args={args:?}\nstderr={stderr}"
+        );
+    }
+
+    let (code, stdout, stderr) =
+        run_optive(&["run", "--python", "fake-python", "--no-network"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    assert!(stdout.contains("fake-python"), "stdout={stdout}");
+
+    let outside = root
+        .parent()
+        .unwrap()
+        .join(format!("optive_python_outside_{}.txt", std::process::id()));
+    fs::write(&outside, "secret").unwrap();
+    let outside_text = outside.to_string_lossy().replace('\\', "/");
+    write_arg_echo_project(
+        &root,
+        "python_option_validation",
+        &format!("print(std.fs.read_text(\"{outside_text}\"))\n"),
+    );
+    let (code, stdout, stderr) =
+        run_optive(&["run", "--python", "fake-python", "--sandbox"], &root);
+    assert_ne!(code, 0, "stdout={stdout}\nstderr={stderr}");
+    assert!(stderr.contains("sandbox"), "stderr={stderr}");
+    let _ = fs::remove_file(&outside);
+}
+
+#[test]
+fn custom_option_requires_value() {
+    let root = tempfile_project("custom_option_validation");
+    write_arg_echo_project(&root, "custom_option_validation", "print(1)\n");
+
+    for args in [
+        &["run", "--custom"][..],
+        &["run", "--custom", "--sandbox"][..],
+        &["run", "--custom", "--no-network"][..],
+        &["run", "--custom="][..],
+    ] {
+        let (code, stdout, stderr) = run_optive(args, &root);
+        assert_eq!(code, 2, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+        assert!(
+            stderr.contains("--custom"),
+            "args={args:?}\nstderr={stderr}"
+        );
+    }
+}
+
+#[test]
+fn capability_roots_normalize_dot_and_dotdot_components() {
+    let root = tempfile_project("capability_root_normalization");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("data.txt"), "normalized-root-ok").unwrap();
+    fs::write(
+        root.join("Optive.toml"),
+        "[package]\nname = \"capability_root_normalization\"\nentry = \"src/main.tive\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/main.tive"),
+        "print(std.fs.read_text(\"data.txt\"))\n",
+    )
+    .unwrap();
+
+    for args in [
+        &["run", "--sandbox=./src/.."][..],
+        &["run", "--allow-path", "./src/.."][..],
+        &["run", "--sandbox", "--allow-path", "./src/../src"][..],
+    ] {
+        let (code, stdout, stderr) = run_optive(args, &root);
+        assert_eq!(code, 0, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+        assert!(
+            stdout.contains("normalized-root-ok"),
+            "args={args:?}\nstdout={stdout}"
+        );
+    }
+
+    // 规范化只作用于可信策略根；脚本里的 '..' 操作路径仍由运行时拒绝。
+    fs::write(
+        root.join("src/main.tive"),
+        "print(std.fs.read_text(\"src/../data.txt\"))\n",
+    )
+    .unwrap();
+    let (code, stdout, stderr) = run_optive(&["run", "--sandbox"], &root);
+    assert_ne!(code, 0, "stdout={stdout}\nstderr={stderr}");
+    assert!(
+        stderr.contains("..") || stderr.contains("parent traversal"),
+        "stderr={stderr}"
+    );
+}
+
+#[test]
+fn jobs_forms_and_errors_are_consistent_between_build_and_test() {
+    let root = tempfile_project("jobs_option_parity");
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(
+        root.join("Optive.toml"),
+        "[package]\nname = \"jobs_option_parity\"\nentry = \"src/main.tive\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/main.tive"), "print(1)\n").unwrap();
+    fs::create_dir_all(root.join("tests")).unwrap();
+    fs::write(root.join("tests/smoke.tive"), "print(1)\n").unwrap();
+
+    for args in [
+        &["build", "--jobs=2"][..],
+        &["build", "--jobs", "2"][..],
+        &["test", "--jobs=2"][..],
+        &["test", "--jobs", "2"][..],
+    ] {
+        let (code, stdout, stderr) = run_optive(args, &root);
+        assert_eq!(code, 0, "args={args:?}\nstdout={stdout}\nstderr={stderr}");
+    }
+
+    for tail in [
+        &["--jobs"][..],
+        &["--jobs=0"][..],
+        &["--jobs", "0"][..],
+        &["--jobs", "abc"][..],
+        &["--jobs", "--clean"][..],
+    ] {
+        let mut build_args = vec!["build"];
+        build_args.extend_from_slice(tail);
+        let (build_code, build_out, build_err) = run_optive(&build_args, &root);
+        let mut test_args = vec!["test"];
+        test_args.extend_from_slice(tail);
+        let (test_code, test_out, test_err) = run_optive(&test_args, &root);
+        assert_eq!(
+            build_code, 2,
+            "build args={tail:?}\nstdout={build_out}\nstderr={build_err}"
+        );
+        assert_eq!(
+            test_code, 2,
+            "test args={tail:?}\nstdout={test_out}\nstderr={test_err}"
+        );
+        assert_eq!(build_err, test_err, "args={tail:?}");
+        assert!(
+            build_err.contains("--jobs"),
+            "args={tail:?}\nstderr={build_err}"
+        );
+    }
+}
+
+#[test]
+fn top_level_help_includes_global_flags_and_all_commands() {
+    let root = tempfile_project("help_top_level_complete");
+    let (code, stdout, stderr) = run_optive(&["--help"], &root);
+    assert_eq!(code, 0, "stderr={stderr}\nstdout={stdout}");
+    let version = format!("Optive {}", env!("CARGO_PKG_VERSION"));
+    for needle in [
+        version.as_str(),
+        "--color",
+        "--no-color",
+        "--custom",
+        "--python",
+        "--quiet",
+        "--trust-deps",
+        "Optive test",
+        "Optive debug",
+        "Optive dap",
+        "Optive init",
+        "Optive custom",
+        "Optive repl",
+        "index sync",
+        "index change",
+    ] {
+        assert!(
+            stdout.contains(needle),
+            "missing {needle:?} in top-level help:\n{stdout}"
+        );
+    }
+}
+
+#[test]
+fn runtime_subcommand_help_includes_python_and_shared_capabilities() {
+    let root = tempfile_project("help_runtime_caps");
+    let flags = [
+        "--quiet",
+        "--python",
+        "--sandbox",
+        "--no-network",
+        "--no-ffi",
+        "--allow-ffi",
+        "--allow-path",
+        "--trust-deps",
+        "--allow-dep-network",
+        "--allow-dep-env",
+        "--allow-dep-process",
+        "--allow-dep-ffi",
+    ];
+    for topic in ["run", "up", "debug", "test", "repl"] {
+        let (code, stdout, stderr) = run_optive(&[topic, "--help"], &root);
+        assert_eq!(code, 0, "{topic}: stderr={stderr}\nstdout={stdout}");
+        for flag in flags {
+            assert!(
+                stdout.contains(flag),
+                "{topic} --help missing {flag}:\n{stdout}"
+            );
+        }
+        let (_, via_help, _) = run_optive(&["help", topic], &root);
+        assert_eq!(
+            via_help, stdout,
+            "`help {topic}` and `{topic} --help` must match"
+        );
+    }
+    let (_, run_help, _) = run_optive(&["run", "--help"], &root);
+    let (_, up_help, _) = run_optive(&["up", "--help"], &root);
+    let run_caps: Vec<&str> = run_help
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("--") && flags.iter().any(|flag| line.contains(flag))
+        })
+        .collect();
+    let up_caps: Vec<&str> = up_help
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("--") && flags.iter().any(|flag| line.contains(flag))
+        })
+        .collect();
+    assert_eq!(
+        run_caps, up_caps,
+        "run/up must share the capability section"
+    );
+}
+
+#[test]
+fn debug_help_matches_interactive_help_and_lists_all_commands() {
+    let root = tempfile_project("help_debug_parity");
+    write_arg_echo_project(&root, "help_debug_parity", "print(1)\n");
+    let (code, help_out, help_err) = run_optive(&["debug", "--help"], &root);
+    assert_eq!(code, 0, "stderr={help_err}\nstdout={help_out}");
+    for needle in [
+        "help / h / ?",
+        "continue / c / cont",
+        "finish / out",
+        "step / s",
+        "stepi / si",
+        "next / n",
+        "break / b",
+        "delete / d / clear",
+        "backtrace / bt / where",
+        "frame [N]",
+        "print / p / eval",
+        "locals / globals",
+        "set name = expr",
+        "fibers",
+        "fiber all|main|N",
+        "list / l",
+        "disasm",
+        "quit / q / exit",
+    ] {
+        assert!(
+            help_out.contains(needle),
+            "debug --help missing {needle:?}:\n{help_out}"
+        );
+    }
+
+    let marker = "Debugger commands:";
+    let help_section = help_out
+        .split_once(marker)
+        .map(|(_, rest)| format!("{marker}{rest}"))
+        .unwrap_or_else(|| panic!("debug --help missing {marker:?}:\n{help_out}"));
+    let (code, interactive, stderr) =
+        run_optive_with_stdin(&["debug", "src/main.tive"], &root, "help\nquit\n");
+    assert_eq!(code, 0, "stdout={interactive}\nstderr={stderr}");
+    let start = interactive
+        .find(marker)
+        .unwrap_or_else(|| panic!("interactive help missing {marker:?}:\n{interactive}"));
+    let after = &interactive[start..];
+    let end = after.find("\n(dbg)").unwrap_or(after.len());
+    let interactive_section = after[..end].trim_end();
+    assert_eq!(
+        interactive_section,
+        help_section.trim_end(),
+        "debug --help and interactive help must match"
+    );
+}
+
 fn tempfile_project(name: &str) -> PathBuf {
     scratch("optive_test", name)
+}
+
+/// Run the Optive binary with a timeout so a broken stdio-server `--help` fails
+/// the test instead of hanging the suite.
+fn run_optive_with_timeout(
+    args: &[&str],
+    cwd: &std::path::Path,
+    timeout: std::time::Duration,
+) -> Option<(i32, String, String)> {
+    let home = cwd.join(".optive_home");
+    let _ = fs::create_dir_all(&home);
+    let mut child = Command::new(common::cli::optive_bin())
+        .args(args)
+        .current_dir(cwd)
+        .env("OPTIVE_HOME", &home)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let output = child.wait_with_output().ok()?;
+    Some((
+        output.status.code().unwrap_or(1),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
 }

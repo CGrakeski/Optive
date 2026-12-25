@@ -76,7 +76,8 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 - **API 元数据单一来源**：`api_registry.rs` 是内建与 `std` 签名的唯一来源，由运行时同步测试约束覆盖完整且无幽灵条目；
 - **semver 单一实现**：版本约束只在 `src/semver.rs`，CLI 与库都直接引用 `crate::semver`，不保留兼容壳模块；
 - **CLI 与库边界**：`src/lib.rs` 暴露解释器库供 embedding、Python crate 与集成测试使用；`src/cli/` 属于二进制侧，不进入 lib API；
-- **能力标志解析**集中在 `cli/caps.rs`，运行时检查集中在 `runtime/caps.rs`；
+- **能力标志解析**集中在 `cli/caps.rs`（共享长选项取值、正整数解析与策略根规范化），运行时检查集中在 `runtime/caps.rs`；Windows verbatim 前缀处理集中在 `paths.rs`；
+- **解析路径单一来源**：f-string 插值与 `input_status` 复用真实 `Lexer`；常量折叠与运行时共用 `value.rs` 的数值/比较/包含 helper；模块字符串导入、包入口校验与提交 ID 规范化分别集中在 `compiler/module_resolve.rs`、`cli/manifest.rs` 与 `cli/store.rs`；
 - **命令分发与执行分离**：`main.rs` 只负责入口、全局参数/能力解析、子命令分发与帮助；项目执行在 `cli/run_cmd.rs`，包命令在 `cli/package_cmd.rs`，构建参数在 `cli/build_options.rs`，共享状态输出在 `cli/status.rs`，交互循环在 `cli/repl.rs`。
 
 ## 扩展点
@@ -87,7 +88,7 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 | 增加内建全局函数 | `src/runtime/builtins.rs` + `src/api_registry.rs` + `tests/api_registry.rs` 同步 |
 | 增加字节码指令 | `src/compiler/opcode.rs`、`codegen.rs`、`runtime/vm.rs`、JIT lowering（如需可编译）+ 栈平衡/差分测试 |
 | 增加 LSP 能力 | `src/lsp/mod.rs` 与 `symbols.rs`/`workspace.rs`，复用 `api_registry` 与语义层 |
-| 增加 CLI 子命令 | `src/main.rs` 分发 + `src/cli/<module>.rs` + 帮助文案（`src/custom/keys.rs` 与中文定制包） |
+| 增加 CLI 子命令 | `src/main.rs` 分发 + `src/cli/<module>.rs` + 帮助文案（`src/cli/help.rs`；`src/custom/keys.rs` 仅保留定制消息 ID） |
 | 修改 JIT | `src/jit/{mod,ir,lower,codegen,runtime,values}.rs`，保持差分测试与 `OPTIVE_JIT=off` 语义一致 |
 | 修改 GC/调度器 | `src/runtime/{gc,scheduler,vm}.rs` 与对应回归测试组 |
 

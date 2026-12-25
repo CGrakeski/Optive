@@ -226,7 +226,7 @@ fn spawn_syncer(bar: &ProgressBar, step: &StepShared, alive: &Arc<AtomicBool>) {
 /// 去掉 URL 的尾部空白、结尾 `/` 与 `.git` 后缀。
 /// 仓库名提取与远端 key 比较都基于同一规范化结果。
 fn strip_url_suffix(url: &str) -> &str {
-    url.trim().trim_end_matches('/').trim_end_matches(".git")
+    super::store::strip_git_url_suffix(url)
 }
 
 pub fn repo_name_from_url(url: &str) -> Result<String, Box<dyn Error>> {
@@ -376,20 +376,13 @@ pub fn normalize_clone_source(url: &str) -> Result<String, Box<dyn Error>> {
 
 /// Windows `canonicalize` 会得到 `\\?\C:\...`，gix 会误当成 SCP URL；去掉此前缀。
 fn path_for_gix_local(path: &std::path::Path) -> String {
-    let mut s = path.to_string_lossy().into_owned();
-    // `\\?\UNC\server\share\...` → `\\server\share\...`；普通 `\\?\C:\...` → `C:\...`
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        if let Some(unc) = rest.strip_prefix("UNC\\") {
-            s = format!(r"\\{unc}");
-        } else {
-            s = rest.to_string();
-        }
-    }
+    let s = optive::paths::strip_windows_verbatim_str(&path.to_string_lossy()).into_owned();
     // 给 gix 用正斜杠的本地路径更稳（仍是本地 clone，不是 file URL）
     if cfg!(windows) {
-        s = s.replace('\\', "/");
+        s.replace('\\', "/")
+    } else {
+        s
     }
-    s
 }
 
 /// 强制克隆到目标目录（目标必须不存在、为空目录，或已被调用方清掉）。
@@ -454,19 +447,25 @@ pub fn origin_fetch_url(path: &std::path::Path) -> Option<String> {
 }
 
 fn remote_key(url: &str) -> String {
-    let t = strip_url_suffix(url);
+    let t = super::store::strip_git_url_suffix(url);
     if t.starts_with("file://") {
         if let Some(p) = file_url_to_path(t) {
             let p = p.canonicalize().unwrap_or(p);
-            return path_for_gix_local(&p).to_ascii_lowercase();
+            return path_for_gix_local(&p);
         }
+        return t.to_string();
     }
-    let as_path = std::path::PathBuf::from(t);
-    if as_path.exists() {
+    if t.starts_with("file:") {
+        return t.to_string();
+    }
+    // file:// 与本地路径保留大小写（大小写敏感文件系统上 `/Home/Dep` ≠ `/home/Dep`）。
+    if !t.contains("://") && !t.starts_with("git@") {
+        let as_path = std::path::PathBuf::from(t);
         let p = as_path.canonicalize().unwrap_or(as_path);
-        return path_for_gix_local(&p).to_ascii_lowercase();
+        return path_for_gix_local(&p);
     }
-    t.to_ascii_lowercase()
+    // 网络 / scp-like：与 CAS 使用同一套网络 URL 规范化。
+    super::store::normalize_git_url(t)
 }
 
 /// 两个 git 远程是否指向同一处（忽略 `.git` 后缀、file URL vs 本地路径）。
@@ -1298,5 +1297,28 @@ mod tests {
             "must not dump gix rev-parse errors:\n{err}"
         );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn remote_key_preserves_case_for_file_and_local_paths() {
+        assert!(!git_remotes_equivalent(
+            "file:///Home/Dep",
+            "file:///home/dep"
+        ));
+        assert!(!git_remotes_equivalent("/Home/Dep", "/home/dep"));
+        assert!(git_remotes_equivalent("file:///Home/Dep", "/Home/Dep"));
+        assert!(git_remotes_equivalent("file:///Home/Dep.git/", "/Home/Dep"));
+    }
+
+    #[test]
+    fn remote_key_normalizes_network_urls_like_store() {
+        assert!(git_remotes_equivalent(
+            "https://Example.com/Foo.git///",
+            "https://example.com/foo"
+        ));
+        assert!(git_remotes_equivalent(
+            "https://example.com/foo.git.git",
+            "https://example.com/foo"
+        ));
     }
 }

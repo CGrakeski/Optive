@@ -1,6 +1,6 @@
 # 命令行手册
 
-`Optive --help` 是当前二进制的权威参数列表。本页按任务整理常用命令与约定；带 `[path]` 的命令通常可省略路径，CLI 会从当前目录向上查找 `Optive.toml`。
+`Optive --help` 是当前二进制的权威参数列表；每个子命令也支持 `Optive <command> --help`（或 `Optive help <command>`），不会触发真实操作。本页按任务整理常用命令与约定；带 `[path]` 的命令通常可省略路径，CLI 会从当前目录向上查找 `Optive.toml`。
 
 ## 运行代码
 
@@ -13,7 +13,7 @@
 | `Optive run [path] [-- args...]` | 确保依赖符合 `Optive.lock`，然后运行项目入口或 `.tivb` Bundle |
 | `Optive up [path] [-- args...]` | 先更新依赖与锁文件，再运行入口 |
 
-`run` / `up` 的 `--` 之后参数作为脚本 `argv` 传入。脚本入口相对路径由 `[package].entry` 决定，默认依次查找 `src/main.tive` 与 `main.tive`。
+`run` / `up` 的 `--` 之后参数**原样**作为脚本 `argv` 传入，即使它们看起来像 Optive 选项（例如 `Optive run -- --quiet --no-network`）；`--` 之前才是解释器参数与能力标志。脚本入口相对路径由 `[package].entry` 决定，默认依次查找 `src/main.tive` 与 `main.tive`。
 
 ## 创建与管理项目
 
@@ -23,7 +23,7 @@
 | `Optive init` | 在当前空目录初始化，以目录名作为包名 |
 | `Optive fmt [path] [--check] [-o\|--out]` | 格式化单个文件或整个项目；`-o` 输出到 stdout |
 | `Optive check [path] [options]` | 项目静态分析（不启动完整执行） |
-| `Optive test [path] [options]` | 运行项目测试；支持 `--cover`、`--filter P`、`--jobs N`、`--junit F`、`--lcov F`、`--cobertura F`、`--cover-min N` |
+| `Optive test [path] [options]` | 运行项目测试；支持 `--cover`、`--filter P`、`--jobs N`（或 `--jobs=N`）、`--junit F`、`--lcov F`、`--cobertura F`、`--cover-min N` |
 | `Optive build [path] [options]` | 构建项目，详见下文 |
 | `Optive debug [file\|path]` | 调试脚本或项目入口 |
 | `Optive publish <version>` | 给 HEAD 打 `vX.Y.Z` 标签，可选推送 |
@@ -39,7 +39,7 @@
 | `--target TARGET` | 传给 Cargo 的目标三元组或自定义 target JSON |
 | `--output PATH` | 指定输出路径 |
 | `--all-modules` | 构建所有模块（默认从入口可达模块） |
-| `--jobs N` | 并行构建任务数 |
+| `--jobs N` / `--jobs=N` | 并行构建任务数 |
 | `--emit bytecode\|interface\|all` | 输出 `.tivc` 字节码或 `.tivi` 模块接口等中间产物 |
 
 ## 依赖与包索引

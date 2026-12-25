@@ -115,11 +115,23 @@ codepoints("ab")
 }
 
 #[test]
-fn intern_not_exported() {
+fn private_not_exported() {
     run_err(
         r#"
 use "tests/import_fixtures/sample.tive".{ hidden }
 hidden
+"#,
+    );
+    run_err(
+        r#"
+import "tests/import_fixtures/module_internal_global.tive" as m
+m.PREFIX
+"#,
+    );
+    run_err(
+        r#"
+import "tests/import_fixtures/module_internal_global.tive" as m
+m.via_let("abc")
 "#,
     );
 }

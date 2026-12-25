@@ -8,6 +8,8 @@ use crate::ast::{
 };
 use crate::type_registry;
 
+use super::type_names::{literal_type_name, type_ann_name, types_compatible};
+
 use crate::api_registry::{
     builtin_arity, known_std_export, known_std_module, split_std_spec, std_arity, std_module,
     std_root_item, StdRootItem, BUILTINS, BUILTIN_KEYWORDS, PREDEFINED_GLOBALS,
@@ -114,7 +116,7 @@ impl Cx {
                     required: param.default_expr.is_none(),
                     hard_type: param
                         .type_strong
-                        .then(|| param.type_expr.as_ref().and_then(type_name))
+                        .then(|| param.type_expr.as_ref().and_then(type_ann_name))
                         .flatten(),
                 })
                 .collect(),
@@ -323,7 +325,7 @@ fn walk_stmt(st: &LocatedStmt, cx: &mut Cx) {
             }
             cx.define_user(name.clone());
             let known = if *type_strong {
-                type_expr.as_ref().and_then(type_name)
+                type_expr.as_ref().and_then(type_ann_name)
             } else if !*is_var {
                 init.as_ref().and_then(|expr| expr_type_name(expr, cx))
             } else {
@@ -369,7 +371,7 @@ fn walk_stmt(st: &LocatedStmt, cx: &mut Cx) {
                     cx.define_user(name);
                 }
                 if p.type_strong {
-                    cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_name));
+                    cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_ann_name));
                 }
                 if let Some(t) = &p.type_expr {
                     walk_expr(t, cx);
@@ -401,7 +403,7 @@ fn walk_stmt(st: &LocatedStmt, cx: &mut Cx) {
                         cx.define_user(name);
                     }
                     if p.type_strong {
-                        cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_name));
+                        cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_ann_name));
                     }
                     if let Some(t) = &p.type_expr {
                         walk_expr(t, cx);
@@ -450,7 +452,7 @@ fn walk_stmt(st: &LocatedStmt, cx: &mut Cx) {
                         cx.define_user(name);
                     }
                     if p.type_strong {
-                        cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_name));
+                        cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_ann_name));
                     }
                     if let Some(t) = &p.type_expr {
                         walk_expr(t, cx);
@@ -480,7 +482,7 @@ fn walk_stmt(st: &LocatedStmt, cx: &mut Cx) {
                         cx.define_user(name);
                     }
                     if p.type_strong {
-                        cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_name));
+                        cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_ann_name));
                     }
                 }
                 walk_block(&m.body, cx);
@@ -739,7 +741,7 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
                     cx.define_user(name);
                 }
                 if p.type_strong {
-                    cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_name));
+                    cx.define_known_type(&p.name, p.type_expr.as_ref().and_then(type_ann_name));
                 }
                 if let Some(t) = &p.type_expr {
                     walk_expr(t, cx);
@@ -1218,45 +1220,15 @@ fn check_hard_argument(
     }
 }
 
-fn type_name(expr: &Expr) -> Option<String> {
-    match &expr.kind {
-        ExprKind::Var(name) => Some(name.clone()),
-        _ => None,
-    }
-}
-
-fn literal_type_name(expr: &Expr) -> Option<&'static str> {
-    match &expr.kind {
-        ExprKind::Number(_) => Some("num"),
-        ExprKind::String(_) | ExprKind::FString(_) => Some("text"),
-        ExprKind::Bool(_) => Some("bool"),
-        ExprKind::None => Some("nonetype"),
-        ExprKind::Bytes(_) => Some("bytes"),
-        ExprKind::List(_) => Some("list"),
-        ExprKind::Dict(_) => Some("dict"),
-        ExprKind::Set(_) => Some("set"),
-        ExprKind::Tuple(_) => Some("tuple"),
-        _ => None,
-    }
-}
-
 fn expr_type_name(expr: &Expr, cx: &Cx) -> Option<String> {
     if let Some(literal) = literal_type_name(expr) {
         return Some(literal.to_string());
     }
     match &expr.kind {
         ExprKind::Var(name) => cx.known_type(name).map(str::to_string),
-        ExprKind::TypeConvert { type_expr, .. } => type_name(type_expr),
+        ExprKind::TypeConvert { type_expr, .. } => type_ann_name(type_expr),
         _ => None,
     }
-}
-
-fn types_compatible(expected: &str, actual: &str) -> bool {
-    expected == actual
-        || matches!(
-            (expected, actual),
-            ("none", "nonetype") | ("nonetype", "none")
-        )
 }
 
 fn emit_arity(

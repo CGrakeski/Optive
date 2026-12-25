@@ -1,6 +1,6 @@
 // 图书管理核心库 — 可被 import "book-system/lib/library.tive" 引用
 
-intern struct Book {
+struct Book {
     var id
     var title
     var author
@@ -13,14 +13,14 @@ intern struct Book {
     var borrow_count
 }
 
-intern struct Loan {
+struct Loan {
     var id
     var book_id
     var book_title
     var reader
 }
 
-intern func text_contains(s, sub) {
+func text_contains(s, sub) {
     let n = len(sub)
     if (n == 0) { return true }
     let m = len(s)
@@ -33,11 +33,11 @@ intern func text_contains(s, sub) {
     return false
 }
 
-intern func text_lower(s) {
+func text_lower(s) {
     return s.lower()
 }
 
-intern func book_matches(b, keyword) {
+func book_matches(b, keyword) {
     if (keyword == "") { return true }
     let k = text_lower(keyword)
     if (text_contains(text_lower(b.title), k)) { return true }
@@ -48,18 +48,18 @@ intern func book_matches(b, keyword) {
     return false
 }
 
-intern func category_matches(b, category) {
+func category_matches(b, category) {
     if (category == "") { return true }
     return text_lower(b.category) == text_lower(category)
 }
 
-intern func swap_books(books, i, j) {
+func swap_books(books, i, j) {
     let tmp = books[i]
     books[i] = books[j]
     books[j] = tmp
 }
 
-intern func sort_books_by_title(books) {
+func sort_books_by_title(books) {
     let n = len(books)
     let i = 0
     while (i < n) {
@@ -75,12 +75,12 @@ intern func sort_books_by_title(books) {
     return books
 }
 
-intern func normalize_category(c) {
+func normalize_category(c) {
     if (c == "") { return "(未分类)" }
     return c
 }
 
-intern struct Library {
+struct Library {
     var books
     var next_id
     var active_loans

@@ -916,8 +916,8 @@ impl Generator {
     }
 
     fn maybe_register_export(&mut self, visibility: Visibility, name: &str, top_level: bool) {
-        // 历史语义：无修饰符与 `export` 均注册为导出；仅 `intern` 不导出。
-        if top_level && visibility != Visibility::Internal {
+        // 默认私有：只有显式 `export` 的顶层声明才注册为模块导出。
+        if top_level && visibility == Visibility::Exported {
             self.codegen
                 .emit(Instruction::RegisterExport(name.to_string()));
         }

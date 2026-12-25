@@ -53,8 +53,7 @@ pub fn install_globals(vm: &mut Vm) {
         ),
         ("__cancel_flag__", builtin_cancel_flag),
         ("__with_exit__", builtin_with_exit),
-        ("is_a", builtin_is_a),
-        ("isinstanceof", builtin_is_a),
+        ("isinstance", builtin_is_a),
         ("hash", builtin_hash),
         ("copy", builtin_copy),
         ("deepcopy", builtin_deepcopy),
@@ -440,7 +439,7 @@ fn builtin_ensure_dispatch(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 fn builtin_convert(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(crate::error::RuntimeError::type_err(
-            "convert requires 2 arguments",
+            "convert expects 2 arguments: convert(T, x)",
         ));
     }
     vm.convert_type(args[0].clone(), args[1].clone())
@@ -502,7 +501,7 @@ fn builtin_with_exit(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 fn builtin_is_a(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if args.len() != 2 {
         return Err(crate::error::RuntimeError::type_err(
-            "is_a requires 2 arguments",
+            "isinstance expects 2 arguments",
         ));
     }
     let ok = match &args[1] {
@@ -513,7 +512,7 @@ fn builtin_is_a(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         }
         _ => {
             return Err(crate::error::RuntimeError::type_err(
-                "is_a expects type handle or TypeSpec",
+                "isinstance expects type handle or TypeSpec",
             ))
         }
     };
@@ -732,36 +731,7 @@ fn builtin_int(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
             "int requires 1 argument",
         ));
     }
-    match &args[0] {
-        Value::Num(n) => {
-            if let Some(i) = n.to_i64() {
-                return Ok(Value::Num(Num::small(i)));
-            }
-            if let Num::Int(n) = n {
-                return Ok(Value::Num(Num::Int(n.clone())));
-            }
-            if let Num::Rat(r) = n {
-                // 向零截断（Python int() 语义）：BigInt 除法本身向零取整，
-                // 分母恒为正，numer/denom 即截断结果。
-                return Ok(Value::Num(Num::from_bigint(r.numer() / r.denom())));
-            }
-            unreachable!("Num is exhausted above")
-        }
-        Value::Text(s) => {
-            let n: num_bigint::BigInt = s.trim().parse().map_err(|_| {
-                crate::error::RuntimeError::value_err(format!(
-                    "int: invalid number text: {}",
-                    s.trim()
-                ))
-            })?;
-            Ok(Value::Num(Num::from_bigint(n)))
-        }
-        Value::Bool(b) => Ok(Value::Num(Num::Small(i64::from(*b)))),
-        other => Err(crate::error::RuntimeError::type_err(format!(
-            "int not supported for {}",
-            other.type_name()
-        ))),
-    }
+    crate::value::int_value(&args[0])
 }
 
 fn builtin_dict_ctor(_vm: &mut Vm, args: &[Value]) -> Result<Value> {

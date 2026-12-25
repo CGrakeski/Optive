@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::cli::error::usage;
 use crate::cli::manifest::find_project;
 use optive::custom::{
     self, build_active_from_ids, custom_dir, list_installed_ids, load_pack_dir, load_pack_staging,
@@ -19,12 +20,22 @@ pub fn run(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     match args[0].as_str() {
-        "show" => cmd_show(),
-        "all" => cmd_all(),
+        "show" => {
+            if args.len() != 1 {
+                return Err(usage("usage: Optive custom show"));
+            }
+            cmd_show();
+        }
+        "all" => {
+            if args.len() != 1 {
+                return Err(usage("usage: Optive custom all"));
+            }
+            cmd_all();
+        }
         "use" => cmd_use(&args[1..])?,
         "add" => cmd_add(&args[1..])?,
         "-h" | "--help" | "help" => print_custom_help(),
-        other => return Err(format!("unknown custom subcommand `{other}`").into()),
+        other => return Err(usage(format!("unknown custom subcommand `{other}`"))),
     }
     Ok(())
 }
@@ -107,14 +118,16 @@ fn cmd_use(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     for a in args {
         if a == "--global" {
             global = true;
+        } else if a.starts_with('-') {
+            return Err(usage(format!("unknown custom use option: {a}")));
         } else if ids_raw.is_none() {
             ids_raw = Some(a.as_str());
         } else {
-            return Err("usage: Optive custom use <a,b> [--global]".into());
+            return Err(usage("usage: Optive custom use <a,b> [--global]"));
         }
     }
     let Some(raw) = ids_raw else {
-        return Err("usage: Optive custom use <a,b> [--global]".into());
+        return Err(usage("usage: Optive custom use <a,b> [--global]"));
     };
     let ids = parse_use_list(raw);
     for id in &ids {
@@ -147,7 +160,10 @@ fn cmd_use(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn cmd_add(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let url = args.first().ok_or("usage: Optive custom add <git-url>")?;
+    if args.len() != 1 || args[0].starts_with('-') {
+        return Err(usage("usage: Optive custom add <git-url>"));
+    }
+    let url = &args[0];
     std::fs::create_dir_all(custom_dir())?;
     let tmp = custom_dir().join(".tmp-add");
     let _ = std::fs::remove_dir_all(&tmp);

@@ -73,7 +73,7 @@ pub struct Symbol {
     pub imported_from: Option<(String, String)>,
     /// `import spec` 绑定的模块路径
     pub module_spec: Option<String>,
-    /// 顶层且非 `intern`：可被其他文件 `import` / `use`
+    /// 顶层且带 `export`：可被其他文件 `import` / `use`
     pub exported: bool,
 }
 
@@ -445,7 +445,7 @@ fn last_sym(idx: &mut FileIndex) -> Option<&mut Symbol> {
 }
 
 fn mark_export(idx: &mut FileIndex, vis: Visibility) {
-    if vis != Visibility::Internal {
+    if vis == Visibility::Exported {
         if let Some(s) = last_sym(idx) {
             s.exported = true;
         }

@@ -8,6 +8,44 @@ use std::path::{Path, PathBuf};
 /// Top-level names that are never user source modules.
 pub const BUILTIN_MODULE_ROOTS: &[&str] = &["std"];
 
+/// Classification of a quoted `import` / `use` module specifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StringModuleSpec {
+    /// Package/module path such as `greeter` or `example-proj.src.lib`,
+    /// split into dot-separated package/module segments.
+    Package(Vec<String>),
+    /// Relative file path such as `./helper.tive`, `src/helper` or `helper.tive`.
+    File,
+}
+
+/// Classify a string module specifier and split package segments.
+///
+/// The runtime and the builder must share this single classification so
+/// `import "greeter"` resolves to the same module under `run` and `build`.
+#[must_use]
+pub fn classify_string_module(path: &str) -> StringModuleSpec {
+    let p = path.trim();
+    if p.is_empty()
+        || p.starts_with("./")
+        || p.starts_with("../")
+        || p.contains('/')
+        || p.contains('\\')
+        || p.ends_with(".tive")
+    {
+        return StringModuleSpec::File;
+    }
+    let parts: Vec<String> = p
+        .split('.')
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect();
+    if parts.is_empty() {
+        StringModuleSpec::File
+    } else {
+        StringModuleSpec::Package(parts)
+    }
+}
+
 #[must_use]
 pub fn is_builtin_root(name: &str) -> bool {
     BUILTIN_MODULE_ROOTS.contains(&name)
@@ -42,23 +80,22 @@ pub fn package_module_candidates(root: &Path, parts: &[&str]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Declared `[package].entry`, then `src/main.tive`, `main.tive`, `{logical}.tive`.
+/// Declared `[package].entry` only when declared; otherwise
+/// `src/main.tive`, `main.tive`, `{logical}.tive`.
 #[must_use]
 pub fn package_entry_candidates(
     root: &Path,
     logical: &str,
     declared_entry: Option<&str>,
 ) -> Vec<PathBuf> {
-    let mut paths = Vec::new();
     if let Some(entry) = declared_entry {
-        paths.push(root.join(entry));
+        return vec![root.join(entry)];
     }
-    paths.extend([
+    vec![
         root.join("src/main.tive"),
         root.join("main.tive"),
         root.join(format!("{logical}.tive")),
-    ]);
-    paths
+    ]
 }
 
 pub fn declared_package_entry(manifest_text: &str) -> Result<Option<String>, String> {
@@ -78,7 +115,8 @@ pub fn declared_package_entry(manifest_text: &str) -> Result<Option<String>, Str
     Ok(Some(entry.to_string()))
 }
 
-fn validate_package_entry(entry: &str) -> Result<(), String> {
+/// Validate `[package].entry` as a portable relative path inside the package.
+pub fn validate_package_entry(entry: &str) -> Result<(), String> {
     use std::path::Component;
 
     if entry.is_empty() || entry.contains('\0') {
@@ -211,5 +249,73 @@ mod tests {
     fn package_entry_rejects_non_string_values() {
         let error = declared_package_entry("[package]\nentry = 42\n").unwrap_err();
         assert!(error.contains("expected a string"));
+    }
+
+    #[test]
+    fn package_entry_candidates_never_fall_back_when_declared() {
+        let root = Path::new("/proj");
+        assert_eq!(
+            package_entry_candidates(root, "demo", Some("src/custom.tive")),
+            vec![root.join("src/custom.tive")]
+        );
+        let located = locate_package_entry(root, "demo", Some("missing.tive"), |path| {
+            Ok::<_, String>(path == root.join("src/main.tive"))
+        })
+        .unwrap();
+        assert_eq!(located, None);
+    }
+
+    #[test]
+    fn validate_package_entry_rejects_cross_platform_escapes() {
+        for entry in [
+            "",
+            "../outside.tive",
+            "..\\outside.tive",
+            "src/../../outside.tive",
+            "/outside.tive",
+            "\\outside.tive",
+            "C:\\outside.tive",
+            "C:outside.tive",
+            "\\\\server\\share\\main.tive",
+            "src/\0main.tive",
+        ] {
+            assert!(
+                validate_package_entry(entry).is_err(),
+                "unsafe entry was accepted: {entry:?}"
+            );
+        }
+        for entry in ["src/main.tive", "main.tive", "src/lib/mod.tive"] {
+            assert!(
+                validate_package_entry(entry).is_ok(),
+                "safe entry was rejected: {entry:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn string_module_specs_are_classified_consistently() {
+        assert_eq!(
+            classify_string_module("greeter"),
+            StringModuleSpec::Package(vec!["greeter".to_string()])
+        );
+        assert_eq!(
+            classify_string_module("example-proj.src.lib"),
+            StringModuleSpec::Package(vec![
+                "example-proj".to_string(),
+                "src".to_string(),
+                "lib".to_string()
+            ])
+        );
+        for file in [
+            "./helper.tive",
+            "../helper.tive",
+            "src/helper.tive",
+            "src\\helper.tive",
+            "helper.tive",
+            "src/helper",
+            "",
+        ] {
+            assert_eq!(classify_string_module(file), StringModuleSpec::File);
+        }
     }
 }
