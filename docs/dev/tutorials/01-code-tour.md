@@ -80,7 +80,7 @@ pub fn parse_program(source: &str) -> std::result::Result<ast::Program, ParseErr
 }
 ```
 
-`src/frontend/parser.rs` 中：
+`src/frontend/parser.rs` 保留 `Parser` 与公共入口，声明/语句/表达式/模式解析分别在同名目录的 `declarations.rs`、`statements.rs`、`expressions.rs`、`patterns.rs` 中：
 
 - `Parser::parse` 先调用 `Parser::lex`（内部使用 `Lexer::new_at`，把词法错误包装成 `ParseError`），再循环 `parse_stmt`，直到 `TokenKind::End`。语句之间必须由换行分隔，否则报 “unexpected token; statements must be separated by a newline”。
 - 另有 `Parser::parse_tokens`（供 `std.tokens.parse` 与 bind 的 token 路径使用）、`Parser::parse_expr_from_source` / `parse_expr_at_source`（解析单个表达式，后者传入绝对起点以正确报告 f-string 内位置）。
@@ -165,7 +165,7 @@ vm.run()
 4. 若 `bc_cache::should_use(file)` 且 `!vm.caps.fs_restricted()`，按 `bytecode_cache_version()`、文件名、源码、依赖 id 与 const imports 指纹计算 key，尝试读 `<cache_dir>/<key>.tivc`；命中则直接用缓存，否则调用 `Generator::new().compile_with_const_imports(&program, imports)` 并尝试写缓存（第 04 章展开）；
 5. `diagnostics::attach_function_sources` 给每个函数挂上源码与文件名，`coverage::note_compiled` 更新覆盖率。
 
-核心代码生成器在 `src/compiler/codegen.rs`：
+核心代码生成器在 `src/compiler/codegen.rs`（`statements`、`expressions`、`functions`、`match_patterns`、`concurrency` 子模块分别处理对应语法）：
 
 - `Generator` 持有 `codegen: Codegen`、`program: CompiledProgram`、局部槽映射 `local_slots`、`captured_names`、当前函数名、常量上下文等状态。
 - `compile_with_const_imports`：展开宏 → `function_descriptors::lower_program_with_imports` → `ConstContext::build_with_imports` → `compile_prepared`。
@@ -217,7 +217,7 @@ Ret
 
 ### 第 5 步：VM —— 装载、校验与执行
 
-VM 在 `src/runtime/vm.rs`。`Vm` 是一个很大的结构体，核心执行相关字段有 `code: Arc<Vec<Instruction>>`、`hot_ops`/`hot_args`、`pc`、`stack`/`stack_sp`、`globals`、`func_stack`、`func_frames`、`functions`、`script_global_names`/`script_globals`、`jit: JitVmState`、`gc: SharedGc`、`caps: Capabilities`、`metrics` 等（源码注释明确说明 `Vm` 是**非稳定实现细节**，嵌入宿主应使用 `crate::embed`）。
+VM 核心类型与入口在 `src/runtime/vm.rs`，执行循环、热点快路径、调用、并发和 JIT 集成分别在 `src/runtime/vm/{execute,hot,calls,concurrency,jit,...}.rs`。`Vm` 是一个很大的结构体，核心执行相关字段有 `code: Arc<Vec<Instruction>>`、`hot_ops`/`hot_args`、`pc`、`stack`/`stack_sp`、`globals`、`func_stack`、`func_frames`、`functions`、`script_global_names`/`script_globals`、`jit: JitVmState`、`gc: SharedGc`、`caps: Capabilities`、`metrics` 等（源码注释明确说明 `Vm` 是**非稳定实现细节**，嵌入宿主应使用 `crate::embed`）。
 
 **装载** `Vm::load_program(&mut self, program)`：
 
@@ -310,7 +310,7 @@ cargo run --locked --bin Optive -- -c "std.test.assert_eq(1 + 2 * 3, 7)"
 2. 在 `tests/parser.rs` 之外写一个临时示例（不提交）或直接阅读 `parse_func_decl`：给 `add` 加上 `-> num` 返回注解，观察 AST 的 `FuncDecl.return_type` 与 `return_strong` 分别是什么。
 3. 给示例脚本加入一个未定义名字（例如 `assert_eq(add(2, 3), missing_name)`）：分别运行 `Optive check` 与直接运行，比较静态诊断和运行时错误的位置、文案与退出码。
 4. 把 `func add(a, b) { a + b }` 改成显式 `return a + b`，运行 `cargo test --locked --test conformance conformance_fixtures_run`；再想想 `tests/vm_functions.rs` 里哪两个测试分别锁住了“隐式返回”和“显式返回”。
-5. 在 `src/compiler/codegen.rs` 搜索 `Stmt::Use` 与 `ExprKind::Call`，对照本章的示意字节码，说明为什么实际指令顺序可能不同（提示：`specialize_instructions`、`peephole_fuse`、`attach_compile_global_envs`）。
+5. 在 `src/compiler/codegen/` 搜索 `Stmt::Use` 与 `ExprKind::Call`，对照本章的示意字节码，说明为什么实际指令顺序可能不同（提示：`specialize_instructions`、`peephole_fuse`、`attach_compile_global_envs`）。
 
 ## 延伸阅读
 

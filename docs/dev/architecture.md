@@ -6,11 +6,11 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/frontend/` | 词法分析、解析器、AST、诊断错误、格式化、字符串字面量、访问器与函数描述符 |
-| `src/semantic/` | 名称解析、静态检查与诊断元数据（`names.rs` 与 `mod.rs`） |
-| `src/compiler/` | 字节码生成与指令定义；常量求值/导入/宏展开；自由变量、栈效应、单态化、协议、热代码识别；字节码缓存 `.tivc`、模块接口 `.tivi`、Bundle `.tivb` 与独立可执行封装 |
-| `src/runtime/` | 虚拟机与运行时：`vm.rs`、值系统、类型注册表、GC、调度器与并发、模块加载、能力控制、异常/traceback、FFI、Python、覆盖率、指标与调试辅助 |
-| `src/stdlib/` | 标准库原生实现与内嵌 `.tive` 模块源码（`macros.tive`、`http_service.tive`） |
+| `src/frontend/` | 词法分析、解析器、AST、诊断错误、格式化、字符串字面量、访问器与函数描述符；`parser.rs` 负责入口与游标，`parser/{declarations,statements,expressions,patterns}.rs` 按语法领域拆分 |
+| `src/semantic/` | 名称解析、静态检查与诊断元数据；`mod.rs` 保留公共分析与 `variant/immutable/control_flow/unused/unreachable/extra/type_names` 等领域检查模块 |
+| `src/compiler/` | 字节码生成与指令定义；`codegen.rs` 保留 `Generator` 与编译入口，`codegen/{statements,expressions,functions,match_patterns,concurrency}.rs` 分领域生成；常量求值/导入/宏展开；自由变量、栈效应、单态化、协议、热代码识别；字节码缓存 `.tivc`、模块接口 `.tivi`、Bundle `.tivb` 与独立可执行封装 |
+| `src/runtime/` | 虚拟机与运行时：`vm.rs` 保留核心状态/构造/装载/GC，`vm/{jit,hot,execute,calls,iter,concurrency,debug,support,validate}.rs` 按执行职责拆分；`value.rs` 保留 `Value`/`Num` 与对象定义，`value/{num,objects,ops,iter,hash}.rs` 分领域实现；`type_registry.rs` 与 `runtime_ast.rs` 也各有 `forms/primitive/coercion/magic` 与 `convert/eval/compose/ops` 子模块；另有 GC、调度器、模块加载、能力控制、异常/traceback、FFI、Python、覆盖率、指标与调试辅助 |
+| `src/stdlib/` | `mod.rs` 只做模块声明、共享 helper 与 `build_std_module()` 装配；具体原语分在 `path/fs/async_rt/typing/decos/functional/regex/hash/exceptions/csv/xml/debug/tokens_ast.rs` 等文件，内嵌 `.tive` 模块源码保留在此目录 |
 | `src/jit/` | JIT 配置与热点状态机、IR、lowering、Cranelift 后端、运行时入口与值表示 |
 | `src/api_registry.rs` | 公开运行时 API 元数据（内建、`std` 导出、签名、文档、补全片段）；LSP、语义检查与 API 参考生成共用 |
 | `src/lsp/` | 语言服务器：诊断、补全、悬停、定义、引用、重命名、语义高亮与 code action |
@@ -21,6 +21,41 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 | `src/rpc.rs`、`src/paths.rs`、`src/semver.rs`、`src/versions.rs` | JSON-RPC 读写、包/模块路径工具、版本约束解析、内部格式版本常量 |
 | `src/bin/` | 维护者工具二进制：API 参考生成、fuzz 种子生成、GC 基准/模式对照与性能分析负载 |
 | `src/main.rs` | CLI 入口、参数/能力解析、命令分发；交互式 REPL 在 `src/cli/repl.rs` |
+
+### 大模块内部地图
+
+#### `src/runtime/vm/`
+
+| 文件 | 职责 |
+| --- | --- |
+| `vm.rs` | `Vm`/`StackVal`/帧类型与核心状态、构造与配置、GC、模块初始化、程序装载/重置、`run` 入口 |
+| `vm/jit.rs` | JIT 热点计数、native 调用、回退/scratch 帧管理 |
+| `vm/hot.rs` | 热点分发、融合整数运算、栈与 fast slot 快路径 |
+| `vm/execute.rs` | `run_interpreter`、单步解码与执行、异常分发/提升 |
+| `vm/calls.rs` | 名称/全局槽、调用参数绑定、magic 分发与迭代器协议入口 |
+| `vm/iter.rs` | 迭代器推进、生成器恢复与 zip |
+| `vm/concurrency.rs` | 任务纤程、调度、await、channel/mutex/timeout/taskgroup 与同步原语 |
+| `vm/debug.rs` | 调试查询、locals/globals 与 eval 快照 |
+| `vm/support.rs` | 索引/切片/属性/构造/泛型特化等自由 helper |
+| `vm/validate.rs` | 装载前的程序与热字节码静态校验 |
+
+#### `src/compiler/codegen/`
+
+`codegen.rs` 保留 `Generator`、编译入口与上下文/作用域 helper；`statements` 负责语句与控制流，`expressions` 负责表达式/f-string/模块引用，`functions` 负责函数/宏/泛型与返回清理，`match_patterns` 负责 match/解构，`concurrency` 负责 select/par、推导式与生成器表达式。
+
+#### `src/frontend/parser/`
+
+`parser.rs` 保留 `Parser` 结构、token 游标、公共入口与自由转换函数；`declarations`、`statements`、`expressions`、`patterns` 分别承载顶层声明、语句控制流、表达式优先级/postfix、模式解析。
+
+#### `src/stdlib/`
+
+`mod.rs` 不再承载具体原语实现；`path/fs` 处理路径与文件系统，`async_rt` 处理 async/sync 封装，`typing/decos/functional` 提供类型反射与函数式辅助，`regex/hash/exceptions/csv/xml/debug` 各自独立成模块，`tokens_ast` 只做 token/AST/variant 的装配胶水。
+
+#### 其他拆分模块
+
+- `src/semantic/`：`mod.rs` 保留公共入口与诊断元数据/驱动；`variant/immutable/control_flow/unused/unreachable/extra` 分别承载变体匹配、不可变绑定、控制流、未使用检查、不可达检查与通用/硬类型静态检查，`names` 与 `type_names` 继续负责名称/类型名判定。
+- `src/runtime/value/`：`value.rs` 保留 `Value`/`Num` 核心枚举、对象类型定义与重导出；`num/objects/ops/iter/hash` 分别承载数值解析/算术、对象 impl、`Value` 操作、迭代器状态机和哈希/显示。`Value` 的 32 字节布局与 `#[inline]` 热路径属性不得因文件拆分改变。
+- `src/runtime/type_registry/`、`src/runtime/runtime_ast/`：类型形式表、原始类型方法表、 coercion/magic 与宏 AST 的转换、求值、构造器、操作符映射分别成文件；`protocol_has_method` 与 `install_primitive_methods` 必须继续共用同一张 `primitive_method_table()`。
 
 ## 执行流程
 
@@ -79,6 +114,8 @@ Optive 是单仓库 Rust 工程：根包 `optive` 提供解释器库与 CLI，`c
 - **能力标志解析**集中在 `cli/caps.rs`（共享长选项取值、正整数解析与策略根规范化），运行时检查集中在 `runtime/caps.rs`；Windows verbatim 前缀处理集中在 `paths.rs`；
 - **解析路径单一来源**：f-string 插值与 `input_status` 复用真实 `Lexer`；常量折叠与运行时共用 `value.rs` 的数值/比较/包含 helper；模块字符串导入、包入口校验与提交 ID 规范化分别集中在 `compiler/module_resolve.rs`、`cli/manifest.rs` 与 `cli/store.rs`；
 - **命令分发与执行分离**：`main.rs` 只负责入口、全局参数/能力解析、子命令分发与帮助；项目执行在 `cli/run_cmd.rs`，包命令在 `cli/package_cmd.rs`，构建参数在 `cli/build_options.rs`，共享状态输出在 `cli/status.rs`，交互循环在 `cli/repl.rs`。
+- **大模块拆分不引入运行期间接层**：`runtime/vm.rs`、`compiler/codegen.rs`、`frontend/parser.rs` 的子模块仍以 `impl Vm` / `impl Generator` / `impl Parser` 的 inherent methods 组织，子模块通过 `super::*` 共享结构体字段；不得为了“解耦”在热路径新增 trait object、闭包包装或额外分发层。纯结构性拆分应保持生成代码与执行路径不变，并以发布构建微基准和完整差分测试确认。
+- **目录增长约定**：单文件超过约 1.5k 行且存在明显职责边界时应拆为“入口文件 + 同名目录”；按领域命名（`hot/execute/calls`、`declarations/statements/expressions/patterns`、`path/fs/xml`），不按技术层次起空泛名字；优先移动既有函数而不是重写逻辑。
 
 ## 扩展点
 
