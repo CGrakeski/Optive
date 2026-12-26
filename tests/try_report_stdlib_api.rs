@@ -46,7 +46,7 @@ fn assert_type_error_with(source: &str, needles: &[&str]) {
 fn iter_map_filter_fold_take_data_first_and_stay_lazy() {
     let out = eval_text(
         r#"
-use std.iter.{ map, filter, fold, take, to_list, next }
+import std.iter.{ map, filter, fold, take, to_list, next }
 let mapped = to_list(map([1, 2, 3, 4, 5, 6], do(x) { return x * 10 }))
 let evens = to_list(filter([1, 2, 3, 4, 5], do(x) { return x % 2 == 0 }))
 let total = fold([1, 2, 3, 4], 10, do(acc, x) { return acc + x })
@@ -132,7 +132,7 @@ fn iter_registry_signatures_are_readable_and_data_first() {
 fn regex_search_returns_first_match_or_none() {
     let out = eval_text(
         r#"
-use std.re.{ search, compile }
+import std.re.{ search, compile }
 let first = search("\\d+", "abc123def456")
 let missing = search("zzz", "abc")
 let pattern = compile("[a-z]+")

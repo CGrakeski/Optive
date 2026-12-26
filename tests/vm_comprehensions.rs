@@ -52,7 +52,7 @@ fn dict_comp_with_guard() {
 fn generator_exp_lazy_to_list() {
     assert_list(
         r"
-use std.iter.{ to_list }
+import std.iter.{ to_list }
 to_list((x * x for (x in [1, 2, 3])))
 ",
         "[1, 4, 9]",
@@ -63,8 +63,8 @@ to_list((x * x for (x in [1, 2, 3])))
 fn generator_exp_with_guard() {
     assert_list(
         r"
-use std.iter.{ to_list }
-use std.math.{ range }
+import std.iter.{ to_list }
+import std.math.{ range }
 to_list((x for (x in range(1, 6)) if (x == 2 or x == 4)))
 ",
         "[2, 4]",
@@ -91,7 +91,7 @@ hits
 fn generator_exp_zip() {
     assert_list(
         r"
-use std.iter.{ to_list }
+import std.iter.{ to_list }
 to_list((x + y for (x in [1, 2], y in [10, 20])))
 ",
         "[11, 22]",
@@ -121,7 +121,7 @@ let k = 10
 fn generator_capture_outer() {
     assert_list(
         r"
-use std.iter.{ to_list }
+import std.iter.{ to_list }
 let k = 5
 to_list((x + k for (x in [1, 2])))
 ",

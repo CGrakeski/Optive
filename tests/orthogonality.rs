@@ -59,13 +59,15 @@ fn unpack_is_a_real_method_and_custom_methods_override_it() {
 }
 
 #[test]
-fn handle_binds_before_or_and_defaults_survive_formatting() {
-    assert_num("handle missing or 9", "9");
+fn destructuring_defaults_survive_formatting() {
+    assert_num("let { retries = none or 9 } = {}\nretries", "9");
     let source = "let fallback = 9\nlet { retries = (fallback) } = {}\nretries";
     assert_num(source, "9");
     let formatted = optive::fmt::format_source(source).expect("format");
     assert_num(&formatted, "9");
-    assert_num("let { retries = handle missing or 9 } = {}\nretries", "9");
+    let formatted_default =
+        optive::fmt::format_source("let { retries = none or 9 } = {}\nretries").expect("format");
+    assert_num(&formatted_default, "9");
 }
 
 #[test]
@@ -84,7 +86,7 @@ fn destructuring_works_in_loops_comprehensions_and_parameters() {
         "5",
     );
     assert_num(
-        "let xs = (a + b for ((a, b) in [(1, 2), (3, 4)]))\nuse std.iter.{ to_list }\nto_list(xs)[1]",
+        "let xs = (a + b for ((a, b) in [(1, 2), (3, 4)]))\nimport std.iter.{ to_list }\nto_list(xs)[1]",
         "7",
     );
     assert_num(

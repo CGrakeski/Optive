@@ -73,8 +73,9 @@ fn lex_and_or_not() {
 }
 
 #[test]
-fn lex_import_use_as() {
-    assert_kinds!("import use as", KwImport, KwUse, KwAs);
+fn lex_import_as_and_use_is_identifier() {
+    assert_kinds!("import as", KwImport, KwAs);
+    assert_kinds!("use", Identifier);
 }
 
 #[test]

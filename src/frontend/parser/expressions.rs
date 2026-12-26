@@ -158,9 +158,7 @@ impl Parser {
                 | TokenKind::KwNot
                 | TokenKind::KwMatch
                 | TokenKind::KwSelect
-                | TokenKind::KwHandle
                 | TokenKind::KwGo
-                | TokenKind::KwSnap
                 | TokenKind::KwAwait
                 | TokenKind::KwIf
                 | TokenKind::Placeholder
@@ -498,20 +496,6 @@ impl Parser {
 
     fn parse_unary_ex(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         self.skip_newlines();
-        if self.check(TokenKind::KwHandle) {
-            let loc = self.loc_here();
-            self.advance();
-            // 捕获比较及以下优先级的运算（含 `1/0`），但紧于 `is`/`and`/`or`：
-            // `handle boom() is none` → `(handle boom()) is none`
-            // `handle 1/0` → `handle (1/0)`
-            let operand = self.parse_comparison_ex(allow_macro)?;
-            return Ok(Expr::new(
-                loc,
-                ExprKind::Handle {
-                    operand: Box::new(operand),
-                },
-            ));
-        }
         if self.check(TokenKind::KwGo) {
             let loc = self.loc_here();
             self.advance();
@@ -537,17 +521,6 @@ impl Parser {
                 return Ok(Expr::new(loc, ExprKind::ParBlock { exprs }));
             }
             return Err(self.error("expected 'for' or '{' after 'par'"));
-        }
-        if self.check(TokenKind::KwSnap) {
-            let loc = self.loc_here();
-            self.advance();
-            let operand = self.parse_comparison_ex(allow_macro)?;
-            return Ok(Expr::new(
-                loc,
-                ExprKind::Snap {
-                    operand: Box::new(operand),
-                },
-            ));
         }
         if self.check(TokenKind::KwAwait) {
             let loc = self.loc_here();

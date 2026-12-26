@@ -27,19 +27,16 @@ CONTROL = {
     "match",
     "case",
     "do",
-    "handle",
     "try",
     "catch",
     "throw",
     "outside",
     "go",
     "par",
-    "snap",
     "await",
     "select",
     "yield",
     "suspend",
-    "gen",
 }
 LOGICAL = {"and", "or", "not", "is"}
 DECLARATION = {

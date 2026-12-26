@@ -42,7 +42,7 @@ mdbook build docs
 - **错误与诊断**：使用 `RuntimeError` / 诊断辅助提供 `file:line:column`、错误码与可操作提示，不吞掉失败或伪造成功状态；
 - **能力检查**：新增文件、网络、进程、FFI 或 Python 操作前，在 `runtime/caps.rs` 对应检查点校验，并补充沙箱/权限测试；
 - **unsafe 与平台代码**：尽量限制在 FFI / Python / 平台边界，并写明安全前提；Android 不链接 `libffi` 的差异由条件编译处理；
-- **Rust 2024 写法**：优先使用 let-chains、`as_chunks` 和新标准库命名；`std::env::set_var/remove_var` 在 2024 edition 中为 unsafe，只能在测试/启动边界使用并确保串行与恢复；`unsafe fn` 内部的不安全操作写显式 `unsafe {}` 块；导出 C ABI 符号使用 `#[unsafe(no_mangle)]`；`gen` 已是保留字，不要用作 Rust 标识符；
+- **Rust 2024 写法**：优先使用 let-chains、`as_chunks` 和新标准库命名；`std::env::set_var/remove_var` 在 2024 edition 中为 unsafe，只能在测试/启动边界使用并确保串行与恢复；`unsafe fn` 内部的不安全操作写显式 `unsafe {}` 块；导出 C ABI 符号使用 `#[unsafe(no_mangle)]`；Optive 关键字以 `src/frontend/token.rs` 的 `KEYWORDS` 为准，编辑器语法高亮由 `python tools/gen-tm-keywords.py` 从该表生成；
 - **测试命名与隔离**：测试临时目录使用唯一名称并在退出时清理；依赖环境变量的测试显式设置/恢复；并发顺序断言固定 `workers=1` 或使用同步原语。
 
 ## 文档约定

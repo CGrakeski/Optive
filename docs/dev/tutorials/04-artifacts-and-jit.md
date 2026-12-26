@@ -248,11 +248,11 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 **哪些函数/指令能进 JIT**（`src/jit/lower.rs`）：
 
 - `check_shape`：生成器直接拒绝；`frame_slots < params.len()` 或参数过多拒绝；`lightweight` 函数要求 `hot_call_argc == params.len()`；非 lightweight 函数必须满足 `heavy_jit_callable`（非生成器、非内建体、不带协作取消、无捕获环境、不使用名字表/帧跟踪/强返回类型、无变参/关键字变参、无默认值/强类型参数等）；
-- `classify` 当前把异常控制流指令（`Throw`、`Rethrow`、`EnterTry`、`EndTry`、`PopTry`、`PushExc`、`ExcMatch`、`Snap`）作为**整函数不支持**（`UnsupportedKind::Exception`）；
+- `classify` 当前把异常控制流指令（`Throw`、`Rethrow`、`EnterTry`、`EndTry`、`PopTry`、`PushExc`、`ExcMatch`）作为**整函数不支持**（`UnsupportedKind::Exception`）；
 - `is_natively_lowered` 覆盖常量、栈操作、返回、标签/跳转/`LoopCountdown`、`LoadFast`/`StoreFast`/若干融合快路径、算术/位/比较/逻辑运算、`CallSelf`、`CallGlobal`、`LoadGlobal`/`StoreGlobal`；其它可达指令（容器/结构体、部分调用形状等）在出现位置生成冷回退点（`Terminator::Bailout`），由解释器继续；
 - lowering 先做 CFG 可达性与栈深分析（汇合点栈深必须一致），循环头插入 `Safepoint`；所有守卫/helper/自调用失败都有对应字节码 PC 的 `DeoptPoint { pc, stack }`，回退时影子帧槽位与操作数栈快照即完整状态；
 - `JitIr` 的约定：vreg 只持有内联 `u64` 值（整数/布尔/none），JIT 帧内没有堆引用，因此 GC 不扫描 JIT 帧；跨块值通过溢出槽传递。
-- **直接 `range` 循环（代码生成）**：`for (x in range(...))` 在顶层或函数中，当 callee 可识别为 `std.math.range(...)`（或通过 `use std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器；三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错），其他 `for` 仍走通用迭代器协议。
+- **直接 `range` 循环（代码生成）**：`for (x in range(...))` 在顶层或函数中，当 callee 可识别为 `std.math.range(...)`（或通过 `import std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器；三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错），其他 `for` 仍走通用迭代器协议。
 
 **脚本 OSR**：顶层简单脚本在循环采样变热后，不再等待下一次 `run()`；在下一个 `H_GOTO` 回跳点（循环头），`try_script_osr_at_loop_header()` 以当前循环头 PC 和操作数栈深调用 `maybe_compile_script_at(entry_pc, entry_depth)`，把脚本字节码复制为入口在循环头的 `<script-osr>` 函数并编译，随后 `try_jit_script_call_at()` 直接从当前解释器状态进入 native。支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环；首次 `run()` 内即可完成编译和进入（`compiled >= 1`、`enters >= 1`）。不进入循环的单次短脚本不会触发 OSR 编译；编译后的脚本在后续 `run()` 可复用已编译入口（从入口 `pc=0` 时）。`load_program` 会使旧 OSR 产物失效（`script_jit = None` 等）。
 

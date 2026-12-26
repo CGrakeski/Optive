@@ -391,6 +391,7 @@ pub struct StructMethod {
     pub return_strong: bool,
     pub return_wrapper: Option<Expr>,
     pub body: Block,
+    pub is_generator: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -404,6 +405,7 @@ pub struct EnumMethodDecl {
     pub name: String,
     pub params: Vec<FuncParam>,
     pub body: Block,
+    pub is_generator: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -605,9 +607,6 @@ pub enum ExprKind {
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
     },
-    Handle {
-        operand: Box<Expr>,
-    },
     /// `go expr` — 启动任务，立即返回 Task。
     Go {
         operand: Box<Expr>,
@@ -620,10 +619,6 @@ pub enum ExprKind {
     /// `par { e1; e2; ... }` — 并行求值表达式，返回结果元组。
     ParBlock {
         exprs: Vec<Expr>,
-    },
-    /// `snap expr` — 若为 `none` 则抛异常，否则返回 `expr`。
-    Snap {
-        operand: Box<Expr>,
     },
     /// `expr?`：解包标准 Result/Option，失败时从当前函数提前返回。
     TryPropagate {
@@ -937,12 +932,6 @@ pub fn fill_placeholders(expr: &Expr, repl: &Expr) -> Expr {
                 else_expr: Box::new(fill_placeholders(else_expr, repl)),
             },
         ),
-        ExprKind::Handle { operand } => Expr::new(
-            expr.loc,
-            ExprKind::Handle {
-                operand: Box::new(fill_placeholders(operand, repl)),
-            },
-        ),
         ExprKind::Go { operand } => Expr::new(
             expr.loc,
             ExprKind::Go {
@@ -960,12 +949,6 @@ pub fn fill_placeholders(expr: &Expr, repl: &Expr) -> Expr {
             expr.loc,
             ExprKind::ParBlock {
                 exprs: exprs.iter().map(|e| fill_placeholders(e, repl)).collect(),
-            },
-        ),
-        ExprKind::Snap { operand } => Expr::new(
-            expr.loc,
-            ExprKind::Snap {
-                operand: Box::new(fill_placeholders(operand, repl)),
             },
         ),
         ExprKind::TryPropagate { operand } => Expr::new(

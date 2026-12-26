@@ -1,4 +1,4 @@
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 export func add(a, b) { a + b }
 func hidden() { 0 }
 assert_eq(add(1, 2), 3)

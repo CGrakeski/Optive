@@ -62,11 +62,9 @@ impl Parser {
     }
 
     fn decorator_target_here(&self) -> bool {
-        matches!(
-            self.current().kind,
-            TokenKind::KwFunc | TokenKind::KwGen | TokenKind::KwDo
-        ) || (self.current().kind == TokenKind::KwWith
-            && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::KwMake))
+        matches!(self.current().kind, TokenKind::KwFunc | TokenKind::KwDo)
+            || (self.current().kind == TokenKind::KwWith
+                && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::KwMake))
     }
 
     pub(super) fn apply_decorators_to_expr(decorators: Vec<Expr>, inner: Expr) -> Expr {
@@ -114,7 +112,6 @@ impl Parser {
         &mut self,
         visibility: Visibility,
         decorators: Vec<Expr>,
-        is_generator: bool,
         is_const: bool,
     ) -> Result<Stmt, ParseError> {
         let name = self
@@ -137,6 +134,7 @@ impl Parser {
         }
         let (return_type, return_strong, return_wrapper) = self.parse_optional_return()?;
         let body = self.parse_block()?;
+        let is_generator = crate::ast::block_has_yield(&body);
         Ok(Stmt::FuncDecl {
             visibility,
             is_const,
@@ -652,10 +650,12 @@ impl Parser {
                 self.skip_newlines();
                 self.expect(TokenKind::RParen, "expected ')'")?;
                 let body = self.parse_block()?;
+                let is_generator = crate::ast::block_has_yield(&body);
                 methods.push(EnumMethodDecl {
                     name: mname,
                     params,
                     body,
+                    is_generator,
                 });
             } else {
                 let mname = self
@@ -842,6 +842,7 @@ impl Parser {
                 let overload = self.match_kind(TokenKind::KwOverload);
                 let (return_type, return_strong, return_wrapper) = self.parse_optional_return()?;
                 let body = self.parse_block()?;
+                let is_generator = crate::ast::block_has_yield(&body);
                 methods.push(StructMethod {
                     name: mname,
                     params,
@@ -851,6 +852,7 @@ impl Parser {
                     return_strong,
                     return_wrapper,
                     body,
+                    is_generator,
                 });
             } else {
                 let mutable = self.match_kind(TokenKind::KwVar);
@@ -895,12 +897,52 @@ impl Parser {
     }
 
     pub(super) fn parse_import(&mut self) -> Result<Stmt, ParseError> {
-        let (path, path_is_string) = if self.check(TokenKind::StringLiteral) {
+        if self.check(TokenKind::StringLiteral) {
             let tok = self.advance();
-            (tok.value, true)
-        } else {
-            (self.parse_qualified_name()?.join("."), false)
-        };
+            let mut attrs = Vec::new();
+            while self.check(TokenKind::Dot) {
+                if self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::LBrace) {
+                    self.advance();
+                    return self.parse_import_items(ModuleRef::FilePath {
+                        path: tok.value,
+                        attrs,
+                    });
+                }
+                self.advance();
+                attrs.push(self.parse_member_name()?);
+            }
+            if !attrs.is_empty() {
+                return Err(self.error("expected '{' after import member path"));
+            }
+            let alias = if self.match_kind(TokenKind::KwAs) {
+                Some(
+                    self.expect(TokenKind::Identifier, "expected alias after 'as'")?
+                        .value,
+                )
+            } else {
+                None
+            };
+            return Ok(Stmt::Import {
+                path: tok.value,
+                path_is_string: true,
+                alias,
+            });
+        }
+        let mut parts = vec![
+            self.expect(TokenKind::Identifier, "expected module path")?
+                .value,
+        ];
+        while self.check(TokenKind::Dot) {
+            if self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::LBrace) {
+                self.advance();
+                return self.parse_import_items(ModuleRef::Qualified(parts));
+            }
+            self.advance();
+            parts.push(
+                self.expect(TokenKind::Identifier, "expected identifier in module path")?
+                    .value,
+            );
+        }
         let alias = if self.match_kind(TokenKind::KwAs) {
             Some(
                 self.expect(TokenKind::Identifier, "expected alias after 'as'")?
@@ -910,63 +952,17 @@ impl Parser {
             None
         };
         Ok(Stmt::Import {
-            path,
-            path_is_string,
+            path: parts.join("."),
+            path_is_string: false,
             alias,
         })
     }
 
-    pub(super) fn parse_use(&mut self) -> Result<Stmt, ParseError> {
-        let module = if self.check(TokenKind::StringLiteral) {
-            let tok = self.advance();
-            let mut attrs = Vec::new();
-            while self.match_kind(TokenKind::Dot) {
-                if self.check(TokenKind::LBrace) {
-                    break;
-                }
-                attrs.push(self.parse_member_name()?);
-            }
-            ModuleRef::FilePath {
-                path: tok.value,
-                attrs,
-            }
-        } else {
-            let mut module_path = vec![
-                self.expect(TokenKind::Identifier, "expected module name in use")?
-                    .value,
-            ];
-            while self.match_kind(TokenKind::Dot) {
-                if self.check(TokenKind::LBrace) {
-                    break;
-                }
-                module_path.push(
-                    self.expect(
-                        TokenKind::Identifier,
-                        "expected identifier after '.' in use",
-                    )?
-                    .value,
-                );
-            }
-            ModuleRef::Qualified(module_path)
-        };
-        self.expect(TokenKind::LBrace, "expected '{' in use statement")?;
+    fn parse_import_items(&mut self, module: ModuleRef) -> Result<Stmt, ParseError> {
+        self.expect(TokenKind::LBrace, "expected '{' after module path")?;
         let items = self.parse_use_list()?;
-        self.expect(TokenKind::RBrace, "expected '}' in use statement")?;
+        self.expect(TokenKind::RBrace, "expected '}' in import statement")?;
         Ok(Stmt::Use { module, items })
-    }
-
-    fn parse_qualified_name(&mut self) -> Result<Vec<String>, ParseError> {
-        let mut parts = vec![
-            self.expect(TokenKind::Identifier, "expected module path")?
-                .value,
-        ];
-        while self.match_kind(TokenKind::Dot) {
-            parts.push(
-                self.expect(TokenKind::Identifier, "expected identifier in module path")?
-                    .value,
-            );
-        }
-        Ok(parts)
     }
 
     fn parse_use_list(&mut self) -> Result<Vec<UseItem>, ParseError> {

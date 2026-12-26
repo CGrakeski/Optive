@@ -191,7 +191,7 @@ type(quote { 1 }) == AST
 fn std_ast_parse() {
     assert_num(
         r#"
-use std.ast.{parse}
+import std.ast.{parse}
 ast = parse("1 + 2")
 eval(ast)
 "#,

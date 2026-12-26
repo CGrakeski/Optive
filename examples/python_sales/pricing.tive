@@ -1,4 +1,4 @@
-use std.language.{ Python }
+import std.language.{ Python }
 
 let reduce = Python.from("functools", "reduce")
 

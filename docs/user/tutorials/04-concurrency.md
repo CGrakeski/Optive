@@ -381,6 +381,7 @@ monitor stopped normally
 - 第二个任务用 `ready` 通道握手，确保它已经开始运行，再发取消请求；`monitor` 在 `suspend` 中恢复后重新检查循环条件并正常返回；
 - 取消**不会打断** `std.time.sleep`：带 `cancel_flag` 的函数里，`t.cancel()` 之后 `sleep` 仍会睡完，函数若返回 `42`，`await t` 就得到 `42`（`tests/cancel_flag.rs` 的 `cancellation_does_not_interrupt_cooperative_sleep`）；
 - 没有声明 `cancel_flag` 的任务被取消后，可能在其挂起点或结束时收到 `Cancelled` 异常，`await t` 会把它抛给调用方；声明了标志的函数可以轮询后自行决定抛 `Cancelled` 还是正常返回。需要“停止计算”时，在长循环里定期检查 `flag.requested()` 并 `throw Cancelled(...)` 或 `return`，必要时加 `suspend` 让其他任务运行（参考 [`examples/prime-spinner.tive`](../../../examples/prime-spinner.tive)）；
+- `Cancelled` 直接继承 `BaseException`，不是 `Exception`：`catch (e: Exception)` 不会捕获取消，避免普通业务错误处理意外吞掉任务取消；需要捕获时写 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`；
 - `std.async.with_timeout(seconds)` 是真正生效的截止时间上下文：块内超时会在可取消点/安全点抛出 `Cancelled("timeout")` 并取消作用域内的子任务；0 或负数秒会在进入块时立即取消。`ctx.expired()`/`ctx.cancelled()`/`ctx.check()` 仍可用于手动查询；`race` 与 `taskgroup` 也会取消失败者/兄弟任务。
 
 ```tive
@@ -393,6 +394,8 @@ try {
     print("timed out", e.message)
 }
 ```
+
+把上面的 `catch (e: Cancelled)` 换成 `catch (e: Exception)` 时，超时产生的取消不会被捕获；需要兜住所有取消来源时用 `catch (e: BaseException)` 或不带类型的 `catch (e)`。
 
 ### 第 8 步：常见死锁、竞态与排查清单
 
@@ -505,6 +508,7 @@ workers = 4
 | 收到 `none` 就退出，但业务数据丢了 | 把 `none` 当正常值发送，或没关闭通道 | 不要把 `none` 作为通道数据；生产者完成后只关闭一次 |
 | 向通道发送报错 | 通道已被关闭 | 只由关闭方在确认所有发送者完成后调用 `close()`；发送前确认未关闭 |
 | 取消后任务还在跑 | 取消是协作式的；`sleep` 不会被打断；未声明 `cancel_flag` 的任务也可能忽略 | 在长循环中轮询 `flag.requested()` 并定期 `suspend`/抛 `Cancelled`；不要指望 `cancel()` 强杀 |
+| `catch (e: Exception)` 捕不到任务取消 | `Cancelled` 直接继承 `BaseException`，不是 `Exception` | 写 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)` |
 | 在 M:N 下顺序与 M:1 不同 | M:N 是真并行，`suspend` 次数不构成顺序保证 | 用通道/`WaitGroup` 显式同步，顺序敏感测试固定 `OPTIVE_WORKERS=1` |
 | `par for` 里给外部变量赋值报错 | 编译器禁止并行推导写共享变量 | 用 `Mutex`/原子量/通道汇总，或收集结果后串行处理 |
 | `select` 总是选同一个分支 | 多个分支同时就绪时不应依赖书写顺序 | 不要用 `select` 表达优先级；给不想要的分支加条件，或改用显式逻辑 |

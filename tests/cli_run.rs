@@ -141,7 +141,7 @@ fn build_uses_topological_const_interfaces_and_precise_invalidation() {
     .unwrap();
     fs::write(
         root.join("src/main.tive"),
-        "use constants.{ BASE }\nexport const ANSWER = BASE * 2\n",
+        "import constants.{ BASE }\nexport const ANSWER = BASE * 2\n",
     )
     .unwrap();
 
@@ -563,7 +563,7 @@ fn test_dashdash_passes_flag_like_args() {
     fs::write(
         root.join("tests/args.tive"),
         r#"
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 let a = std.os.args()
 assert_eq(a[len(a) - 2], "--quiet")
 assert_eq(a[len(a) - 1], "--no-network")
@@ -1515,7 +1515,7 @@ entry = "src/main.tive"
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
         root.join("tests/ok.tive"),
-        "use std.test.{ assert_eq }\nassert_eq(1 + 1, 2)\n",
+        "import std.test.{ assert_eq }\nassert_eq(1 + 1, 2)\n",
     )
     .unwrap();
 
@@ -1544,7 +1544,7 @@ entry = "src/main.tive"
     fs::write(
         root.join("tests/uses_setup.tive"),
         r#"
-use std.test.{ assert_eq, each }
+import std.test.{ assert_eq, each }
 assert_eq(setup_flag, 7)
 each("add", [[1, 2, 3], [2, 2, 4]], do(row) {
     assert_eq(row[0] + row[1], row[2])
@@ -1585,7 +1585,7 @@ fn test_command_uses_nearest_nested_fixtures() {
     .unwrap();
     fs::write(
         root.join("tests/nested/case.tive"),
-        "use std.test.{ assert_eq }\nassert_eq(fixture_value, 2)\n",
+        "import std.test.{ assert_eq }\nassert_eq(fixture_value, 2)\n",
     )
     .unwrap();
 
@@ -1612,7 +1612,7 @@ fn test_command_runs_teardown_after_body_failure() {
     .unwrap();
     fs::write(
         root.join("tests/fails.tive"),
-        "use std.test.{ assert_eq }\nassert_eq(1, 2)\n",
+        "import std.test.{ assert_eq }\nassert_eq(1, 2)\n",
     )
     .unwrap();
 
@@ -1663,7 +1663,7 @@ fn test_each_logs_every_assertion_failure_detail() {
     fs::write(
         root.join("tests/each.tive"),
         r#"
-use std.test.{ assert_eq, each }
+import std.test.{ assert_eq, each }
 each("rows", [1, 2, 3], do(row) {
     assert_eq(row, 0)
 })
@@ -1704,7 +1704,7 @@ entry = "src/main.tive"
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
         root.join("tests/ok.tive"),
-        "use std.test.{ assert_eq }\nimport \"../src/main.tive\" as app\nassert_eq(1, 1)\n",
+        "import std.test.{ assert_eq }\nimport \"../src/main.tive\" as app\nassert_eq(1, 1)\n",
     )
     .unwrap();
 
@@ -1752,7 +1752,7 @@ entry = "src/main.tive"
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
         root.join("tests/bad.tive"),
-        "use std.test.{ assert_eq }\nassert_eq(1, 2)\n",
+        "import std.test.{ assert_eq }\nassert_eq(1, 2)\n",
     )
     .unwrap();
 
@@ -1782,7 +1782,7 @@ entry = "src/main.tive"
     fs::write(
         root.join("tests/args.tive"),
         r#"
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 let a = std.os.args()
 assert_eq(a[len(a) - 1], "from-test")
 "#,
@@ -1832,7 +1832,7 @@ entry = "src/main.tive"
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join("src/main.tive"),
-        "use \"helper.tive\".{ answer }\nprint(answer)\nprint(__package__)\n",
+        "import \"helper.tive\".{ answer }\nprint(answer)\nprint(__package__)\n",
     )
     .unwrap();
     fs::write(root.join("src/helper.tive"), "export const answer = 1\n").unwrap();
@@ -1971,7 +1971,7 @@ fn check_json_reports_codes_and_warning_policy() {
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(
         root.join("src/main.tive"),
-        "use std.math.{ sin }\nprint(1)\n",
+        "import std.math.{ sin }\nprint(1)\n",
     )
     .unwrap();
 

@@ -87,7 +87,7 @@ let cleared = gc()
 let during = counter.lock().get() - before
 for (t in spinners) {{
     t.cancel()
-    handle await t
+    try {{ await t }} catch (e) {{ none }}
 }}
 [cleared, during]
 ",

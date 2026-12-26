@@ -10,7 +10,7 @@
 - 掌握字符串、原始字符串、字节串与 f-string 格式说明符；
 - 用列表、字典、集合、元组、切片、推导式和生成器表达式处理数据；
 - 用 `if`/`elif`/`else`、`while`、`loop`、`for`、`break`/`continue`、`for ... else` 控制流程；
-- 用 `throw`、`try`/`catch`/`else`、`handle` 处理错误，知道常见异常类型。
+- 用 `throw`、`try`/`catch`/`else`、`?` 处理错误，知道常见异常类型。
 
 ## 前置知识
 
@@ -81,6 +81,7 @@ num text bool nonetype
 - **`%` 的余数符号跟随除数**：`7 % 3` 是 `1`，`(-1 / 3) % 1` 是 `2/3`；
 - **展示小数请用格式说明符**：`f"{22 / 7:.2f}"` 得到 `3.14`。`floatstring(n)` 可以把数值转成十进制字符串，但需要固定精度时 f-string 更可控；
 - **文本转数值**：`num.("42")` 得到 `42`，`num.("abc")` 抛出 `ValueError`，消息为 `invalid number literal: abc`；`int("42")` 也能用。
+- **相等与比较**：`==`/`!=` 对任意类型都返回布尔值，不相关类型不会抛错，只是不相等（`1 == "1"` 为 `false`、`1 != "1"` 为 `true`、`1 == true` 为 `false`、`1 == none` 为 `false`）；不同数值表示仍按精确值相等（`1 == 1/1`、`1/2 == 2/4` 为 `true`）；排序 `<`、`<=`、`>`、`>=` 只接受可比较类型（数值之间或文本之间），跨类型抛 `TypeError`；`is` 仍是身份比较。
 
 > 这些行为由 `tests/vm_arithmetic.rs`、`tests/fstring_spec.rs` 与 `tests/vm_try.rs` 直接断言，见[算术测试](../../../tests/vm_arithmetic.rs)。
 
@@ -167,6 +168,19 @@ print(doubled)                  // 42
 - **关键字参数与可变参数**：调用时可以写 `sub(b = 3, a = 10)`；`*rest` 收集多余位置参数为列表，`**kw` 收集多余关键字参数为字典；调用时也可以用 `f(*xs, **kw)` 展开实参；
 - **函数是一等值**：可以赋给变量、作为参数传递、从函数返回；`do(x) { ... }` 创建匿名函数，`do { ... }` 创建并立即执行一个块（块的最后一条表达式是它的值）；
 - **闭包**：函数内部的 `do` 或嵌套 `func` 可以捕获外层局部变量；
+- **生成器**：函数体（包括 `do` 以及 `struct` / `enum` 的方法体）中出现 `yield` 时，该函数自动成为生成器，调用返回惰性迭代器；`yield from` 可委托另一个迭代器。没有 `yield` 的函数直接返回结果：
+
+  ```tive
+  func count(n) {
+      var i = 0
+      while (i < n) {
+          yield i
+          i = i + 1
+      }
+  }
+  print([x for (x in count(4))])  // [0, 1, 2, 3]
+  ```
+
 - 注意：单独的 `{ ... }` **不是**表达式（会解析失败）；需要“带值的块”时写 `do { ... }`。
 
 ### 第 4 步：字符串、原始字符串与 f-string
@@ -248,7 +262,7 @@ let raw = b"hi"
 print(len(raw), raw[0])                   // 2 104
 print(bytes.([65, 66]).decode())          // AB
 
-use std.iter.{ to_list }
+import std.iter.{ to_list }
 let g = (x * 2 for (x in [1, 2, 3]))
 print(to_list(g))                         // [2, 4, 6]
 ```
@@ -279,6 +293,7 @@ AB
 - **集合**：`{1, 2, 2}` 去重；空集合必须写 `set()`，因为 `{}` 是空字典；`add`/`remove` 增删，`in` 判断成员；
 - **元组**：`(3, 4)` 不可变；单元素元组写 `(42,)`；`tuple.([1, 2])`、`list.({1, 2})`、`bytes.([65, 66])` 做类型转换；
 - **推导式**：列表 `[expr for (x in xs) if (cond)]`、集合 `{expr for (...)}`、字典 `{k: v for (...)}`；生成器表达式 `(expr for (...))` 是惰性的，常配合 `std.iter.to_list` 物化；
+- **混合类型容器**：`in`、`unique` 以及集合、字典键按值比较并区分类型，可处理混合类型；`{1, "1", true}` 有 3 个元素，`unique([1, "1", true, 1, none, none])` 得到 `[1, "1", true, none]`；
 - **多个迭代器是并行 zip，不是笛卡尔积**：`[x + y for (x in [1, 2], y in [10, 20])]` 得到 `[11, 22]`。
 
 ### 第 6 步：控制流
@@ -395,10 +410,10 @@ none
 规则：
 
 - `throw` 只接受异常对象；`throw 1` 会得到 `TypeError: can only throw exception`；
-- `try { ... } catch (e) { ... }` 捕获任意异常；`catch (e: ValueError)` 只捕获指定类型及其子类；`else` 在 `try` 块**没有抛异常**时执行；
+- `try { ... } catch (e) { ... }` 捕获任意异常（等价于捕获 `BaseException`）；`catch (e: ValueError)` 只捕获指定类型及其子类；`else` 在 `try` 块**没有抛异常**时执行；
 - 异常对象有 `e.message`（文本）和 `e.traceback`；未捕获的异常会终止程序并打印调用栈；
-- 常用内建异常：`Exception`（多数异常的基类）、`RuntimeError`、`ValueError`、`TypeError`、`NameError`、`AttributeError`、`ArithmeticError`、`ZeroDivisionError`、`LookupError`、`KeyError`、`IndexError`、`IOError`、`AssertionError`、`NotImplementedError`、`RecursionError`、`DeadlockError`、`Cancelled`、`PythonError`；继承关系来自 `src/frontend/error.rs`（例如 `KeyError`/`IndexError` 属于 `LookupError`，`ZeroDivisionError` 属于 `ArithmeticError`，`RecursionError`/`DeadlockError` 属于 `RuntimeError`）；
-- `handle expr` 是表达式形式的“吞掉错误”：成功返回结果，失败返回 `none`，例如 `print(handle (1 / 0))` 输出 `none`。它不给出错误详情，排错阶段优先用 `try`/`catch`；
+- 常用内建异常：`BaseException`（所有异常的根）、`Exception`（多数业务异常的基类）、`RuntimeError`、`ValueError`、`TypeError`、`NameError`、`AttributeError`、`ArithmeticError`、`ZeroDivisionError`、`LookupError`、`KeyError`、`IndexError`、`IOError`、`AssertionError`、`NotImplementedError`、`RecursionError`、`DeadlockError`、`Cancelled`、`PythonError`；继承关系来自 `src/frontend/error.rs`（例如 `KeyError`/`IndexError` 属于 `LookupError`，`ZeroDivisionError` 属于 `ArithmeticError`，`RecursionError`/`DeadlockError` 属于 `RuntimeError`）；`Cancelled` 直接继承 `BaseException` 而不是 `Exception`，因此 `catch (e: Exception)` 不会捕获取消，需要 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`；
+- `expr?` 用于 `Result` / `Option`：成功时解包取值，失败时从当前函数提前返回失败值（只能在非生成器函数内使用）；
 - 宿主内建错误可以直接捕获：未定义名称是 `NameError`（消息 `undefined name: ...`），`[1][99]` 是 `IndexError`（`index out of range`），`{"a": 1}["b"]` 是 `KeyError`（`key not found`），`1 / 0` 是 `ZeroDivisionError`（`division by zero`）。
 
 ### 第 8 步：综合检查点
@@ -466,8 +481,8 @@ none
 | `sorted([10, 9, 2, 100, 33])` 得到 `[10, 100, 2, 33, 9]` | `std.collections.sorted` 默认按显示字符串排序 | 需要数值序时传 key 回调：`sorted(xs, do(n) { return n })` 得到 `[2, 9, 10, 33, 100]` |
 | `[x + y for (x in [1, 2], y in [10, 20])]` 只有两个元素 | 多个迭代器是 zip，不是笛卡尔积 | 需要笛卡尔积时用嵌套循环或嵌套推导式 |
 | `let s = set()` 写成 `{}` 得到字典 | `{}` 是空字典字面量 | 空集合用 `set()`；非空集合写 `{1, 2}` |
-| `1 == "a"` 运行时报错 | 数值和文本不能用 `==` 直接比较 | 先转成同一类型（如 `str(1) == "1"`） |
-| `input("> ")` 返回值与数字比较失败 | `input` 返回文本 | 用 `num.(raw)` 或 `int(raw)` 转成数值，并处理非法输入 |
+| `1 == "a"` 得到 `false` | `==`/`!=` 对任意类型都返回布尔值，跨类型只是不相等 | 需要按数值比较时先转换类型（如 `num.(raw) == 1`）；排序 `<`/`>` 跨类型仍会抛 `TypeError` |
+| `input("> ")` 返回值不能直接参与数值运算 | `input` 返回文本 | 用 `num.(raw)` 或 `int(raw)` 转成数值，并处理非法输入 |
 
 ## 检查点或练习
 

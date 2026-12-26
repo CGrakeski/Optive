@@ -983,8 +983,6 @@ fn walk_expr_extra(
             walk_block_extra(body, &inner, types, diags);
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand }
         | ExprKind::Await { operand } => walk_expr_extra(operand, scope, types, diags),
         ExprKind::Binary { left, right, .. } | ExprKind::Pipeline { left, right, .. } => {
@@ -1251,9 +1249,7 @@ fn collect_go_assigns(
             }
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::Await { operand } => collect_go_assigns(operand, locals, assigned),
         ExprKind::Binary { left, right, .. } | ExprKind::Pipeline { left, right, .. } => {
             collect_go_assigns(left, locals, assigned);

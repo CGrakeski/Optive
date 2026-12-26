@@ -83,7 +83,7 @@ Python-host and Optive-host checks passed
 把下面代码保存为 `scratch/python_math.tive`：
 
 ```tive
-use std.language.{ Python }
+import std.language.{ Python }
 
 let math = Python.from("math")
 print(math.sqrt(81))            // 9.0
@@ -286,7 +286,7 @@ python scratch/py_ops/run_ops.py
 - **异常**：Python 回调里抛出的异常会在 Optive 调用链中原样传播回 Python（保留原异常对象与 traceback，`except ValueError as e` 捕获到的就是原来那个对象）；Optive 抛出的异常在 Python 侧是 `optive.OptiveError`，带 `.optive_value`（原始 Optive 异常，例如 `.message`）与 `.optive_traceback`；把同一个 `OptiveError` 重新抛回 Optive 可以还原原始异常对象；
 - **生命周期**：用 `with optive.Engine()` 或在 `finally` 中 `close()`；不要在回调执行期间从回调内部关闭引擎（会被拒绝并抛 `OptiveError`）；关闭引擎前不要跨出 `with` 继续使用代理；
 - **辅助函数**：`optive.current_engine()` 在回调里取回当前引擎（例如 `optive.current_engine().eval("40+2")`）；`optive.collect()` 触发跨运行时循环回收；跨 Python/Optive 的循环引用可由 GC 自动回收，也可显式 `collect()` 加速；
-- **生成器**：Optive 的 `gen` 函数返回的生成器在 Python 里可迭代（`list(generator)`）；Python 生成器也可以传给 Optive 的 `transform` 之类的函数；
+- **生成器**：函数体含 `yield` 的 Optive 函数（生成器）返回的迭代器在 Python 里可迭代（`list(generator)`）；Python 生成器也可以传给 Optive 的 `transform` 之类的函数；
 - **不安装 wheel 的源码开发方式**：构建好 `optive-python` 后端后，把 `PYTHONPATH` 指向仓库的 `python/` 目录即可导入 `optive`（`tools/validate-python-bridge.py` 就是这样驱动测试的）；正式分发仍建议使用 wheel。
 
 ### 第 6 步：权限限制与安全边界

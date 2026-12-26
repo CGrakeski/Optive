@@ -605,9 +605,9 @@ ys[0] + ys[1] + ys[2]
 fn par_map_memoize_list_dir_does_not_abort() {
     assert_bool(
         r#"
-use std.decos.{ memoize }
-use std.fs.{ list_dir }
-use std.path.{ abspath }
+import std.decos.{ memoize }
+import std.fs.{ list_dir }
+import std.path.{ abspath }
 memoize func listing(p) {
     return list_dir(p)
 }
@@ -623,7 +623,7 @@ len(ys[0]) > 0 and len(ys[1]) > 0
 fn par_map_memoize_sleep_returns_values() {
     assert_num(
         r#"
-use std.decos.{ memoize }
+import std.decos.{ memoize }
 memoize func nap(x) {
     std.time.sleep(0.01)
     return x * 2
@@ -777,7 +777,7 @@ sum
 fn stream_from_gen_pull() {
     assert_num(
         r"
-gen count() {
+func count() {
   yield 1
   yield 2
   yield 3
@@ -1039,12 +1039,12 @@ select {
 fn go_fiber_fs_list_dir_and_read_bytes() {
     assert_bool(
         r#"
-use std.fs.{ mkdir, list_dir, read_bytes, write_bytes, remove, remove_dir }
-use std.path.{ join }
-use std.debug.{ type_name }
-use std.os.{ getenv }
-use std.time.{ now_ms }
-use std.random.{ randint }
+import std.fs.{ mkdir, list_dir, read_bytes, write_bytes, remove, remove_dir }
+import std.path.{ join }
+import std.debug.{ type_name }
+import std.os.{ getenv }
+import std.time.{ now_ms }
+import std.random.{ randint }
 let temp = getenv("TEMP")
 let tmpdir = getenv("TMPDIR")
 var base = ""

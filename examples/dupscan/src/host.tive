@@ -1,5 +1,5 @@
 // Host process id via libc / kernel32, plus a packed C.layout counter round-trip.
-use std.language.{ C }
+import std.language.{ C }
 
 export typed struct ScanCounters {
     let files: i32

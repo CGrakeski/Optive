@@ -436,7 +436,6 @@ impl Vm {
             I::IterNext => StepAction::IterNext,
             I::IterEnd => StepAction::IterEnd,
             I::Throw => StepAction::Throw,
-            I::Snap => StepAction::Snap,
             I::PushExc => StepAction::PushExc,
             I::EnterTry {
                 catch_label,
@@ -1386,13 +1385,6 @@ impl Vm {
             StepAction::Throw => {
                 let exc = self.pop()?;
                 return self.throw_value(exc);
-            }
-            StepAction::Snap => {
-                let v = self.pop()?;
-                if matches!(v, Value::None) {
-                    return Err(RuntimeError::value_err("snap of none"));
-                }
-                self.push_value(v);
             }
             StepAction::EnterTry {
                 catch_label,

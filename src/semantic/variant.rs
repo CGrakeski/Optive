@@ -361,9 +361,7 @@ fn check_variant_expr(
             }
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::Await { operand }
         | ExprKind::TryPropagate { operand }
         | ExprKind::Member {

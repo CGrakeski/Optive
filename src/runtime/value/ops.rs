@@ -540,11 +540,9 @@ impl Value {
             (Self::Builtin(a), Self::Builtin(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::Function(a), Self::Function(b)) => Ok(Arc::ptr_eq(a, b)),
             (Self::GenericFunction(a), Self::GenericFunction(b)) => Ok(Arc::ptr_eq(a, b)),
-            _ => Err(RuntimeError::unsupported(format!(
-                "unsupported == between {} and {}",
-                self.type_name(),
-                other.type_name()
-            ))),
+            // 相等是总函数：类型不相关的值（含 bool 与 num）一律不相等，
+            // 不再抛 TypeError；排序 `< <= > >=` 仍由 compare_values 保持严格类型错误。
+            _ => Ok(false),
         }
     }
 }

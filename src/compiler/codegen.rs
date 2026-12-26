@@ -87,7 +87,7 @@ pub struct Generator {
     block_declared: HashSet<String>,
     /// 嵌套闭包引用到的自由名；与 `block_declared` 交集决定顶层块内绑定的提升。
     escaped_block_names: HashSet<String>,
-    /// `use std.math.{ range [as alias] }` 引入的 range 本地别名。
+    /// `import std.math.{ range [as alias] }` 引入的 range 本地别名。
     std_range_aliases: HashSet<String>,
     const_context: Arc<crate::compiler::const_eval::ConstContext>,
 }

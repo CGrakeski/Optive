@@ -72,21 +72,21 @@ none is none
 fn exception_inheritance_chain() {
     assert_text(
         r#"
-use std.exceptions.{ chain }
+import std.exceptions.{ chain }
 chain("KeyError")[1]
 "#,
         "LookupError",
     );
     assert_text(
         r#"
-use std.exceptions.{ chain }
+import std.exceptions.{ chain }
 chain("ValueError")[2]
 "#,
         "BaseException",
     );
     assert_text(
         r#"
-use std.exceptions.{ chain }
+import std.exceptions.{ chain }
 chain("ZeroDivisionError")[1]
 "#,
         "ArithmeticError",
@@ -113,7 +113,7 @@ try {
 fn std_re_search_and_sub() {
     assert_bool(
         r#"
-use std.re.{ search as re_search }
+import std.re.{ search as re_search }
 m = re_search("\\d+", "abc123")
 m != none
 "#,
@@ -121,7 +121,7 @@ m != none
     );
     assert_text(
         r##"
-use std.re.{ sub }
+import std.re.{ sub }
 sub("\\d+", "#", "a1b2")
 "##,
         "a#b#",
@@ -132,21 +132,21 @@ sub("\\d+", "#", "a1b2")
 fn std_hash_md5_sha256() {
     assert_text(
         r#"
-use std.hash.{ md5, sha256 }
+import std.hash.{ md5, sha256 }
 md5("")
 "#,
         "d41d8cd98f00b204e9800998ecf8427e",
     );
     assert_num(
         r#"
-use std.hash.{ sha256 }
+import std.hash.{ sha256 }
 len(sha256("hello"))
 "#,
         "64",
     );
     assert_text(
         r#"
-use std.hash.{ md5 }
+import std.hash.{ md5 }
 md5(b"")
 "#,
         "d41d8cd98f00b204e9800998ecf8427e",
@@ -163,7 +163,7 @@ fn import_relative_path() {
 #[test]
 fn use_relative_path_nested_exports() {
     let path = fixture("things.tive");
-    let src = format!("use \"{path}\".sth0.{{ sth1, sth2 }}\nsth1() + sth2()\n");
+    let src = format!("import \"{path}\".sth0.{{ sth1, sth2 }}\nsth1() + sth2()\n");
     assert_num(&src, "303");
 }
 
@@ -171,7 +171,7 @@ fn use_relative_path_nested_exports() {
 fn dict_get_raises_key_error_catchable() {
     assert_text(
         r#"
-use std.dict.{ get }
+import std.dict.{ get }
 try {
     get({}, "x")
     return "no"

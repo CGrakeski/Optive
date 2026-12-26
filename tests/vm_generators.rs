@@ -15,7 +15,7 @@ fn generator_func_lazy_call_returns_iterator() {
     assert_eq!(
         value(
             r"
-gen count() {
+func count() {
   yield 1
   yield 2
 }
@@ -31,7 +31,7 @@ type(count())
 fn generator_next_and_stop() {
     assert_num(
         r"
-gen count() {
+func count() {
   yield 10
   yield 20
 }
@@ -42,7 +42,7 @@ next(g) + next(g)
     );
     run_err(
         r"
-gen once() {
+func once() {
   yield 1
 }
 let g = once()
@@ -56,7 +56,7 @@ next(g)
 fn generator_preserves_local_const_across_yield() {
     run_err(
         r"
-gen values() {
+func values() {
   const x = 1
   yield x
   x = 2
@@ -72,7 +72,7 @@ next(g)
 fn generator_for_in() {
     assert_num(
         r"
-gen count(n) {
+func count(n) {
   var i = 0
   while (i < n) {
     yield i
@@ -109,7 +109,7 @@ fn generator_bare_yield_is_none() {
     assert_eq!(
         value(
             r"
-gen g() {
+func g() {
   yield
 }
 next(g())
@@ -124,7 +124,7 @@ next(g())
 fn generator_return_expr_yields_then_ends() {
     assert_num(
         r"
-gen g() {
+func g() {
   yield 1
   return 2
 }
@@ -149,11 +149,11 @@ next(it)
 fn generator_yield_from() {
     assert_list(
         r"
-gen inner() {
+func inner() {
   yield 1
   yield 2
 }
-gen outer() {
+func outer() {
   yield 0
   yield from inner()
   yield 3
@@ -168,7 +168,7 @@ gen outer() {
 fn generator_yield_from_list() {
     assert_list(
         r"
-gen g() {
+func g() {
   yield from [10, 20]
 }
 [x for (x in g())]
@@ -218,7 +218,7 @@ fn yield_at_module_level_errors() {
 fn yield_inside_try_does_not_catch_caller_throw() {
     assert_num(
         r#"
-gen g() {
+func g() {
   try {
     yield 1
     10
@@ -242,7 +242,7 @@ try {
 fn yield_inside_for_does_not_steal_caller_iterator() {
     assert_num(
         r#"
-gen g() {
+func g() {
   for (x in [1, 2, 3]) {
     yield x
   }

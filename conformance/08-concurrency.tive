@@ -1,4 +1,4 @@
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 let ch = Channel()
 go do {
   ch.send(41)

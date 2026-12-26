@@ -70,7 +70,7 @@ fn library() -> PathBuf {
 fn header() -> String {
     format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let lib = C.frompath({path:?})
 extern(lib, "call_thread") func call_thread(implicit cb: C.types.void_ptr, implicit n: C.types.int32_t) -> C.types.int32_t : num.(i32.(_)) ...
 extern(lib, "call_inline") func call_inline(implicit cb: C.types.void_ptr, implicit n: C.types.int32_t) -> C.types.int32_t : num.(i32.(_)) ...
@@ -195,7 +195,7 @@ first == -7 and second == -7 and len(bridge.errors()) >= 2
 fn late_callback_after_vm_destruction_uses_tombstone() {
     let mut vm = Vm::with_workers(1);
     let value = optive::run_source_in_vm(&mut vm, r#"
-use std.language.{ C }
+import std.language.{ C }
 let bridge = C.callback_bridge()
 let cb = bridge.callback(do(n) { n + 1 }, [C.types.int32_t], C.types.int32_t, {"mode":"request", "default":-9})
 cb[0]

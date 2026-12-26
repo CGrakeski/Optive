@@ -35,20 +35,18 @@ const fn style_for(kind: TokenKind) -> Style {
         Ampersand, Arrow, Assign, Bang, Bar, BlockComment, BytesLiteral, Caret, Colon, ColonColon,
         ColonEq, Comma, Dot, Ellipsis, EqEq, FStringLiteral, FatArrow, Ge, Gt, GtGt, KwAnd, KwAs,
         KwAwait, KwBreak, KwCase, KwCatch, KwConst, KwContinue, KwDel, KwDo, KwElif, KwElse,
-        KwEnum, KwExport, KwFor, KwFriend, KwFunc, KwGen, KwGo, KwHandle, KwIf, KwImport, KwIn,
-        KwIs, KwLet, KwLoop, KwMacro, KwMake, KwMatch, KwNot, KwOr, KwOutside, KwOverload, KwPar,
-        KwProtocol, KwQuote, KwReturn, KwSelect, KwSnap, KwStruct, KwSuspend, KwThen, KwThrow,
-        KwTry, KwTyped, KwUse, KwVar, KwVariant, KwWhile, KwWith, KwYield, Le, LineComment, Lt,
-        LtLt, Minus, Ne, NumLiteral, Percent, Pipe, Placeholder, Plus, Slash, Star, StarStar,
-        StringLiteral, Tilde,
+        KwEnum, KwExport, KwFor, KwFriend, KwFunc, KwGo, KwIf, KwImport, KwIn, KwIs, KwLet, KwLoop,
+        KwMacro, KwMake, KwMatch, KwNot, KwOr, KwOutside, KwOverload, KwPar, KwProtocol, KwQuote,
+        KwReturn, KwSelect, KwStruct, KwSuspend, KwThen, KwThrow, KwTry, KwTyped, KwVar, KwVariant,
+        KwWhile, KwWith, KwYield, Le, LineComment, Lt, LtLt, Minus, Ne, NumLiteral, Percent, Pipe,
+        Placeholder, Plus, Slash, Star, StarStar, StringLiteral, Tilde,
     };
     match kind {
-        KwLet | KwVar | KwConst | KwFunc | KwGen | KwFriend | KwDo | KwReturn | KwIf | KwElif
-        | KwElse | KwAnd | KwOr | KwNot | KwLoop | KwWhile | KwBreak | KwContinue | KwImport
-        | KwUse | KwAs | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen | KwHandle
-        | KwGo | KwPar | KwSnap | KwAwait | KwSelect | KwYield | KwSuspend | KwMatch | KwCase
-        | KwTry | KwCatch | KwThrow | KwDel | KwOutside | KwOverload | KwMacro | KwQuote
-        | KwTyped => Style::Kw,
+        KwLet | KwVar | KwConst | KwFunc | KwFriend | KwDo | KwReturn | KwIf | KwElif | KwElse
+        | KwAnd | KwOr | KwNot | KwLoop | KwWhile | KwBreak | KwContinue | KwImport | KwAs
+        | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen | KwGo | KwPar | KwAwait
+        | KwSelect | KwYield | KwSuspend | KwMatch | KwCase | KwTry | KwCatch | KwThrow | KwDel
+        | KwOutside | KwOverload | KwMacro | KwQuote | KwTyped => Style::Kw,
 
         KwVariant | KwEnum | KwStruct | KwProtocol | ColonColon => Style::TypeKw,
 
@@ -234,6 +232,15 @@ mod tests {
         assert!(s.contains("let"));
         assert!(s.contains("42"));
         assert!(s.contains(RESET));
+    }
+
+    #[test]
+    fn removed_keywords_are_plain_identifiers() {
+        for word in ["gen", "handle", "snap"] {
+            let s = highlight_tive_line(word);
+            assert!(!s.contains(KW), "{word}: {s:?}");
+            assert!(s.contains(word), "{word}: {s:?}");
+        }
     }
 
     #[test]

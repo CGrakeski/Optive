@@ -132,7 +132,7 @@ fn imported_interface_values_participate_in_ctfe() {
     let mut imported = std::collections::HashMap::new();
     imported.insert("BASE".to_string(), Value::Num(Num::from_i64(21)));
     let program = optive::compile_with_const_values(
-        "use constants.{ BASE }\nconst ANSWER = BASE * 2\nANSWER\n",
+        "import constants.{ BASE }\nconst ANSWER = BASE * 2\nANSWER\n",
         imported,
     )
     .expect("compile with imported const interface");

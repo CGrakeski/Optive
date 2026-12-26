@@ -139,28 +139,28 @@ std.text.from_bytes(std.archive.zip_read(z, "docs/readme.txt")) + "|" + str(std.
 fn iter_predicates_search_and_count_cover_both_outcomes() {
     assert_num(
         r"
-use std.iter.{ count, find }
+import std.iter.{ count, find }
 count([10, 20, 30]) + find([1, 3, 4], do(x) { x % 2 == 0 })
 ",
         "7",
     );
     assert_bool(
         r"
-use std.iter.{ any, all }
+import std.iter.{ any, all }
 any([1, 2, 3], do(x) { x > 2 }) and all([1, 2, 3], do(x) { x > 0 })
 ",
         true,
     );
     assert_bool(
         r"
-use std.iter.{ any, all }
+import std.iter.{ any, all }
 (not any([1, 2], do(x) { x > 9 })) and (not all([1, 0], do(x) { x > 0 }))
 ",
         true,
     );
     assert_bool(
         r"
-use std.iter.{ find }
+import std.iter.{ find }
 find([1, 3], do(x) { x % 2 == 0 }) == none
 ",
         true,
@@ -171,7 +171,7 @@ find([1, 3], do(x) { x % 2 == 0 }) == none
 fn iter_materializers_filter_zip_and_next_default() {
     assert_text(
         r#"
-use std.iter.{ filter, zip, to_list, to_set, iter, next }
+import std.iter.{ filter, zip, to_list, to_set, iter, next }
 let evens = to_list(filter([1, 2, 3, 4], do(x) { x % 2 == 0 }))
 let pairs = to_list(zip([1, 2], ["a", "b", "c"]))
 let unique = to_set([1, 1, 2])
@@ -199,14 +199,14 @@ fn iter_argument_errors_are_reported_at_the_api_boundary() {
 fn text_partition_padding_case_and_affix_families() {
     assert_text(
         r#"
-use std.text.{ rsplit, split_once, rsplit_once, partition, rpartition }
+import std.text.{ rsplit, split_once, rsplit_once, partition, rpartition }
 str(rsplit("a-b-c", "-", 1)) + "|" + str(split_once("a:b", ":")) + "|" + str(rsplit_once("a:b:c", ":")) + "|" + str(partition("abc", ":")) + "|" + str(rpartition("abc", ":"))
 "#,
         "[\"a-b\", \"c\"]|(\"a\", \"b\")|(\"a:b\", \"c\")|(\"abc\", \"\", \"\")|(\"\", \"\", \"abc\")",
     );
     assert_text(
         r#"
-use std.text.{ ljust, rjust, center, zfill, title, swapcase, removeprefix, removesuffix }
+import std.text.{ ljust, rjust, center, zfill, title, swapcase, removeprefix, removesuffix }
 ljust("x", 3, ".") + "|" + rjust("x", 3, ".") + "|" + center("x", 4, ".") + "|" + zfill("-7", 4) + "|" + title("hELLO world") + "|" + swapcase("Ab-1") + "|" + removeprefix("foobar", "foo") + "|" + removesuffix("foobar", "bar")
 "#,
         "x..|..x|.x..|-007|Hello World|aB-1|bar|foo",
@@ -217,7 +217,7 @@ ljust("x", 3, ".") + "|" + rjust("x", 3, ".") + "|" + center("x", 4, ".") + "|" 
 fn text_unicode_conversion_search_and_validation() {
     assert_text(
         r#"
-use std.text.{ chars, codepoints, from_chars, from_codepoints, byte_len, rfind, replace_n, cmp }
+import std.text.{ chars, codepoints, from_chars, from_codepoints, byte_len, rfind, replace_n, cmp }
 from_chars(chars("A好")) + "|" + from_codepoints(codepoints("é")) + "|" + str(byte_len("é")) + "|" + str(rfind("a好a好", "好")) + "|" + replace_n("aaaa", "a", "x", 2) + "|" + str(cmp("a", "b"))
 "#,
         "A好|é|2|3|xxaa|-1",

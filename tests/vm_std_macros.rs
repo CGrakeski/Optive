@@ -16,7 +16,7 @@ use optive::value::Value;
 fn macros_assert_eq_ok() {
     let _ = value(
         r"
-use std.macros.{ assert_eq }
+import std.macros.{ assert_eq }
 assert_eq{1 + 1, 2}
 0
 ",
@@ -27,7 +27,7 @@ assert_eq{1 + 1, 2}
 fn macros_assert_eq_fails() {
     run_err(
         r"
-use std.macros.{ assert_eq }
+import std.macros.{ assert_eq }
 assert_eq{1, 2}
 ",
     );
@@ -37,7 +37,7 @@ assert_eq{1, 2}
 fn macros_dbg_returns_value() {
     assert_num(
         r"
-use std.macros.{ dbg }
+import std.macros.{ dbg }
 dbg{6 * 7}
 ",
         "42",
@@ -48,7 +48,7 @@ dbg{6 * 7}
 fn macros_or_else() {
     assert_num(
         r"
-use std.macros.{ or_else }
+import std.macros.{ or_else }
 or_else{none, 9}
 ",
         "9",
@@ -59,7 +59,7 @@ or_else{none, 9}
 fn macros_todo_throws() {
     run_err(
         r"
-use std.macros.{ todo }
+import std.macros.{ todo }
 todo{}
 ",
     );
@@ -69,14 +69,14 @@ todo{}
 fn macros_when_unless() {
     assert_num(
         r"
-use std.macros.{ when, unless }
+import std.macros.{ when, unless }
 when{true, 7}
 ",
         "7",
     );
     assert_num(
         r"
-use std.macros.{ unless }
+import std.macros.{ unless }
 unless{false, 11}
 ",
         "11",
@@ -87,14 +87,14 @@ unless{false, 11}
 fn macros_identity_and_stringify() {
     assert_num(
         r"
-use std.macros.{ identity }
+import std.macros.{ identity }
 identity{3 + 4}
 ",
         "7",
     );
     match value(
         r"
-use std.macros.{ stringify }
+import std.macros.{ stringify }
 stringify{1 + 2}
 ",
     ) {

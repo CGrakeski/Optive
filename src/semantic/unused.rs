@@ -342,9 +342,7 @@ fn walk_expr_uses(expr: &Expr, used: &mut HashSet<String>) {
             used.insert(n.clone());
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::Await { operand }
         | ExprKind::TryPropagate { operand } => walk_expr_uses(operand, used),
         ExprKind::TypeConvert { type_expr, value } => {

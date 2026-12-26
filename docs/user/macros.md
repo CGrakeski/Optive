@@ -31,7 +31,7 @@ do(wrapper) { wrapper() } func run_now() {
 可用装饰器和参数以 `std.decos` 当前导出为准，例如 `log`、`once`、`memoize`、`timer`、`debug`、`retry`、`validate`、`catch`、`deprecated`、`trace`、`singleton`。使用标准装饰器前先从 `std.decos` 导入：
 
 ```tive
-use std.decos.{ memoize }
+import std.decos.{ memoize }
 
 memoize func square(x) {
     x * x
@@ -43,7 +43,7 @@ memoize func square(x) {
 宏接收的是**未求值的语法片段**（token 串），而不是已经求值的值。宏调用使用花括号，与圆括号的函数调用一眼可分：
 
 ```tive
-use std.macros.{ assert_eq, or_else }
+import std.macros.{ assert_eq, or_else }
 
 assert_eq{1 + 1, 2}
 let value = or_else{none, 42}
@@ -54,7 +54,7 @@ let value = or_else{none, 42}
 `time_it` 接受表达式、单条语句、多行语句块（换行分隔）或空输入：它执行大括号内的代码并返回结果。表达式或单条语句返回其求值结果，多语句块返回最后一条表达式语句的值，空输入 `time_it{}` 返回 `none`；若输入本身是函数值（如 `do() { 40 + 2 }`），则直接返回该函数而不立即调用它。计时使用 `std.time.monotonic()`，并通过标准输出打印一行 `[time_it] <耗时> s`（`<耗时>` 是运行时数值的正常显示，不承诺固定小数位；空输入也会打印耗时）。例如：
 
 ```tive
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 
 let answer = time_it{ 40 + 2 }    // 打印 [time_it] ... s，返回 42
 print(answer)                     // 42

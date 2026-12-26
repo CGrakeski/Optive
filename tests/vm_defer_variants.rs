@@ -52,7 +52,7 @@ n
 fn standard_variants_construct_and_match() {
     assert_num(
         r#"
-use std.variants.{ Result, Option, Either }
+import std.variants.{ Result, Option, Either }
 let result = Result.Ok(40)
 let option = Option.Some(1)
 let absent = Option.None()
@@ -72,7 +72,7 @@ total
 fn question_unwraps_success_and_propagates_failure_through_defer() {
     assert_text(
         r#"
-use std.variants.{ Result, Option }
+import std.variants.{ Result, Option }
 var log = []
 func result(ok) -> Result {
     defer { log.append("result") }

@@ -155,7 +155,7 @@ let x:: Never = 1
 fn literal_via_isinstance() {
     assert_num(
         r#"
-use std.typing.{ Literal }
+import std.typing.{ Literal }
 if isinstance("hi", Literal("hi")) then 1 else 0
 "#,
         "1",
@@ -166,7 +166,7 @@ if isinstance("hi", Literal("hi")) then 1 else 0
 fn literal_via_isinstance_rejects() {
     assert_num(
         r#"
-use std.typing.{ Literal }
+import std.typing.{ Literal }
 if isinstance("bye", Literal("hi")) then 1 else 0
 "#,
         "0",
@@ -187,7 +187,7 @@ d["b"] = "oops"
 fn isinstance_accepts_typespec_union() {
     assert_num(
         r"
-use std.typing.{ Union }
+import std.typing.{ Union }
 if isinstance(1, Union(num, text)) then 1 else 0
 ",
         "1",

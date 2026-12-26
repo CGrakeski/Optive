@@ -884,14 +884,14 @@ variant Outcome {
 
     #[test]
     fn unused_import_reported() {
-        let d = msgs("use std.math.{ sin }\nlet x = 1\nprint(x)\n");
+        let d = msgs("import std.math.{ sin }\nlet x = 1\nprint(x)\n");
         assert!(d.iter().any(|m| m.contains("unused import `sin`")), "{d:?}");
     }
 
     #[test]
     fn import_referenced_only_by_match_pattern_is_used() {
         let d = msgs(
-            "use std.variants.{ Result }\nfunc describe(value) {\n  match (value) {\n    case Result.Ok(v) { v }\n    case Result.Err(e) { e }\n  }\n}\n",
+            "import std.variants.{ Result }\nfunc describe(value) {\n  match (value) {\n    case Result.Ok(v) { v }\n    case Result.Err(e) { e }\n  }\n}\n",
         );
         assert!(
             !d.iter().any(|m| m.contains("unused import `Result`")),
@@ -997,7 +997,7 @@ variant Outcome {
         );
 
         let use_program =
-            Parser::parse("use \"definitely_missing.tive\".{ value }\nprint(value)\n")
+            Parser::parse("import \"definitely_missing.tive\".{ value }\nprint(value)\n")
                 .expect("parse use");
         let use_diags = analyze_in(&use_program, "file:///tmp/main.tive", &HashMap::new());
         assert!(

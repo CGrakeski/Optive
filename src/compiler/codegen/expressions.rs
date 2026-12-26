@@ -26,7 +26,7 @@ impl Generator {
                     return_strong: false,
                     return_wrapper: None,
                     captured_names: HashSet::new(),
-                    is_generator: false,
+                    is_generator: method.is_generator,
                     display_name: None,
                 },
             )?;
@@ -800,24 +800,6 @@ impl Generator {
                 self.gen_expr(else_expr)?;
                 self.codegen.mark_label(end);
             }
-            ExprKind::Handle { operand } => {
-                let catch_label = self.codegen.fresh_label();
-                let end_label = self.codegen.fresh_label();
-                self.codegen.emit(Instruction::EnterTry {
-                    catch_label,
-                    else_label: 0,
-                    end_label,
-                });
-                // 与 try 一样入栈，使 loop 内 break/continue 能补发 PopTry。
-                self.handler_stack.push(OpenHandler::Try);
-                self.gen_expr(operand)?;
-                self.codegen.emit(Instruction::Goto(end_label));
-                self.codegen.mark_label(catch_label);
-                self.codegen.emit(Instruction::Push(Value::None));
-                self.codegen.mark_label(end_label);
-                self.handler_stack.pop();
-                self.codegen.emit(Instruction::PopTry);
-            }
             ExprKind::Go { operand } => {
                 self.gen_go_operand(operand)?;
             }
@@ -826,10 +808,6 @@ impl Generator {
             }
             ExprKind::ParBlock { exprs } => {
                 self.gen_par_block(exprs)?;
-            }
-            ExprKind::Snap { operand } => {
-                self.gen_expr(operand)?;
-                self.codegen.emit(Instruction::Snap);
             }
             ExprKind::TryPropagate { operand } => {
                 if self.current_func.is_none() || self.yielding {

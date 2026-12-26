@@ -174,9 +174,7 @@ pub fn walk_expr<V: VisitMut + ?Sized>(v: &mut V, expr: &mut Expr) {
             }
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand }
         | ExprKind::Await { operand } => v.expr(operand),
         ExprKind::Binary { left, right, .. } => {

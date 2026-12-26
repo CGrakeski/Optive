@@ -30,7 +30,7 @@ fn assert_time_line(out: &str) {
 fn time_it_expression_returns_value() {
     let (value, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 print(time_it{ 40 + 2 })
 "#,
     );
@@ -40,7 +40,7 @@ print(time_it{ 40 + 2 })
 
     let (value, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 time_it{ 40 + 2 }
 "#,
     );
@@ -55,7 +55,7 @@ time_it{ 40 + 2 }
 fn time_it_call_expression_returns_value() {
     let (_, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 func f() {
     return 7
 }
@@ -70,7 +70,7 @@ print(time_it{ f() })
 fn time_it_statement_block_runs() {
     let (value, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 time_it{ print("hi") }
 "#,
     );
@@ -83,7 +83,7 @@ time_it{ print("hi") }
 fn time_it_function_expression_returns_function() {
     let (_, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 let x = time_it{ do() { 40 + 2 } }
 print(x())
 "#,
@@ -96,7 +96,7 @@ print(x())
 fn time_it_empty_input_returns_none() {
     let (_, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 let r = time_it{}
 print(r)
 "#,
@@ -109,7 +109,7 @@ print(r)
 fn time_it_multi_statement_block_returns_last_value() {
     let (_, out) = run_capture(
         r#"
-use std.macros.{ time_it }
+import std.macros.{ time_it }
 print(time_it{
     let a = 1
     a + 41

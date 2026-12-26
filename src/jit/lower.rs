@@ -188,8 +188,7 @@ fn classify(ins: &Instruction) -> Option<UnsupportedKind> {
         | Instruction::EndTry
         | Instruction::PopTry
         | Instruction::PushExc
-        | Instruction::ExcMatch(_)
-        | Instruction::Snap => Some(UnsupportedKind::Exception),
+        | Instruction::ExcMatch(_) => Some(UnsupportedKind::Exception),
         _ => None,
     }
 }

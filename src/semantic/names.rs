@@ -30,14 +30,14 @@ pub fn analyze_program(program: &Program) -> Vec<Diag> {
     cx.diags
 }
 
-/// `import std.math` / `use std.math.{ sin }` 引入的 std 绑定。
+/// `import std.math` / `import std.math.{ sin }` 引入的 std 绑定。
 ///
 /// 名字取自 registry 静态表，避免每次 hoist 再分配 `String`。
 #[derive(Clone, Copy)]
 enum StdBinding {
     /// 绑定到整个子模块，如 `import std.math` 后的 `math`。
     Module(&'static str),
-    /// 绑定到单个导出，如 `use std.math.{ sin }` 后的 `sin`。
+    /// 绑定到单个导出，如 `import std.math.{ sin }` 后的 `sin`。
     Export {
         module: &'static str,
         name: &'static str,
@@ -278,7 +278,7 @@ fn hoist_stmt(stmt: &Stmt, cx: &mut Cx) {
                 let local = it.alias.as_deref().unwrap_or(it.name.as_str());
                 cx.define(local.to_string());
                 let binding = match module {
-                    // `use std.{ x }`：x 是子模块或 std 根导出。
+                    // `import std.{ x }`：x 是子模块或 std 根导出。
                     ModuleRef::Qualified(parts) if parts.as_slice() == ["std"] => {
                         std_root_item(&it.name).map(|item| match item {
                             StdRootItem::Module(m) => StdBinding::Module(m),
@@ -288,7 +288,7 @@ fn hoist_stmt(stmt: &Stmt, cx: &mut Cx) {
                             },
                         })
                     }
-                    // `use std.math.{ sin }`：已知模块的单个导出。
+                    // `import std.math.{ sin }`：已知模块的单个导出。
                     ModuleRef::Qualified(parts) if parts.len() == 2 && parts[0] == "std" => {
                         let m = parts[1].as_str();
                         match (known_std_module(m), known_std_export(m, &it.name)) {
@@ -693,9 +693,7 @@ fn walk_expr(expr: &Expr, cx: &mut Cx) {
             }
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand }
         | ExprKind::Await { operand } => walk_expr(operand, cx),
         ExprKind::Binary { left, right, .. } => {
@@ -1341,7 +1339,7 @@ mod tests {
     fn known_names_ok() {
         assert!(diags("let x = 1\nprint(x)\nprint(len([1]))\n").is_empty());
         assert!(diags("func add(a, b) { a + b }\nadd(1, 2)\n").is_empty());
-        assert!(diags("use std.math.{ sin }\nprint(sin(0))\n").is_empty());
+        assert!(diags("import std.math.{ sin }\nprint(sin(0))\n").is_empty());
         assert!(diags("std.math.sin(0)\n").is_empty());
         assert!(diags("print(__package__)\n").is_empty());
     }

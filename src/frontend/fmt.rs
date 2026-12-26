@@ -182,7 +182,7 @@ impl Formatter {
                 return_strong,
                 return_wrapper,
                 body,
-                is_generator,
+                is_generator: _,
                 is_const,
             } => {
                 for d in decorators {
@@ -193,11 +193,7 @@ impl Formatter {
                 if *is_const {
                     self.buf.push_str("const ");
                 }
-                if *is_generator {
-                    self.buf.push_str("gen ");
-                } else {
-                    self.buf.push_str("func ");
-                }
+                self.buf.push_str("func ");
                 self.buf.push_str(name);
                 self.emit_type_params(type_params);
                 self.emit_param_list(params, depth);
@@ -498,7 +494,7 @@ impl Formatter {
                 }
             }
             Stmt::Use { module, items } => {
-                self.buf.push_str("use ");
+                self.buf.push_str("import ");
                 self.emit_module_ref(module);
                 self.buf.push_str(".{ ");
                 for (i, it) in items.iter().enumerate() {
@@ -1288,10 +1284,6 @@ impl Formatter {
                 self.buf.push_str(" else ");
                 self.emit_expr_replacing(else_expr, depth, replace_var, with);
             }
-            ExprKind::Handle { operand } => {
-                self.buf.push_str("handle ");
-                self.emit_expr_replacing(operand, depth, replace_var, with);
-            }
             ExprKind::Go { operand } => {
                 self.buf.push_str("go ");
                 self.emit_expr_replacing(operand, depth, replace_var, with);
@@ -1323,10 +1315,6 @@ impl Formatter {
                 }
                 self.indent(depth);
                 self.buf.push('}');
-            }
-            ExprKind::Snap { operand } => {
-                self.buf.push_str("snap ");
-                self.emit_expr_replacing(operand, depth, replace_var, with);
             }
             ExprKind::Await { operand } => {
                 self.buf.push_str("await ");
@@ -1603,7 +1591,7 @@ const fn unary_op_str(op: UnaryOp) -> &'static str {
     }
 }
 
-/// Binding strengths follow Parser's expression levels. Prefix task/handle
+/// Binding strengths follow Parser's expression levels. Prefix task
 /// operators consume a comparison expression; `not` binds below membership.
 fn expr_precedence(expr: &Expr) -> u8 {
     match &expr.kind {
@@ -1633,10 +1621,7 @@ fn expr_precedence(expr: &Expr) -> u8 {
             ..
         } => 4,
         ExprKind::Unary { .. } => 14,
-        ExprKind::Handle { .. }
-        | ExprKind::Go { .. }
-        | ExprKind::Snap { .. }
-        | ExprKind::Await { .. } => 6,
+        ExprKind::Go { .. } | ExprKind::Await { .. } => 6,
         ExprKind::Call { .. }
         | ExprKind::MacroCall { .. }
         | ExprKind::Member { .. }

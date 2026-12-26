@@ -2,8 +2,8 @@
 //
 //   Optive test
 
-use std.test.{ assert_eq, assert_true }
-use "../src/rhythm.tive".{ make_pulse, cycle_steps, hit_steps, shared_hits, coincidence_counts, fraction_text }
+import std.test.{ assert_eq, assert_true }
+import "../src/rhythm.tive".{ make_pulse, cycle_steps, hit_steps, shared_hits, coincidence_counts, fraction_text }
 
 // 3:4 —— 一个周期 12 步，只有起点重合。
 let three = make_pulse(3, 880)

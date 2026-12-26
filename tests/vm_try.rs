@@ -186,23 +186,62 @@ try {
 }
 
 #[test]
-fn handle_host_errors() {
+fn try_catches_host_errors() {
     use common::assert_bool;
-    assert_bool("handle no_such is none", true);
-    assert_bool("handle [1][9] is none", true);
-    assert_bool(r#"handle {"a":1}[2] is none"#, true);
+    assert_bool(
+        r#"
+func safe(f) {
+    try {
+        return f()
+    } catch (e) {
+        return none
+    }
+}
+safe(do() { no_such }) is none
+"#,
+        true,
+    );
+    assert_bool(
+        r#"
+func safe(f) {
+    try {
+        return f()
+    } catch (e) {
+        return none
+    }
+}
+safe(do() { [1][9] }) is none
+"#,
+        true,
+    );
+    assert_bool(
+        r#"
+func safe(f) {
+    try {
+        return f()
+    } catch (e) {
+        return none
+    }
+}
+safe(do() { {"a":1}[2] }) is none
+"#,
+        true,
+    );
 }
 
-/// break 越过 handle 时必须 PopTry，否则后续异常会跳进已废弃的 catch PC。
+/// break 越过 try/catch 时必须 PopTry，否则后续异常会跳进已废弃的 catch PC。
 #[test]
-fn handle_break_clears_try_frame() {
+fn try_break_clears_try_frame() {
     assert_num(
         r"
 var n = 0
 loop {
-    let _ = handle (1 / 0)
-    n = n + 1
-    if (n == 1) { break }
+    try {
+        1 / 0
+    } catch (e: ZeroDivisionError) {
+        n = n + 1
+        break
+    }
 }
 try {
     1 / 0
@@ -214,17 +253,19 @@ try {
     );
 }
 
-/// break 从 handle 操作数内的 match 块跳出时也要 `PopTry`。
+/// break 从 try 块内跳出时也要 `PopTry`。
 #[test]
-fn handle_break_inside_match_operand() {
+fn try_break_inside_try_block() {
     assert_num(
         r"
 var n = 0
 loop {
     n = n + 1
-    let _ = handle (match (n) {
-        case (1) { break }
-    } else { 0 })
+    try {
+        if (n == 1) { break }
+    } catch (e) {
+        n = n + 50
+    }
     n = n + 100
 }
 n

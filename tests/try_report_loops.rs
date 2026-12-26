@@ -10,7 +10,7 @@ use optive::vm::Vm;
 fn range_direct_loop_semantics() {
     let v = value(
         r"
-use std.math.{ range }
+import std.math.{ range }
 var out = []
 for (x in range(3)) { out = out + [x] }
 for (x in range(5, 0, -2)) { out = out + [x] }
@@ -25,7 +25,7 @@ out
 fn range_direct_loop_inside_function_and_loop_var_mutation() {
     let v = value(
         r"
-use std.math.{ range }
+import std.math.{ range }
 func run(n) {
     var out = []
     for (x in range(0, n)) {
@@ -44,7 +44,7 @@ run(5)
 fn range_direct_loop_break_and_continue() {
     let v = value(
         r"
-use std.math.{ range }
+import std.math.{ range }
 var out = []
 for (x in range(0, 10)) {
     if (x == 2) { continue }
@@ -61,7 +61,7 @@ out
 fn range_direct_loop_respects_user_shadowing() {
     let v = value(
         r"
-use std.math.{ range }
+import std.math.{ range }
 func range(a, b) { return [7, 8] }
 var out = []
 for (x in range(0, 3)) { out = out + [x] }
@@ -74,7 +74,7 @@ out
 #[test]
 fn script_osr_enters_native_for_direct_range_in_single_run() {
     let source = r"
-use std.math.{ range }
+import std.math.{ range }
 var total = 0
 for (k in range(0, 200000)) { total = total + k }
 total

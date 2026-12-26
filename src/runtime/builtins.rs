@@ -851,7 +851,7 @@ fn builtin_help(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         println!(
             "Optive help\n\
              Builtins: print, len, str, repr, convert, iter, next, input, int, dict, eval, help, exit, ...\n\
-             Import std: use std.math / std.io / std.json / ...\n\
+             Import std: import std.math / std.io / std.json / ...\n\
              Typing:\n\
                : T      soft annotation\n\
                :: T     strong runtime contract\n\

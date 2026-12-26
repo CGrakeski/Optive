@@ -25,7 +25,7 @@ fn full_caps_allow_fs_roundtrip() {
     let caps = Capabilities::full();
     let v = run_with_caps(
         r#"
-use std.fs.{ write_text, read_text, remove }
+import std.fs.{ write_text, read_text, remove }
 let p = "__ol_test_sandbox_full.txt"
 write_text(p, "ok")
 let t = read_text(p)
@@ -69,7 +69,7 @@ fn sandbox_blocks_fs_escape() {
     // `..` 逃逸到沙箱根之外，应在触盘前被拦下。
     assert_caps_err(
         r#"
-use std.fs.{ read_text }
+import std.fs.{ read_text }
 read_text("../__ol_test_sandbox_escape.txt")
 "#,
         caps,
@@ -82,7 +82,7 @@ fn sandbox_allows_under_root() {
     let caps = Capabilities::sandbox(cwd_root());
     let v = run_with_caps(
         r#"
-use std.fs.{ write_text, read_text, remove }
+import std.fs.{ write_text, read_text, remove }
 let p = "__ol_test_sandbox_inside.txt"
 write_text(p, "inside-ok")
 let t = read_text(p)
@@ -103,7 +103,7 @@ fn sandbox_blocks_env_mutation() {
     let caps = Capabilities::sandbox(cwd_root());
     assert_caps_err(
         r#"
-use std.os.{ setenv }
+import std.os.{ setenv }
 setenv("OPTIVE_SANDBOX_TEST", "1")
 "#,
         caps,
@@ -116,7 +116,7 @@ fn sandbox_blocks_chdir() {
     let caps = Capabilities::sandbox(cwd_root());
     assert_caps_err(
         r#"
-use std.os.{ chdir }
+import std.os.{ chdir }
 chdir("..")
 "#,
         caps,
@@ -129,7 +129,7 @@ fn sandbox_blocks_getenv() {
     let caps = Capabilities::sandbox(cwd_root());
     assert_caps_err(
         r#"
-use std.os.{ getenv }
+import std.os.{ getenv }
 getenv("PATH")
 "#,
         caps,
@@ -142,7 +142,7 @@ fn empty_roots_blocks_all_fs() {
     let caps = Capabilities::sandbox(vec![]);
     assert_caps_err(
         r#"
-use std.fs.{ exists }
+import std.fs.{ exists }
 exists("anything.txt")
 "#,
         caps,
@@ -165,7 +165,7 @@ fn allow_path_alone_keeps_network() {
     // 文件在根下应可访问。
     let v = run_with_caps(
         r#"
-use std.fs.{ write_text, read_text, remove }
+import std.fs.{ write_text, read_text, remove }
 let p = "__ol_test_sandbox_allowpath.txt"
 write_text(p, "x")
 let t = read_text(p)
@@ -194,7 +194,7 @@ fn allow_path_blocks_escape() {
     };
     assert_caps_err(
         r#"
-use std.fs.{ write_text }
+import std.fs.{ write_text }
 write_text("../__ol_test_sandbox_escape2.txt", "x")
 "#,
         caps,
@@ -207,7 +207,7 @@ fn sandbox_blocks_remove_dir_escape() {
     let caps = Capabilities::sandbox(cwd_root());
     assert_caps_err(
         r#"
-use std.fs.{ remove_dir }
+import std.fs.{ remove_dir }
 remove_dir("../__ol_test_sandbox_escape_dir")
 "#,
         caps,
@@ -220,7 +220,7 @@ fn sandbox_blocks_rename_escape() {
     let caps = Capabilities::sandbox(cwd_root());
     assert_caps_err(
         r#"
-use std.fs.{ rename }
+import std.fs.{ rename }
 rename("../__ol_a.txt", "../__ol_b.txt")
 "#,
         caps,
@@ -333,7 +333,7 @@ fn filesystem_sandbox_rejects_path_based_ffi_even_when_ffi_enabled() {
     let mut caps = Capabilities::sandbox(vec![root.clone()]);
     caps.ffi = true;
     assert_caps_err(
-        "use std.language.{ C }\nC.frompath(\"missing.dll\")",
+        "import std.language.{ C }\nC.frompath(\"missing.dll\")",
         caps,
         "platform loader",
     );

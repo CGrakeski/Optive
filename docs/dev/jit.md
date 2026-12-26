@@ -46,7 +46,7 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 
 ## 直接 `range` 循环
 
-`for (x in range(...))` 在顶层或函数中，当可被代码生成识别为 `std.math.range(...)`（或通过 `use std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器。三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错）；其他 `for` 仍使用通用迭代器协议。
+`for (x in range(...))` 在顶层或函数中，当可被代码生成识别为 `std.math.range(...)`（或通过 `import std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器。三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错）；其他 `for` 仍使用通用迭代器协议。
 
 ## 诊断与验证
 

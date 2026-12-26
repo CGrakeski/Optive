@@ -617,10 +617,8 @@ fn collect_expr(expr: &Expr, locals: &HashMap<String, ()>, free: &mut HashSet<St
             collect_expr(then_expr, locals, free);
             collect_expr(else_expr, locals, free);
         }
-        ExprKind::Handle { operand } => collect_expr(operand, locals, free),
         ExprKind::Go { operand }
         | ExprKind::Await { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand } => {
             collect_expr(operand, locals, free);
         }
@@ -769,7 +767,7 @@ fn collect_script_scope_var_names(stmt: &Stmt, out: &mut Vec<String>, seen: &mut
     }
 }
 
-/// 所有嵌套可调用（`func`/`do`/`gen` 等）引用到的自由名字。
+/// 所有嵌套可调用（`func`/`do` 等）引用到的自由名字。
 /// 脚本顶层若把这类名字编成块内局部，闭包只能按全局读取，故需提升为脚本全局。
 #[must_use]
 pub fn nested_callable_free_names(program: &Program) -> HashSet<String> {
@@ -1119,10 +1117,8 @@ fn walk_expr_callables(expr: &Expr, free: &mut HashSet<String>) {
         | ExprKind::Member {
             object: operand, ..
         }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
         | ExprKind::Await { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand } => walk_expr_callables(operand, free),
         ExprKind::Binary { left, right, .. } | ExprKind::Pipeline { left, right, .. } => {
             walk_expr_callables(left, free);

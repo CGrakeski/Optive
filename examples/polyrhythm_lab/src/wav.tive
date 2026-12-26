@@ -6,8 +6,8 @@
 //
 // 每个脉冲的轨道用 `go` 并发渲染，主线程只做混音和编码。
 
-use std.bin.{ pack }
-use std.math.{ sin, exp, round, clamp, range }
+import std.bin.{ pack }
+import std.math.{ sin, exp, round, clamp, range }
 
 const TWO_PI = 6.283185307179586
 const CLICK_MS = 45

@@ -878,7 +878,6 @@ enum StepAction {
     IterNext,
     IterEnd,
     Throw,
-    Snap,
     PushExc,
     EnterTry {
         catch_label: usize,

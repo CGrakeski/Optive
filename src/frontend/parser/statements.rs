@@ -13,7 +13,10 @@ impl Parser {
             return Ok(Stmt::Block(Block::new()));
         }
 
-        if self.match_kind(TokenKind::KwWith) && self.check(TokenKind::LParen) {
+        if self.check(TokenKind::KwWith)
+            && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::LParen)
+        {
+            self.advance();
             return self.parse_with_stmt();
         }
 
@@ -22,10 +25,7 @@ impl Parser {
             decorators.extend(self.parse_decorator_prefix()?);
             self.expect(TokenKind::KwMake, "expected 'make' after with")?;
             if self.match_kind(TokenKind::KwFunc) {
-                return self.parse_func_decl(vis, decorators, false, false);
-            }
-            if self.match_kind(TokenKind::KwGen) {
-                return self.parse_func_decl(vis, decorators, true, false);
+                return self.parse_func_decl(vis, decorators, false);
             }
             if self.check(TokenKind::KwDo) {
                 let loc = self.loc_here();
@@ -35,13 +35,10 @@ impl Parser {
                     decorators, do_expr,
                 )));
             }
-            return Err(self.error("expected 'func', 'gen', or 'do' after with make"));
+            return Err(self.error("expected 'func' or 'do' after with make"));
         }
         if !is_const && self.match_kind(TokenKind::KwFunc) {
-            return self.parse_func_decl(vis, decorators, false, false);
-        }
-        if !is_const && self.match_kind(TokenKind::KwGen) {
-            return self.parse_func_decl(vis, decorators, true, false);
+            return self.parse_func_decl(vis, decorators, false);
         }
 
         if is_const {
@@ -49,7 +46,7 @@ impl Parser {
                 return self.parse_macro_decl(vis, true);
             }
             if self.match_kind(TokenKind::KwFunc) {
-                return self.parse_func_decl(vis, decorators, false, true);
+                return self.parse_func_decl(vis, decorators, true);
             }
             // 常量声明是 `const NAME = expr`，不再接受冗余的 `const let/var`。
             return self.parse_var_decl(vis, true, false);
@@ -229,9 +226,6 @@ impl Parser {
         }
         if self.match_kind(TokenKind::KwImport) {
             return self.parse_import();
-        }
-        if self.match_kind(TokenKind::KwUse) {
-            return self.parse_use();
         }
         if self.match_kind(TokenKind::KwTyped) {
             self.expect(TokenKind::KwStruct, "expected struct after typed")?;

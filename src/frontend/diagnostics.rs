@@ -368,17 +368,17 @@ mod tests {
 
     #[test]
     fn format_caret_aligns_with_source_gutter() {
-        let src = "handle";
+        let src = "foobar";
         let err = ParseError::here(1, 7, "expected expression");
         let msg = format_parse_error(src, "<repl>", &err);
         let lines: Vec<&str> = msg.lines().collect();
         let src_line = lines
             .iter()
-            .find(|l| l.contains("handle"))
+            .find(|l| l.contains("foobar"))
             .copied()
             .unwrap();
         let caret = lines.iter().find(|l| l.contains('^')).copied().unwrap();
-        let src_text_at = src_line.find('h').unwrap();
+        let src_text_at = src_line.find('f').unwrap();
         let caret_at = caret.find('^').unwrap();
         // 列 7 = 词尾之后；相对源码文本起点偏移 6
         assert_eq!(

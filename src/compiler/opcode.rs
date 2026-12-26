@@ -181,8 +181,6 @@ pub enum Instruction {
     IterNext,
     IterEnd,
     Throw,
-    /// 栈顶：若为 `none` 则抛 `ValueError`，否则保留。
-    Snap,
     PushExc,
     EnterTry {
         catch_label: usize,

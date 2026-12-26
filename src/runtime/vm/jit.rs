@@ -145,7 +145,6 @@ impl Vm {
                         | Instruction::Throw
                         | Instruction::Rethrow
                         | Instruction::EnterTry { .. }
-                        | Instruction::Snap
                 )
             })
         } else {
@@ -160,8 +159,7 @@ impl Vm {
                 Instruction::CallSelf { .. }
                 | Instruction::Throw
                 | Instruction::Rethrow
-                | Instruction::EnterTry { .. }
-                | Instruction::Snap => true,
+                | Instruction::EnterTry { .. } => true,
                 _ => false,
             })
         };

@@ -1,8 +1,8 @@
-use std.decos.{ memoize }
+import std.decos.{ memoize }
 
-use std.hash.{ sha256 }
+import std.hash.{ sha256 }
 
-use std.encoding.{ hex_encode }
+import std.encoding.{ hex_encode }
 
 protocol Labeled {
     func label(self) {}

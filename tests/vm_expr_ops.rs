@@ -47,24 +47,41 @@ fn ternary_nested() {
 }
 
 #[test]
-fn handle_success() {
-    assert_num("handle 5", "5");
+fn try_success_value() {
+    assert_num("try { 5 } catch (e) { 0 }", "5");
 }
 
 #[test]
-fn handle_catches_throw() {
+fn try_catches_throw_in_function() {
     assert_bool(
         r#"
 func boom() { throw ValueError("boom") }
-handle boom() is none
+func safe() {
+    try {
+        boom()
+        return false
+    } catch (e) {
+        return true
+    }
+}
+safe()
 "#,
         true,
     );
 }
 
 #[test]
-fn handle_catches_zero_division() {
-    assert_bool("handle 1/0 is none", true);
+fn try_catches_zero_division() {
+    assert_text(
+        r#"
+try {
+    1 / 0
+} catch (e: ZeroDivisionError) {
+    "caught"
+}
+"#,
+        "caught",
+    );
 }
 
 #[test]

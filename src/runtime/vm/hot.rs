@@ -492,6 +492,14 @@ impl Vm {
                 self.op_push_bool(result);
                 return Ok(());
             }
+            // 融合的 `slot == imm` 对非 num 值也必须走总相等分派（包括 struct
+            // `__eq__`），不能把跨类型相等当成与数字比较的类型错误。
+            _ if method == "__eq__" => {
+                let b = Value::Num(Num::Small(imm));
+                let result = self.dispatch_eq(&a, &b)?;
+                self.op_push_bool(result);
+                return Ok(());
+            }
             _ => {
                 let _ = method;
                 return Err(RuntimeError::type_err(format!(

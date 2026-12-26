@@ -559,9 +559,7 @@ fn check_try_expr(
     match &expr.kind {
         ExprKind::TryPropagate { operand }
         | ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::Await { operand } => check_try_expr(operand, return_channel, generator, diags),
         ExprKind::Binary { left, right, .. } | ExprKind::Pipeline { left, right, .. } => {
             check_try_expr(left, return_channel, generator, diags);

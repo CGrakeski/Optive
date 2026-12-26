@@ -25,7 +25,7 @@ math.abs(-5)
 fn use_std_math_range() {
     assert_num(
         r"
-use std.math.{ range }
+import std.math.{ range }
 var n = 0
 for (x in range(1, 4)) { n = n + x }
 n
@@ -38,7 +38,7 @@ n
 fn use_std_math_abs_as_alias() {
     assert_num(
         r"
-use std.math.{ abs as magnitude }
+import std.math.{ abs as magnitude }
 magnitude(-7)
 ",
         "7",
@@ -60,7 +60,7 @@ s.concat("a", "b", "c")
 fn std_format_join() {
     assert_text(
         r#"
-use std.format.{ join }
+import std.format.{ join }
 join("-", [1, 2, 3])
 "#,
         "1-2-3",
@@ -71,7 +71,7 @@ join("-", [1, 2, 3])
 fn std_dict_get() {
     assert_num(
         r#"
-use std.dict.{ get }
+import std.dict.{ get }
 let d = { "x": 9 }
 get(d, "x")
 "#,
@@ -94,7 +94,7 @@ sample.double(21)
 fn use_user_module_export() {
     assert_num(
         r#"
-use "tests/import_fixtures/sample.tive".{ answer }
+import "tests/import_fixtures/sample.tive".{ answer }
 answer
 "#,
         "42",
@@ -107,7 +107,7 @@ fn imported_module_can_use_fully_qualified_std_path() {
     // 否则模块内 std 解析成 None，报 "no attribute text"。
     assert_list(
         r#"
-use "tests/import_fixtures/std_fullpath.tive".{ codepoints }
+import "tests/import_fixtures/std_fullpath.tive".{ codepoints }
 codepoints("ab")
 "#,
         "[97, 98]",
@@ -118,7 +118,7 @@ codepoints("ab")
 fn private_not_exported() {
     run_err(
         r#"
-use "tests/import_fixtures/sample.tive".{ hidden }
+import "tests/import_fixtures/sample.tive".{ hidden }
 hidden
 "#,
     );

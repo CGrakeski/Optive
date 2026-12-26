@@ -189,13 +189,13 @@ fn token_category(kind: TokenKind) -> TokenCategory {
         Ampersand, Arrow, Assign, Bang, Bar, BlockComment, BytesLiteral, Caret, Colon, ColonColon,
         ColonEq, Comma, Dot, Ellipsis, End, EqEq, FStringLiteral, FatArrow, Ge, Gt, GtGt, Hash,
         Identifier, KwAnd, KwAs, KwAwait, KwBreak, KwCase, KwCatch, KwConst, KwContinue, KwDefer,
-        KwDel, KwDo, KwElif, KwElse, KwEnum, KwExport, KwFor, KwFriend, KwFunc, KwGen, KwGo,
-        KwHandle, KwIf, KwImport, KwIn, KwIs, KwLet, KwLoop, KwMacro, KwMake, KwMatch, KwNot, KwOr,
-        KwOutside, KwOverload, KwPar, KwProtocol, KwQuote, KwReturn, KwSelect, KwSnap, KwStruct,
-        KwSuspend, KwThen, KwThrow, KwTry, KwTyped, KwUse, KwVar, KwVariant, KwWhile, KwWith,
-        KwYield, LBrace, LBracket, LParen, Le, LineComment, Lt, LtLt, Minus, Mismatch, Ne, Newline,
-        NumLiteral, Percent, Pipe, Placeholder, Plus, Question, RBrace, RBracket, RParen, Slash,
-        Star, StarStar, StringLiteral, Tilde,
+        KwDel, KwDo, KwElif, KwElse, KwEnum, KwExport, KwFor, KwFriend, KwFunc, KwGo, KwIf,
+        KwImport, KwIn, KwIs, KwLet, KwLoop, KwMacro, KwMake, KwMatch, KwNot, KwOr, KwOutside,
+        KwOverload, KwPar, KwProtocol, KwQuote, KwReturn, KwSelect, KwStruct, KwSuspend, KwThen,
+        KwThrow, KwTry, KwTyped, KwVar, KwVariant, KwWhile, KwWith, KwYield, LBrace, LBracket,
+        LParen, Le, LineComment, Lt, LtLt, Minus, Mismatch, Ne, Newline, NumLiteral, Percent, Pipe,
+        Placeholder, Plus, Question, RBrace, RBracket, RParen, Slash, Star, StarStar,
+        StringLiteral, Tilde,
     };
     match kind {
         Identifier => TokenCategory::Identifier,
@@ -212,14 +212,12 @@ fn token_category(kind: TokenKind) -> TokenCategory {
         Plus | Minus | Star | StarStar | Slash | Percent | Ampersand | Caret | Tilde | Bang
         | Question | EqEq | Ne | Lt | Gt | Le | Ge | LtLt | GtGt | ColonEq | ColonColon | Arrow
         | FatArrow | Pipe | Bar => TokenCategory::Op,
-        KwLet | KwVar | KwConst | KwFunc | KwGen | KwFriend | KwDo | KwReturn | KwIf | KwElif
-        | KwElse | KwAnd | KwOr | KwNot | KwLoop | KwWhile | KwBreak | KwContinue | KwDefer
-        | KwImport | KwUse | KwAs | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen
-        | KwHandle | KwGo | KwPar | KwSnap | KwAwait | KwSelect | KwYield | KwSuspend
-        | KwVariant | KwEnum | KwStruct | KwProtocol | KwMacro | KwQuote | KwTyped | KwMatch
-        | KwCase | KwTry | KwCatch | KwThrow | KwDel | KwOutside | KwOverload => {
-            TokenCategory::Keyword
-        }
+        KwLet | KwVar | KwConst | KwFunc | KwFriend | KwDo | KwReturn | KwIf | KwElif | KwElse
+        | KwAnd | KwOr | KwNot | KwLoop | KwWhile | KwBreak | KwContinue | KwDefer | KwImport
+        | KwAs | KwExport | KwWith | KwMake | KwFor | KwIn | KwIs | KwThen | KwGo | KwPar
+        | KwAwait | KwSelect | KwYield | KwSuspend | KwVariant | KwEnum | KwStruct | KwProtocol
+        | KwMacro | KwQuote | KwTyped | KwMatch | KwCase | KwTry | KwCatch | KwThrow | KwDel
+        | KwOutside | KwOverload => TokenCategory::Keyword,
     }
 }
 

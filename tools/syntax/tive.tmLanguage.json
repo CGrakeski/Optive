@@ -134,7 +134,7 @@
       "patterns": [
         {
           "name": "keyword.control.tive",
-          "match": "\\b(continue|outside|suspend|handle|return|select|await|break|catch|defer|match|throw|while|yield|case|elif|else|loop|snap|then|for|gen|par|try|do|go|if|in)\\b"
+          "match": "\\b(continue|outside|suspend|return|select|await|break|catch|defer|match|throw|while|yield|case|elif|else|loop|then|for|par|try|do|go|if|in)\\b"
         },
         {
           "name": "keyword.operator.logical.tive",
@@ -142,7 +142,7 @@
         },
         {
           "name": "keyword.declaration.tive",
-          "match": "\\b(overload|protocol|variant|export|friend|import|intern|struct|const|macro|quote|typed|enum|func|make|with|del|let|use|var|as)\\b"
+          "match": "\\b(overload|protocol|variant|export|friend|import|struct|const|macro|quote|typed|enum|func|make|with|del|let|var|as)\\b"
         }
       ]
     },

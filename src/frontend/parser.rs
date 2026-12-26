@@ -305,7 +305,6 @@ impl Parser {
             | TokenKind::KwVariant
             | TokenKind::KwMatch
             | TokenKind::KwWith
-            | TokenKind::KwUse
             | TokenKind::KwImport
             | TokenKind::KwDel => return false,
             _ => {}
@@ -399,7 +398,7 @@ impl Parser {
                 return Err(ParseError::here(
                     modifier_line,
                     modifier_column,
-                    "`export` can only modify a declaration (func, gen, let, var, const, struct, enum, variant, protocol, friend func, or macro)",
+                    "`export` can only modify a declaration (func, let, var, const, struct, enum, variant, protocol, friend func, or macro)",
                 ));
             }
             return Ok(stmt);

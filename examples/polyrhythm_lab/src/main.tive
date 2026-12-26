@@ -6,14 +6,14 @@
 //   Optive run examples/polyrhythm_lab -- euclid 5 13 --rotate 1
 //   Optive run examples/polyrhythm_lab -- 3:4:5 --json
 
-use "rhythm.tive".{ make_pulse, cycle_steps, hit_steps, coincidence_counts, render_grid, summarize, fraction_text }
-use "wav.tive".{ render_click_track }
+import "rhythm.tive".{ make_pulse, cycle_steps, hit_steps, coincidence_counts, render_grid, summarize, fraction_text }
+import "wav.tive".{ render_click_track }
 
-use std.math.{ mod, range }
+import std.math.{ mod, range }
 // `join` 只接受具体的 list，所以 euclid 生成器在交给它之前物化一次；
 // 其余循环都直接 `for (x in range(...))`，不需要包装。
-use std.iter.{ to_list }
-use std.text.{ join, rjust, split, startswith }
+import std.iter.{ to_list }
+import std.text.{ join, rjust, split, startswith }
 import std.fs as fs
 import std.json as json
 import std.os as os
@@ -217,7 +217,7 @@ func json_report(pulses, cycle_ms) {
 // ---------------------------------------------------------------- 欧几里得节奏
 
 /// Bjorklund 的乘法形式：第 i 步命中当且仅当 (i*k) mod n < k。
-gen euclid_cells(hits, steps, rotate) {
+func euclid_cells(hits, steps, rotate) {
     for (i in range(steps)) {
         var idx = mod(i + rotate, steps)
         if (idx < 0) {

@@ -76,7 +76,7 @@ fn debug_breakpoint_builtin() {
     load(
         &mut vm,
         r"
-use std.debug.{ breakpoint }
+import std.debug.{ breakpoint }
 x = 10
 breakpoint()
 x = 20
@@ -393,7 +393,7 @@ fn debug_breakpoint_hits_go_task_by_default() {
     load(
         &mut vm,
         r"
-use std.debug.{ breakpoint }
+import std.debug.{ breakpoint }
 let t = go do {
   breakpoint()
   return 1

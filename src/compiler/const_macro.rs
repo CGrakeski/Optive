@@ -470,9 +470,7 @@ fn expand_expr(ctx: &mut Expander<'_>, expr: &mut Expr) -> Result<()> {
 fn expand_expr_children(ctx: &mut Expander<'_>, expr: &mut Expr) -> Result<()> {
     match &mut expr.kind {
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand }
         | ExprKind::Await { operand } => {
             expand_expr(ctx, operand)?;

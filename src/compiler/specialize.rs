@@ -396,7 +396,7 @@ pub(crate) fn specialize_with_entry(code: &mut [Instruction], entry_env: &[Optio
                 let _ = stack.pop(); // callee
                 stack.push(None); // Task
             }
-            Instruction::GoValue | Instruction::Await | Instruction::Snap => {
+            Instruction::GoValue | Instruction::Await => {
                 let _ = stack.pop();
                 stack.push(None);
             }

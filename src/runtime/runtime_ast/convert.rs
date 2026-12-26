@@ -203,11 +203,9 @@ fn ast_from_expr_view(expr: &Expr) -> RuntimeAstNode {
         | ExprKind::GeneratorExp { .. }
         | ExprKind::Match { .. }
         | ExprKind::IfThenElse { .. }
-        | ExprKind::Handle { .. }
         | ExprKind::Go { .. }
         | ExprKind::ParFor { .. }
         | ExprKind::ParBlock { .. }
-        | ExprKind::Snap { .. }
         | ExprKind::TryPropagate { .. }
         | ExprKind::Await { .. }
         | ExprKind::Suspend

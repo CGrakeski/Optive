@@ -90,6 +90,9 @@ impl ExceptionKind {
         match self {
             Self::BaseException => None,
             Self::Exception => Some(Self::BaseException),
+            // 协作式取消与 Python 的 CancelledError 一样不继承 Exception，
+            // 避免被宽泛的业务 `catch (e: Exception)` 静默吞掉。
+            Self::Cancelled => Some(Self::BaseException),
             #[cfg(feature = "python")]
             Self::PythonError => Some(Self::Exception),
             Self::StopIteration
@@ -103,8 +106,7 @@ impl ExceptionKind {
             | Self::NameError
             | Self::IOError
             | Self::AssertionError
-            | Self::NotImplemented
-            | Self::Cancelled => Some(Self::Exception),
+            | Self::NotImplemented => Some(Self::Exception),
             Self::UnsupportedOp => Some(Self::TypeError),
             Self::ZeroDivision => Some(Self::ArithmeticError),
             Self::KeyError | Self::IndexError => Some(Self::LookupError),

@@ -31,6 +31,20 @@ print(add(answer, count))
 
 函数是一等值，支持默认参数、可变参数、命名参数与闭包；`return` 可提前返回。`do { ... }` 可构造匿名函数或立即执行的代码块。
 
+函数体（包括 `func`、`do` 以及 `struct` / `enum` 方法体）中出现 `yield` 时，该函数自动成为生成器：调用返回惰性迭代器，可用 `for ... in`、`next` 或 `std.iter` 消费；`yield from` 可委托另一个迭代器。没有 `yield` 的函数直接返回结果。
+
+```tive
+func count(n) {
+    var i = 0
+    while (i < n) {
+        yield i
+        i = i + 1
+    }
+}
+
+print([x for (x in count(4))])  // [0, 1, 2, 3]
+```
+
 ## 类型、结构体与变体
 
 类型系统是动态语言上的渐进增强：
@@ -70,20 +84,34 @@ print(p.x + p.y)  // 7
 
 `struct` 承担类的角色，可定义字段、字段默认值、`__init__` 构造器、方法、重载与 `__call__` 等魔术方法。`variant` 适合带标签的返回值与模式匹配；`match` 可解构嵌套变体。
 
+## 相等、排序与成员判断
+
+- `==` 与 `!=` 对任意两个值都返回布尔值，是总函数：不相关类型不会抛错，只是不相等，例如 `1 == "1"` 为 `false`、`1 != "1"` 为 `true`、`1 == true` 为 `false`、`1 == none` 为 `false`；
+- 不同数值表示仍按精确值相等：`1 == 1/1`、`1/2 == 2/4`、`0x10u64 == 16u64` 都为 `true`；`bool` 不与数值互相转换（`true == 1`、`false == 0` 都为 `false`）；
+- 排序 `<`、`<=`、`>`、`>=` 仍要求可比较类型：数值之间或文本之间可比较，跨类型（如 `1 < "1"`、`1 <= true`、`none < 1`）抛 `TypeError`；
+- `in`、`unique` 以及集合、字典键按值比较并区分类型，可处理混合类型容器：`"a" in [1, "a"]` 为 `true`、`1 in [true, "1"]` 为 `false`、`unique([1, "1", true, 1, none, none])` 得到 `[1, "1", true, none]`、`{1, "1", true}` 有 3 个元素；
+- `is` 与 `is not` 仍是身份/同一性比较（`let a = [1]; a is a` 为 `true`，两个内容相同的不同列表 `is` 为 `false`）；
+- `struct` 默认按身份相等，可通过 `__eq__` 自定义相等；`variant` 按结构与 payload 相等，payload 都是可哈希值时可作为集合元素或字典键。普通 `struct` 实例不可哈希，`variant` 的 payload 含可变容器或函数等不可哈希值时也不能作为集合元素/字典键。
+
 ## 模块与可见性
 
 ```tive
 // math_helpers.tive
 export func double(x) { x * 2 }
+export func triple(x) { x * 3 }
 func private_helper() { 0 }
 
 // main.tive
-use "math_helpers.tive".{ double }
-print(double(21))  // 42
+import "math_helpers.tive" as helpers
+import "math_helpers.tive".{ double, triple as times3 }
+print(helpers.double(21), double(21), times3(7))  // 42 42 21
 ```
 
+- `import std.math` 绑定模块名 `math`；`import std.math as m` 绑定别名 `m`；`import std.math.{ abs, range as r }` 只绑定列出的成员并可用 `as` 重命名；
+- `import "相对路径.tive"`、`import "相对路径.tive" as h`、`import "相对路径.tive".{ double, other as alias }` 分别按模块对象或成员导入本地文件；模块导入不写 `as` 时绑定文件名（去掉 `.tive`）；
+- `import a.b` 是模块导入，绑定路径最后一段 `b`（或 `as` 指定的别名）；`import a.b.{ c }` 是成员导入，只绑定 `c`；`import std` 绑定根模块 `std`；
 - 同目录模块用相对路径导入；`export` 导出符号，未标注声明默认不导出、只在本模块内可用；
-- 标准库通过 `std.<module>` 使用，例如 `use std.test.{ assert_eq }`、`use std.math.{ range }`、`use std.language.{ Python }`；
+- 标准库通过 `std.<module>` 使用，例如 `import std.test.{ assert_eq }`、`import std.math.{ range }`、`import std.language.{ Python }`；
 - 包依赖在 `Optive.toml` 中声明，由 `Optive add/update/run` 解析并写入 `Optive.lock`。
 
 ## 控制流、异常与模式匹配
@@ -99,6 +127,8 @@ try {
 ```
 
 `loop (n) { ... }` 表示固定次数的循环；`loop { ... }` 表示无限循环，需由 `break` 或取消信号退出。`match` 支持字面量、类型、变体与解构模式；`for ... else` 在循环未 `break` 时执行 `else`。
+
+异常根类型是 `BaseException`；`Exception` 继承 `BaseException`，多数业务异常继承 `Exception`。`Cancelled` 直接继承 `BaseException` 而不是 `Exception`：`catch (e: Exception)` 不会捕获取消，需写 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`。`expr?` 用于 `Result` / `Option`：成功时解包取值，失败时从当前函数提前返回失败值（只能在非生成器函数内使用）。
 
 ## 并发与取消
 

@@ -1,4 +1,4 @@
-use std.test.{ assert_true }
+import std.test.{ assert_true }
 var ok = false
 try {
   throw ValueError("boom")

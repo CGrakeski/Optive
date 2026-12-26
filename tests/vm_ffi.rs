@@ -153,7 +153,7 @@ fn convert_num_to_i32() {
 fn convert_i32_to_c_types_int() {
     let v = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.types.int.(1i32)
 ",
     );
@@ -164,7 +164,7 @@ C.types.int.(1i32)
 fn c_types_getattr_chain() {
     let v = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.types.int
 ",
     );
@@ -191,7 +191,7 @@ f(1)
 fn frompath_missing_library_errors() {
     let err = run_source(
         r#"
-use std.language.{ C }
+import std.language.{ C }
 C.frompath("definitely_missing_library_xyz.dll")
 "#,
     )
@@ -208,7 +208,7 @@ fn extern_missing_symbol_errors() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 var h = C.frompath({path})
 extern(h, "no_such_symbol") func missing(a: C.types.int) -> C.types.int ...
 "#
@@ -225,7 +225,7 @@ fn extern_add_happy_path() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(
     implicit a: C.types.int,
@@ -242,7 +242,7 @@ fn extern_add_implicit_from_num() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(
     implicit a: C.types.int,
@@ -259,7 +259,7 @@ fn extern_abi_annotations_use_normal_evaluation_once() {
     let path = dll_path_literal();
     let source = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 var evaluations = 0
 func abi_type() {{
@@ -283,7 +283,7 @@ fn extern_return_wrapper_uses_normal_constructor_diagnostics() {
     for ty in ["num", "text", "bool"] {
         let source = format!(
             r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : {ty}(_) ...
 wrapped(10, 20)
@@ -308,7 +308,7 @@ fn extern_return_wrapper_supports_full_expressions_and_calls() {
     let path = dll_path_literal();
     let source = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 func finish(value, extra) {{ value + extra }}
 let converters = [do (x) {{ num.(x) }}]
@@ -324,7 +324,7 @@ fn extern_return_wrapper_retains_lexical_captures() {
     let path = dll_path_literal();
     let source = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 func build_wrapper() {{
     let factor = 3
@@ -349,7 +349,7 @@ fn extern_return_wrapper_runs_after_offloaded_call() {
     let path = dll_path_literal();
     let source = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 var completed = 0
 func finish(x) {{
@@ -378,7 +378,7 @@ fn extern_return_wrapper_uses_defining_module_globals() {
         &module,
         format!(
             r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 var factor = 3
 func finish(x) {{ num.(x) * factor }}
@@ -405,7 +405,7 @@ fn extern_return_wrapper_errors_are_catchable() {
     let path = dll_path_literal();
     let source = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h, "add") func wrapped(implicit a: i32, implicit b: i32) -> i32 : num(_) ...
 var caught = false
@@ -421,7 +421,7 @@ fn extern_without_implicit_rejects_num() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(
     a: C.types.int,
@@ -443,7 +443,7 @@ fn extern_hard_param_rejects() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(
     a:: C.types.int,
@@ -465,7 +465,7 @@ fn extern_survives_handle_drop() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 var h = C.frompath({path})
 extern(h) func add(
     implicit a: C.types.int,
@@ -483,7 +483,7 @@ fn extern_unsupported_abi_type_errors() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(a: list) -> C.types.int ...
 "
@@ -499,7 +499,7 @@ extern(h) func add(a: list) -> C.types.int ...
 fn void_ptr_alias_resolves() {
     let v = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.types.void_ptr
 ",
     );
@@ -513,7 +513,7 @@ C.types.void_ptr
 fn c_alloc_write_read_free() {
     assert_num(
         r"
-use std.language.{ C }
+import std.language.{ C }
 let p = C.alloc(16)
 C.write_i32(p, 0, 42i32)
 let v = C.read_i32(p, 0)
@@ -528,7 +528,7 @@ num.(v)
 fn c_cstring_roundtrip() {
     assert_text(
         r#"
-use std.language.{ C }
+import std.language.{ C }
 let pair = C.cstring("hello")
 let t = C.cstring_to_text(pair[0])
 C.free(pair[0], pair[1])
@@ -543,7 +543,7 @@ fn extern_char_ptr_strlen() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h, "c_strlen") func c_strlen(
     implicit s: C.types.char_ptr
@@ -559,7 +559,7 @@ fn c_struct_point_sum() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let Point = C.Struct([["x", C.types.int], ["y", C.types.int]])
 let pair = Point.alloc()
 let p = pair[0]
@@ -582,7 +582,7 @@ fn extern_abi_stdcall_accepted() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h, "add", "stdcall") func add(
     implicit a: C.types.int,
@@ -600,7 +600,7 @@ fn sandbox_blocks_ffi() {
     let caps = Capabilities::sandbox(vec![std::env::current_dir().unwrap()]);
     let err = common::run_with_caps(
         r#"
-use std.language.{ C }
+import std.language.{ C }
 C.frompath("x.dll")
 "#,
         caps,
@@ -618,7 +618,7 @@ fn c_callback_binop() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 func add_cb(a, b) {{
   return a + b
 }}
@@ -642,7 +642,7 @@ fn c_callback_unary_f64() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 func square_cb(x) {{
   // x 为 f64 sized；转 num 再算
   let n = num.(x)
@@ -673,7 +673,7 @@ fn mul_f64_via_extern() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func mul_f64(
     implicit a: C.types.double,
@@ -697,7 +697,7 @@ fn c_errno_is_number_after_call() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(
     implicit a: C.types.int,
@@ -715,7 +715,7 @@ C.errno()
 fn c_types_uchar_resolves() {
     let v = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.types.uchar
 ",
     );
@@ -731,7 +731,7 @@ fn mn_ffi_parallel_add_stress() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 var h = C.frompath({path})
 extern(h) func add(
     implicit a: C.types.int,
@@ -767,7 +767,7 @@ total
 fn alloc_array_index_roundtrip() {
     assert_num(
         r"
-use std.language.{ C }
+import std.language.{ C }
 let p = C.alloc_array(i32, 4)
 p[0] = 10i32
 p[1] = 20i32
@@ -784,7 +784,7 @@ s
 fn ptr_live_false_after_free() {
     assert_bool(
         r"
-use std.language.{ C }
+import std.language.{ C }
 let p = C.alloc(8)
 C.write_i32(p, 0, 1i32)
 C.free(p)
@@ -816,7 +816,7 @@ fn ptr_live_false_for_unsafe_foreign() {
 fn use_after_free_index_errors() {
     common::run_err(
         r"
-use std.language.{ C }
+import std.language.{ C }
 let p = C.alloc_array(i32, 2)
 C.free(p)
 p[0] = 1i32
@@ -829,7 +829,7 @@ fn implicit_narrowing_out_of_range_errors() {
     let path = dll_path_literal();
     let src = format!(
         r"
-use std.language.{{ C }}
+import std.language.{{ C }}
 let h = C.frompath({path})
 extern(h) func add(
     implicit a: C.types.int,
@@ -845,7 +845,7 @@ add(3000000000, 1)
 fn cstring_to_text_is_copy_survives_free() {
     assert_text(
         r#"
-use std.language.{ C }
+import std.language.{ C }
 let pair = C.cstring("keep")
 let t = C.cstring_to_text(pair[0])
 C.free(pair[0])
@@ -860,7 +860,7 @@ fn c_layout_struct_as_extern_param_by_value() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 typed struct Point {{
   let x: i32
   let y: i32
@@ -880,7 +880,7 @@ fn c_layout_struct_as_extern_return_by_value() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 typed struct Point {{
   let x: i32
   let y: i32
@@ -901,13 +901,13 @@ fn unregistered_peek_fails_unless_unsafe() {
     // 使用不太可能被其它用例登记的地址；切勿用小整数假地址做成功路径 peek。
     common::run_err(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.read_i32(987654321, 0)
 ",
     );
     assert_num(
         r"
-use std.language.{ C }
+import std.language.{ C }
 let p = C.alloc(8)
 C.write_i32(p, 0, 7i32)
 let q = C.unsafe_ptr(p)
@@ -924,7 +924,7 @@ fn typed_struct_c_layout_load_store_point_sum() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 typed struct Point {{
   let x: i32
   let y: i32
@@ -948,7 +948,7 @@ s + num.(back.x) + num.(back.y)
 fn ptr_type_form_resolves() {
     let v = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.types.ptr[i32]
 ",
     );
@@ -969,7 +969,7 @@ C.types.ptr[i32]
 fn c_layout_is_first_class_layout_value() {
     let v = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 C.layout
 ",
     );
@@ -979,7 +979,7 @@ C.layout
     }
     let ty = value(
         r"
-use std.language.{ C }
+import std.language.{ C }
 type(C.layout)
 ",
     );
@@ -1011,7 +1011,7 @@ typed struct Bad {
 fn alloc_without_layout_is_neutral() {
     let err = run_source(
         r#"
-use std.language.{ C }
+import std.language.{ C }
 typed struct Plain {
   let x: i32
 }

@@ -536,6 +536,7 @@ fn parse_catch_ellipsis() {
 #[test]
 fn parse_import_qualified() {
     parse_ok("import std.math as math");
+    parse_ok("import std.math");
 }
 
 #[test]
@@ -545,7 +546,10 @@ fn parse_import_string() {
 
 #[test]
 fn parse_use_items() {
-    parse_ok("use std.math.{ range, abs as magnitude }");
+    parse_ok("import std.math.{ range, abs as magnitude }");
+    parse_ok("import std.math.{ range }");
+    parse_ok(r#"import "foo/bar.tive".{ value }"#);
+    parse_err("use std.math.{ range }");
 }
 
 #[test]
@@ -589,7 +593,7 @@ fn parse_intern_is_not_a_visibility_keyword() {
 fn parse_export_only_on_declarations() {
     parse_err("export if (true) { print(1) }");
     parse_err("export return 1");
-    parse_err("export use std.math.{ range }");
+    parse_err("export import std.math.{ range }");
     parse_err("export import std.math as math");
     parse_err("export while (true) { break }");
     parse_err("export for (x in xs) { print(x) }");

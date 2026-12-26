@@ -5,7 +5,7 @@ Python 负责 CSV、折扣策略和输出，Optive 负责计价逻辑与 CPU 密
 Python 库通过标准库 API 显式加载，模块和符号由程序指定：
 
 ```tive
-use std.language.{ Python }
+import std.language.{ Python }
 let sales = Python.from("sales_io")
 let reduce = Python.from("functools", "reduce")
 ```

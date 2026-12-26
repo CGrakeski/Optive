@@ -88,7 +88,7 @@ fn bare_string_import_from_nested_module_resolves_like_runtime() {
 fn use_file_path_package_spec_from_nested_module_resolves_like_runtime() {
     let root = nested_import_project(
         "use_nested",
-        "use \"helper\".{ n }\nexport let value = n * 2\n",
+        "import \"helper\".{ n }\nexport let value = n * 2\n",
     );
     fs::write(
         root.join("src/main.tive"),

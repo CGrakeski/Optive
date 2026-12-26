@@ -1521,6 +1521,12 @@ impl Vm {
         }
     }
 
+    /// 总相等（`==`）语义的 VM 入口：供标准库逐元素去重/查找等复用，
+    /// 保留用户 `__eq__` 优先级且不会对不相关类型抛 TypeError。
+    pub(crate) fn values_equal(&mut self, a: &Value, b: &Value) -> Result<bool> {
+        self.dispatch_eq(a, b)
+    }
+
     /// 将任意可迭代对象转为共享 iterator 状态。
     /// 内置序列走内建游标；用户 `struct` 走 `__iter__` / `__next__` 协议。
     #[allow(clippy::wrong_self_convention)]

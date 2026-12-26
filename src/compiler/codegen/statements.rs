@@ -661,7 +661,7 @@ impl Generator {
                             return_strong,
                             return_wrapper: m.return_wrapper.clone(),
                             captured_names: HashSet::new(),
-                            is_generator: false,
+                            is_generator: m.is_generator,
                             display_name: None,
                         },
                     )?;

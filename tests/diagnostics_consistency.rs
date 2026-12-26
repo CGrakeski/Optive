@@ -115,7 +115,7 @@ fn module_internal_std_text_resolves() {
     // 模块内部 std.text 曾误报 no attribute text。
     assert_text(
         r#"
-use "tests/import_fixtures/std_text_err.tive".{ shout }
+import "tests/import_fixtures/std_text_err.tive".{ shout }
 shout("ok")
 "#,
         "OK",
@@ -124,7 +124,7 @@ shout("ok")
 
 #[test]
 fn module_type_error_is_not_no_attribute_text() {
-    let src = "use \"tests/import_fixtures/std_text_err.tive\".{ shout }\nshout(123)\n";
+    let src = "import \"tests/import_fixtures/std_text_err.tive\".{ shout }\nshout(123)\n";
     let msg = err_of(src);
     assert!(
         !msg.contains("no attribute"),
@@ -170,7 +170,7 @@ fn d_spec_on_rational_says_it_needs_an_integer() {
 
 #[test]
 fn bin_pack_range_error_names_field_and_bounds() {
-    let src = "use std.bin.{ pack }\npack(\"<H\", 70000)\n";
+    let src = "import std.bin.{ pack }\npack(\"<H\", 70000)\n";
     let msg = err_of(src);
     assert!(
         msg.contains("out of range for 'H'"),
@@ -184,7 +184,7 @@ fn bin_pack_range_error_names_field_and_bounds() {
 
 #[test]
 fn bin_unpack_short_buffer_error_shows_counts() {
-    let src = "use std.bin.{ unpack }\nunpack(\"<I\", b\"ab\")\n";
+    let src = "import std.bin.{ unpack }\nunpack(\"<I\", b\"ab\")\n";
     let msg = err_of(src);
     assert!(
         msg.contains("expects 4 bytes, got 2"),

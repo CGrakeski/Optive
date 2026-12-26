@@ -39,7 +39,7 @@ release 构建对应 `python tools/validate-python-bridge.py --profile release`�
 ## Optive 调 Python
 
 ```tive
-use std.language.{ Python }
+import std.language.{ Python }
 
 let math = Python.from("math")
 print(math.sqrt(81))  // 9.0

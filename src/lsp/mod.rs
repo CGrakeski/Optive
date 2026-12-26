@@ -1133,9 +1133,7 @@ fn walk_expr_calls(
             walk_expr_calls(callee, uri, docs, idx, out);
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::Await { operand }
         | ExprKind::TryPropagate { operand } => walk_expr_calls(operand, uri, docs, idx, out),
         ExprKind::Binary { left, right, .. } => {
@@ -1662,7 +1660,6 @@ fn token_type_index(kind: TokenKind) -> Option<u32> {
         | TokenKind::KwVar
         | TokenKind::KwConst
         | TokenKind::KwFunc
-        | TokenKind::KwGen
         | TokenKind::KwFriend
         | TokenKind::KwDo
         | TokenKind::KwReturn
@@ -1677,7 +1674,6 @@ fn token_type_index(kind: TokenKind) -> Option<u32> {
         | TokenKind::KwBreak
         | TokenKind::KwContinue
         | TokenKind::KwImport
-        | TokenKind::KwUse
         | TokenKind::KwAs
         | TokenKind::KwExport
         | TokenKind::KwWith
@@ -1686,10 +1682,8 @@ fn token_type_index(kind: TokenKind) -> Option<u32> {
         | TokenKind::KwIn
         | TokenKind::KwIs
         | TokenKind::KwThen
-        | TokenKind::KwHandle
         | TokenKind::KwGo
         | TokenKind::KwPar
-        | TokenKind::KwSnap
         | TokenKind::KwAwait
         | TokenKind::KwSelect
         | TokenKind::KwYield
@@ -1833,7 +1827,7 @@ mod tests {
         );
 
         let wrong_channel = diagnostics(
-            "use std.variants.{ Result, Option }\nfunc f() -> Result { return Option.Some(1)? }\n",
+            "import std.variants.{ Result, Option }\nfunc f() -> Result { return Option.Some(1)? }\n",
             "x.tive",
         );
         assert!(
@@ -1843,7 +1837,7 @@ mod tests {
         );
 
         let wrong_operand = diagnostics(
-            "use std.variants.{ Result }\nfunc f() -> Result { return 1? }\n",
+            "import std.variants.{ Result }\nfunc f() -> Result { return 1? }\n",
             "x.tive",
         );
         assert!(
@@ -1853,7 +1847,7 @@ mod tests {
         );
 
         let nested_in_slice = diagnostics(
-            "use std.variants.{ Result }\nfunc f() -> Result { return [1, 2][1? :] }\n",
+            "import std.variants.{ Result }\nfunc f() -> Result { return [1, 2][1? :] }\n",
             "x.tive",
         );
         assert!(
@@ -1863,7 +1857,7 @@ mod tests {
         );
 
         let anonymous_generator = diagnostics(
-            "use std.variants.{ Result }\nlet f = do() -> Result { yield 1\nreturn Result.Ok(1)? }\n",
+            "import std.variants.{ Result }\nlet f = do() -> Result { yield 1\nreturn Result.Ok(1)? }\n",
             "x.tive",
         );
         assert!(
@@ -1873,7 +1867,7 @@ mod tests {
         );
 
         let nested_in_assignment_target = diagnostics(
-            "use std.variants.{ Result }\nfunc f() -> Result { var xs = [1]\nxs[1?] = 2\nreturn Result.Ok(2) }\n",
+            "import std.variants.{ Result }\nfunc f() -> Result { var xs = [1]\nxs[1?] = 2\nreturn Result.Ok(2) }\n",
             "x.tive",
         );
         assert!(
@@ -1883,7 +1877,7 @@ mod tests {
         );
 
         let nested_in_del_target = diagnostics(
-            "use std.variants.{ Result }\nfunc f() -> Result { var xs = [1]\ndel xs[1?]\nreturn Result.Ok(2) }\n",
+            "import std.variants.{ Result }\nfunc f() -> Result { var xs = [1]\ndel xs[1?]\nreturn Result.Ok(2) }\n",
             "x.tive",
         );
         assert!(
@@ -2078,7 +2072,7 @@ mod tests {
         );
         docs.insert(
             main_uri.clone(),
-            "use \"lib.tive\".{ greet }\ngreet(\"hi\")\n".into(),
+            "import \"lib.tive\".{ greet }\ngreet(\"hi\")\n".into(),
         );
         (docs, lib_uri, main_uri)
     }
@@ -2163,7 +2157,7 @@ mod tests {
 
     #[test]
     fn code_action_unused_import() {
-        let src = "use std.math.{ sin }\nlet x = 1\nprint(x)\n";
+        let src = "import std.math.{ sin }\nlet x = 1\nprint(x)\n";
         let acts = code_actions(src, "file:///x.tive", &HashMap::new());
         let titles: Vec<&str> = acts
             .as_array()

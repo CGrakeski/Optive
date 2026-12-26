@@ -2127,9 +2127,7 @@ fn collect_expr_bindings(expr: &Expr, out: &mut ProgramBindings, top_level: bool
             }
         }
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::TryPropagate { operand }
         | ExprKind::Await { operand } => collect_expr_bindings(operand, out, false),
         ExprKind::Binary { left, right, .. } | ExprKind::Pipeline { left, right, .. } => {

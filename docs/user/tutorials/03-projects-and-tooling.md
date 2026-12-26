@@ -158,7 +158,7 @@ entry = "src/main.tive"
 ```
 
 - 测试发现规则：运行项目 `tests/**/*.tive`，**每个 `.tive` 文件就是一个测试**，文件名排序后执行；
-- 测试文件就是普通脚本，用 `use std.test.{ assert_eq, assert_true, ... }` 断言；失败会以非零退出并打印断言信息；
+- 测试文件就是普通脚本，用 `import std.test.{ assert_eq, assert_true, ... }` 断言；失败会以非零退出并打印断言信息；
 - 每个测试目录最近的 `_setup.tive` 在测试前执行，`_teardown.tive` 在测试后执行（测试体或 setup 失败时也会尽量执行 teardown）；嵌套目录可覆盖上层的 setup/teardown；
 - `--filter <子串>` 按测试文件相对路径过滤；`--jobs N` 并行跑多个测试文件，输出按路径排序；
 - `--cover` 统计覆盖并在 `.optive/cover.json` 写报告；`--lcov <file>`、`--cobertura <file>`、`--cover-min <百分比>` 都需要与 `--cover` 一起用；`--cover-min` 低于阈值时以失败退出；
@@ -167,7 +167,7 @@ entry = "src/main.tive"
 表格驱动测试可以用 `std.test.each`：
 
 ```tive
-use std.test.{ assert_eq, each }
+import std.test.{ assert_eq, each }
 
 each("add", [[1, 2, 3], [2, 2, 4]], do(row) {
     assert_eq(row[0] + row[1], row[2])
@@ -199,7 +199,7 @@ print(greet.greeting("Optive"))
 `tool_demo/tests/greet_test.tive`：
 
 ```tive
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 import "../src/greet.tive" as greet
 
 assert_eq(greet.greeting("Optive"), "Hello, Optive!")
@@ -501,7 +501,7 @@ Built 2 module(s), reused 0; output <你的绝对路径>/tool_demo/.optive/build
 ## 检查点或练习
 
 1. **从零走一遍**：删除 `tool_demo` 后重新执行 `Optive new tool_demo`，把 `src/main.tive` 改成第 4 步的版本，再依次运行 `fmt`、`check`、`test`、`build --bundle`、`build --exe --clean`、`build --bundle --exe`，确认每一关的输出与“预期输出”一致，并确认最后一步同时保留 `app.tivb` 与独立可执行文件。
-2. **触发并修复一个检查警告**：在 `tool_demo/src/main.tive` 顶部临时加一行 `use std.math.{ sin }`（不使用 `sin`），运行 `Optive check tool_demo --deny-warnings`，观察 `W1001` 与退出码 1；删除该行后恢复为 0。
+2. **触发并修复一个检查警告**：在 `tool_demo/src/main.tive` 顶部临时加一行 `import std.math.{ sin }`（不使用 `sin`），运行 `Optive check tool_demo --deny-warnings`，观察 `W1001` 与退出码 1；删除该行后恢复为 0。
 3. **使用 `--filter` 与 `--jobs`**：再添加一个 `tool_demo/tests/extra_test.tive`，分别运行 `Optive test tool_demo --filter greet` 与 `Optive test tool_demo --jobs 2`，比较测试数量。
 4. **用调试器查看参数**：对 `tool_demo/src/greet.tive` 设置 `break greeting`，用 `continue` 停在函数入口，执行 `p name`，确认输出 `Optive`。
 5. **输出到 `dist/`**：执行 `./target/release/Optive.exe build tool_demo --exe --output dist/tool_demo.exe`（Linux / macOS 用 `dist/tool_demo`），直接运行 `./dist/tool_demo.exe`，验证它不依赖 `.optive/build/` 也能打印 `Hello, Optive!`。

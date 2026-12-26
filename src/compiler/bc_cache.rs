@@ -1705,7 +1705,6 @@ fn encode_ins(w: &mut Vec<u8>, ins: &Instruction) -> Result<()> {
         IterNext => unit(w, 88),
         IterEnd => unit(w, 89),
         Throw => unit(w, 90),
-        Snap => unit(w, 91),
         PushExc => unit(w, 92),
         EnterTry {
             catch_label,
@@ -1923,7 +1922,6 @@ fn decode_ins(r: &mut Cursor<&[u8]>) -> Result<Instruction> {
         88 => IterNext,
         89 => IterEnd,
         90 => Throw,
-        91 => Snap,
         92 => PushExc,
         93 => EnterTry {
             catch_label: read_u32(r)? as usize,

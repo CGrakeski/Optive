@@ -33,7 +33,7 @@ pub enum StackEffect {
     },
     /// `EndTry`：成功离开 try，跳到 else（非 0）或 end；同时弹出路径上的 `EnterTry`。
     EndTry,
-    /// `PopTry`：关闭路径上最近的 EnterTry（Handle / catch 清理），不改栈深。
+    /// `PopTry`：关闭路径上最近的 EnterTry（catch 清理），不改栈深。
     PopTry,
 }
 
@@ -113,7 +113,6 @@ impl Instruction {
             | Self::IsInstance(_)
             | Self::GoValue
             | Self::Await
-            | Self::Snap
             | Self::MakeDeadline => Adjust {
                 pop: 1,
                 push: 1,
@@ -327,8 +326,8 @@ impl Instruction {
 /// `GotoIf`/`GotoIfNot`：ready 路径多压一个值，由条件跳转分流，不能对同一
 /// 后继合并两个深度。
 ///
-/// `EnterTry` 沿控制流路径压栈；`PopTry`/`EndTry` 弹出。Handle 表达式用
-/// `Goto`+`PopTry` 关闭而无 `EndTry`，不得被后续 `EndTry` 误匹配。
+/// `EnterTry` 沿控制流路径压栈；`PopTry`/`EndTry` 弹出。用 `Goto`+`PopTry`
+/// 关闭而无 `EndTry` 的路径不得被后续 `EndTry` 误匹配。
 pub fn verify_compiled(what: &str, code: &[Instruction]) -> crate::Result<()> {
     verify_stack_balance(code).map_err(|e| {
         crate::error::RuntimeError::msg(format!("internal: stack imbalance in {what}: {e}"))
@@ -521,8 +520,8 @@ mod tests {
     }
 
     #[test]
-    fn handle_poptry_closes_enter_try_on_path() {
-        // Handle：EnterTry … Goto end; catch; end; PopTry（无 EndTry）
+    fn poptry_closes_enter_try_on_path() {
+        // EnterTry … Goto end; catch; end; PopTry（无 EndTry）
         let code = vec![
             Instruction::EnterTry {
                 catch_label: 3,
@@ -535,12 +534,12 @@ mod tests {
             Instruction::PopTry,
             Instruction::Ret,
         ];
-        verify_stack_balance(&code).expect("handle PopTry balanced");
+        verify_stack_balance(&code).expect("PopTry balanced");
     }
 
     #[test]
-    fn endtry_uses_path_enter_not_prior_handle() {
-        // 先 Handle（PopTry 关闭），再真正的 try/EndTry，路径栈不得串台。
+    fn endtry_uses_path_enter_not_prior_try() {
+        // 先一个由 PopTry 关闭的 try，再真正的 try/EndTry，路径栈不得串台。
         let code = vec![
             Instruction::EnterTry {
                 catch_label: 3,
@@ -563,6 +562,6 @@ mod tests {
             Instruction::Goto(11),
             Instruction::Ret,
         ];
-        verify_stack_balance(&code).expect("handle then try EndTry balanced");
+        verify_stack_balance(&code).expect("then try EndTry balanced");
     }
 }

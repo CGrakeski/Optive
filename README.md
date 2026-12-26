@@ -80,7 +80,7 @@ Optive build --bundle --exe
 Optive 的 Python 互操作依赖单独构建的 `optive-python` 后端：**单独的可执行文件不内嵌该后端，开箱调用 Python 会得到明确错误；`task publish` 生成的发布目录会附带 `python/abi3/` 通用后端。** Optive 可以调用 Python 模块，Python 也可以通过 `optive.Engine` 加载 `.tive` 模块：
 
 ```tive
-use std.language.{ Python }
+import std.language.{ Python }
 let math = Python.from("math")
 print(math.sqrt(81))
 ```

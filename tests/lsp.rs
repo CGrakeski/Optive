@@ -297,7 +297,7 @@ fn use_jumps_across_open_docs() {
         lib_uri.to_string(),
         "export func greet(name) { name }\n".into(),
     );
-    let main = "use \"lib.tive\".{ greet }\ngreet(\"hi\")\n";
+    let main = "import \"lib.tive\".{ greet }\ngreet(\"hi\")\n";
     docs.insert(main_uri.to_string(), main.into());
     let loc = definition_in(main, main_uri, 1, 0, &docs);
     assert_eq!(loc["uri"], lib_uri);
@@ -434,14 +434,15 @@ fn managed_http_and_callback_handles_have_members_and_signatures() {
     for name in ["address", "serve", "close"] {
         assert!(labels(&result).contains(&name), "{result}");
     }
-    let source = "use std.language.{ C }\nC.";
+    let source = "import std.language.{ C }\nC.";
     assert!(labels(&completion(source, 1, 2)).contains(&"callback_bridge"));
-    let source = "use std.language.{ C as Native }\nlet bridge = Native.callback_bridge()\nbridge.";
+    let source =
+        "import std.language.{ C as Native }\nlet bridge = Native.callback_bridge()\nbridge.";
     let result = completion(source, 2, 7);
     for name in ["callback", "run", "running", "close", "errors"] {
         assert!(labels(&result).contains(&name), "{result}");
     }
-    let source = "use std.language.{ C }\nC.callback_bridge(";
+    let source = "import std.language.{ C }\nC.callback_bridge(";
     let result = optive::lsp::signature_help(source, 1, 18);
     assert_eq!(
         result["signatures"][0]["label"],

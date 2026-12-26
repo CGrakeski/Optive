@@ -1,4 +1,4 @@
-use std.language.{ Python }
+import std.language.{ Python }
 
 import "pricing.tive" as pricing
 let sales = Python.from("sales_io")

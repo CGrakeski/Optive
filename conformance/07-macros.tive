@@ -1,4 +1,4 @@
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 macro sq(tokens) {
     let ex = std.tokens.parse(tokens)
     quote with(e) {

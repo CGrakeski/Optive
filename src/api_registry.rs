@@ -946,7 +946,7 @@ pub fn is_std_export(module: &str, name: &str) -> bool {
     known_std_export(module, name).is_some()
 }
 
-/// `std` 根上可见名字的归属（`use std.{ x }` / `std.<name>`）。
+/// `std` 根上可见名字的归属（`import std.{ x }` / `std.<name>`）。
 #[must_use]
 pub fn std_root_item(name: &str) -> Option<StdRootItem> {
     if let Some(m) = known_std_module(name) {

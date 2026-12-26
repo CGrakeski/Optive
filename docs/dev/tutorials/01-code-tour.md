@@ -22,12 +22,12 @@
 本教程使用 [`conformance/02-functions.tive`](../../../conformance/02-functions.tive)。它的完整内容是：
 
 ```tive
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 func add(a, b) { a + b }
 assert_eq(add(2, 3), 5)
 ```
 
-它很小，但已经包含五类值得观察的东西：`use` 导入标准库导出、`func` 声明、隐式返回最后一个表达式、函数调用、内建函数调用（`assert_eq` 最终是 `Value::Builtin`）。
+它很小，但已经包含五类值得观察的东西：`import` 成员导入标准库导出、`func` 声明、隐式返回最后一个表达式、函数调用、内建函数调用（`assert_eq` 最终是 `Value::Builtin`）。
 
 先确认当前工具链能看到它。以下命令在仓库根目录执行（Windows 下把 `Optive` 换成 `target\debug\Optive.exe` 或加 `cargo run --locked --bin Optive --`）：
 
@@ -61,7 +61,7 @@ pub fn tokenize(source: &str) -> std::result::Result<Vec<Token>, LexError> {
 - 每个 token 的结构是 `src/frontend/token.rs` 里的 `Token { kind, value, line, column, fstring_interp_locs }`；关键字表 `KEYWORDS` 由词法器和编辑器服务共用。
 - REPL 与语法高亮使用另一条不失败的路径 `tokenize_spans`，它返回 `(byte_start, byte_end, TokenKind)`，遇到错误截断。
 
-对示例脚本，开头的 `use`、`func` 分别产生 `TokenKind::KwUse`、`TokenKind::KwFunc`，`std.test` 中的点号是 `TokenKind::Dot`，花括号是 `LBrace`/`RBrace`，标识符和数字是 `Identifier`/`NumLiteral`，语句之间是 `Newline`，注释是 `LineComment`/`BlockComment`。可以对照 `tests/lexer.rs` 的断言方式理解：
+对示例脚本，开头的 `import`、`func` 分别产生 `TokenKind::KwImport`、`TokenKind::KwFunc`，`std.test` 中的点号是 `TokenKind::Dot`，花括号是 `LBrace`/`RBrace`，标识符和数字是 `Identifier`/`NumLiteral`，语句之间是 `Newline`，注释是 `LineComment`/`BlockComment`。可以对照 `tests/lexer.rs` 的断言方式理解：
 
 ```rust
 // 真实测试节选：tests/lexer.rs
@@ -84,7 +84,7 @@ pub fn parse_program(source: &str) -> std::result::Result<ast::Program, ParseErr
 
 - `Parser::parse` 先调用 `Parser::lex`（内部使用 `Lexer::new_at`，把词法错误包装成 `ParseError`），再循环 `parse_stmt`，直到 `TokenKind::End`。语句之间必须由换行分隔，否则报 “unexpected token; statements must be separated by a newline”。
 - 另有 `Parser::parse_tokens`（供 `std.tokens.parse` 与 bind 的 token 路径使用）、`Parser::parse_expr_from_source` / `parse_expr_at_source`（解析单个表达式，后者传入绝对起点以正确报告 f-string 内位置）。
-- `parse_stmt` 给每条语句记录 `LocatedStmt { line, column, stmt }`，`parse_stmt_body` 按 `let`/`var`/`const`/`func`/`use`/`import` 等分派到各自的解析函数（例如 `parse_func_decl`、`parse_use`）。
+- `parse_stmt` 给每条语句记录 `LocatedStmt { line, column, stmt }`，`parse_stmt_body` 按 `let`/`var`/`const`/`func`/`import` 等分派到各自的解析函数（例如 `parse_func_decl`、`parse_import`）；`parse_import` 同时解析模块导入（`import std.math`、`import std.math as m`、`import "file.tive"`）与 `.{ ... }` 成员导入（`import std.math.{ abs, range as r }`、`import "file.tive".{ double }`）。AST 中模块导入是 `Stmt::Import`，成员导入是 `Stmt::Use { module, items }`。
 
 AST 定义在 `src/frontend/ast.rs`：
 
@@ -98,7 +98,7 @@ pub struct LocatedStmt { pub line: usize, pub column: usize, pub stmt: Stmt }
 ```text
 Program
 └── stmts
-    ├── Stmt::Use {
+    ├── Stmt::Use {  // 成员导入
     │       module: ModuleRef::Qualified(["std", "test"]),
     │       items: [UseItem { name: "assert_eq", alias: None }],
     │   }
@@ -142,7 +142,7 @@ Program
 
 CLI 路径在 `src/cli/check.rs`：`cmd_check_with_options` 收集目标文件、读入源码、构造 `docs: HashMap<file_uri, source>`，再对每个文件调用 `lsp::diagnostics_in`。`lsp::diagnostics_in` 解析成功后调用 `crate::semantic::analyze_in`；`Report` 使用 `semantic::diagnostic_metadata(message)` 得到 `severity`、`code`、`help`，最后按文件/行/列排序去重。`--json` 输出稳定 JSON 数组，`--deny-warnings` 让警告也导致失败。
 
-对示例脚本运行 `Optive check conformance/02-functions.tive` 应该得到 `ok ...` 和 0 error/0 warning：`assert_eq` 已登记在 `STD_EXPORTS` 中，所以 `use std.test.{ assert_eq }` 的名字能解析，`add(2, 3)` 由用户签名校验。这里有一个值得记住的真实边界：`assert_eq` 目前**只有** `STD_EXPORTS` 条目，没有 `STD_SIGS`/`STD_ARITY` 条目，因此 `std_signature("test", "assert_eq")` 会退化为 `std.test.assert_eq(...)`（`dynamic = true`），静态 arity 检查被跳过。把调用改成只传一个参数 `assert_eq(add(2, 3))` 时，`Optive check` 仍可能通过；直接运行脚本时，错误来自 `std.test.assert_eq` 运行时的 `expect_arity`。这正是“静态诊断”和“运行时错误”两条路径的区别，也是第 02 章建议为新导出补齐签名与 arity 的原因。
+对示例脚本运行 `Optive check conformance/02-functions.tive` 应该得到 `ok ...` 和 0 error/0 warning：`assert_eq` 已登记在 `STD_EXPORTS` 中，所以 `import std.test.{ assert_eq }` 的名字能解析，`add(2, 3)` 由用户签名校验。这里有一个值得记住的真实边界：`assert_eq` 目前**只有** `STD_EXPORTS` 条目，没有 `STD_SIGS`/`STD_ARITY` 条目，因此 `std_signature("test", "assert_eq")` 会退化为 `std.test.assert_eq(...)`（`dynamic = true`），静态 arity 检查被跳过。把调用改成只传一个参数 `assert_eq(add(2, 3))` 时，`Optive check` 仍可能通过；直接运行脚本时，错误来自 `std.test.assert_eq` 运行时的 `expect_arity`。这正是“静态诊断”和“运行时错误”两条路径的区别，也是第 02 章建议为新导出补齐签名与 arity 的原因。
 
 ### 第 4 步：编译 —— AST 变成 `CompiledProgram`
 
@@ -169,7 +169,7 @@ vm.run()
 
 - `Generator` 持有 `codegen: Codegen`、`program: CompiledProgram`、局部槽映射 `local_slots`、`captured_names`、当前函数名、常量上下文等状态。
 - `compile_with_const_imports`：展开宏 → `function_descriptors::lower_program_with_imports` → `ConstContext::build_with_imports` → `compile_prepared`。
-- `compile_prepared` 先对脚本顶层未逃逸的 `let`/`var` 分配快局部槽（`free_vars::unescaped_script_var_names`），然后对每条语句调用 `gen_stmt`。`Stmt::FuncDecl` 进入 `compile_function` 生成 `FunctionObject` 并插入 `program.functions`，再发射一个函数值供绑定；`Stmt::Use` 的 lowering 在 `gen_stmt` 中（见下）。
+- `compile_prepared` 先对脚本顶层未逃逸的 `let`/`var` 分配快局部槽（`free_vars::unescaped_script_var_names`），然后对每条语句调用 `gen_stmt`。`Stmt::FuncDecl` 进入 `compile_function` 生成 `FunctionObject` 并插入 `program.functions`，再发射一个函数值供绑定；模块导入 `Stmt::Import` 与成员导入 `Stmt::Use` 的 lowering 都在 `gen_stmt` 中（见下）。
 - 收尾阶段依次做 `specialize_instructions`、`compact_bytecode`、`peephole_fuse`、`stack_effect::verify_compiled("script", ...)`，然后保存 `code`、`line_map`、`column_map`，生成紧凑热码 `HotCode::encode`，最后 `attach_compile_global_envs` 把全局名表挂到每个函数上（让 `LoadGlobal` 在 REPL 多次装载后仍有效）。
 
 对示例脚本，关键 lowering 可以这样对照（以下指令序列是**教学示意**，经过特化、紧化与窥孔融合后，实际 `Instruction` 的顺序和名称可能不同；以调试打印或测试断言为准）：
@@ -178,7 +178,7 @@ vm.run()
 # 示意记法：StoreTemp/LoadTemp/BindName 不是 Instruction 变体，
 # 分别由 emit_store_temp / emit_load_temp / emit_bind_name 展开为
 # StoreFast/Store（或 NewVar+StoreGlobal）等真实指令。
-# Stmt::Use { module: std.test, items: [assert_eq] }
+# 成员导入 Stmt::Use { module: std.test, items: [assert_eq] }
 FindMod(["std", "test"])        # 解析标准库子模块
 StoreTemp(__use_mod)            # 保存模块对象
 LoadTemp(__use_mod)
@@ -202,7 +202,7 @@ Pop                             # 脚本末尾丢弃表达式语句的值
 Ret
 ```
 
-`gen_expr` 的 `ExprKind::Binary` 会先递归生成左右表达式，再发射 `Add`/`Sub`/`Mul`/...；`ExprKind::Call` 在普通位置先逐个生成实参，再生成 callee，最后发射 `Call { argc }`（命名参数走 `CallEx`，展开参数走 `CallList`）。`Stmt::Use` 在 `gen_stmt` 中通过 `emit_load_module_ref`（`ModuleRef::Qualified` → `FindMod`，`ModuleRef::FilePath` → `FindModFile`）、`GetAttr` 和 `emit_bind_name` 完成绑定；顶层名字若在未逃逸快槽里会走 `StoreFast`，否则用 `NewVar { name, is_const }` 加 `StoreGlobal`/`Store`。
+`gen_expr` 的 `ExprKind::Binary` 会先递归生成左右表达式，再发射 `Add`/`Sub`/`Mul`/...；`ExprKind::Call` 在普通位置先逐个生成实参，再生成 callee，最后发射 `Call { argc }`（命名参数走 `CallEx`，展开参数走 `CallList`）。成员导入 `Stmt::Use` 在 `gen_stmt` 中通过 `emit_load_module_ref`（`ModuleRef::Qualified` → `FindMod`，`ModuleRef::FilePath` → `FindModFile`）、`GetAttr` 和 `emit_bind_name` 完成绑定；模块导入 `Stmt::Import` 通过 `FindMod` / `FindModFile` 取到模块对象后绑定到 `as` 别名或默认模块名（限定路径取最后一段，文件路径取文件名）。顶层名字若在未逃逸快槽里会走 `StoreFast`，否则用 `NewVar { name, is_const }` 加 `StoreGlobal`/`Store`。
 
 `CompiledProgram` 定义在 `src/compiler/opcode.rs`，主要字段包括：
 
@@ -300,18 +300,18 @@ cargo run --locked --bin Optive -- -c "std.test.assert_eq(1 + 2 * 3, 7)"
 
 - **把 `semantic::analyze` 当成 `compile` 的必经步骤**：运行脚本不会走 `semantic::analyze`；`Optive check`/LSP 才走。所以“`check` 通过”不代表运行期不会出错，反之某些运行期才暴露的问题也不会被静态分析拦住。
 - **把 `common::kinds` 的过滤结果当成完整 token 流**：它过滤了 `End`、`Newline` 与注释；调试词法时请直接调用 `optive::tokenize`。
-- **以为 `use` 是编译期导入**：`Stmt::Use` 在运行期通过 `FindMod` + `GetAttr` 取值并绑定；`std.test` 是 VM 启动时由 `module::install_std` 注册的内置模块，不是磁盘模块。
+- **以为 `import` 是编译期导入**：模块导入 `Stmt::Import` 与成员导入 `Stmt::Use` 都在运行期通过 `FindMod`/`FindModFile`（成员导入再配合 `GetAttr`）取值并绑定；`std.test` 是 VM 启动时由 `module::install_std` 注册的内置模块，不是磁盘模块。
 - **忽略 `line_map` / `column_map`**：traceback 与调试器依赖它们；改代码生成时如果忘记同步行列映射，`diagnostics_consistency` 等测试会失败。
 - **把 `Vm` 字段当作稳定 API**：`Vm` 是 `pub` 的，但源码注释说明它是非稳定实现细节；宿主集成应使用 `optive::embed`（`EngineBuilder` / `Engine`），测试与维护者工具才直接操作 `Vm`。
 - **以为 `-c` 和脚本文件输出一致**：`-c` 会打印非 `none` 的结果，脚本文件不会；写 CLI 回归测试时要注意这个差异。
 
 ## 练习
 
-1. 用 `optive::tokenize` 打印示例脚本的 token 种类与 `value`，找出 `use`、`func`、`.`、`{`、`}` 分别对应哪些 `TokenKind`。
+1. 用 `optive::tokenize` 打印示例脚本的 token 种类与 `value`，找出 `import`、`func`、`.`、`{`、`}` 分别对应哪些 `TokenKind`。
 2. 在 `tests/parser.rs` 之外写一个临时示例（不提交）或直接阅读 `parse_func_decl`：给 `add` 加上 `-> num` 返回注解，观察 AST 的 `FuncDecl.return_type` 与 `return_strong` 分别是什么。
 3. 给示例脚本加入一个未定义名字（例如 `assert_eq(add(2, 3), missing_name)`）：分别运行 `Optive check` 与直接运行，比较静态诊断和运行时错误的位置、文案与退出码。
 4. 把 `func add(a, b) { a + b }` 改成显式 `return a + b`，运行 `cargo test --locked --test conformance conformance_fixtures_run`；再想想 `tests/vm_functions.rs` 里哪两个测试分别锁住了“隐式返回”和“显式返回”。
-5. 在 `src/compiler/codegen/` 搜索 `Stmt::Use` 与 `ExprKind::Call`，对照本章的示意字节码，说明为什么实际指令顺序可能不同（提示：`specialize_instructions`、`peephole_fuse`、`attach_compile_global_envs`）。
+5. 在 `src/compiler/codegen/` 搜索 `Stmt::Use` / `Stmt::Import` 与 `ExprKind::Call`，对照本章的示意字节码，说明为什么实际指令顺序可能不同（提示：`specialize_instructions`、`peephole_fuse`、`attach_compile_global_envs`）。
 
 ## 延伸阅读
 

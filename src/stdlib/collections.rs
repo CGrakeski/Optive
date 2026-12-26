@@ -267,9 +267,25 @@ fn coll_unique(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let items = materialize_iter(vm, &args[0])?;
     let mut seen = crate::value::SetMap::new();
     let mut out = Vec::new();
+    // 哈希键是快路径；一旦遇到不可哈希值（none、容器、enum 等），
+    // 后续元素改用总相等逐项比较，避免混合列表去重被类型/哈希限制打断。
+    let mut linear = false;
     for item in items {
-        let key = ValueKey::from_value(&item)?;
-        if seen.insert(key) {
+        if !linear && let Ok(key) = ValueKey::from_value(&item) {
+            if seen.insert(key) {
+                out.push(item);
+            }
+            continue;
+        }
+        linear = true;
+        let mut duplicate = false;
+        for existing in &out {
+            if vm.values_equal(existing, &item)? {
+                duplicate = true;
+                break;
+            }
+        }
+        if !duplicate {
             out.push(item);
         }
     }

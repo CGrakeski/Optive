@@ -8,7 +8,7 @@
 )]
 mod common;
 
-use common::{parse_err, run_err};
+use common::{assert_bool, parse_err, run_err};
 
 #[test]
 fn runtime_div_by_zero() {
@@ -41,8 +41,13 @@ fn runtime_continue_outside_loop() {
 }
 
 #[test]
-fn runtime_unsupported_eq_types() {
-    run_err("1 == \"a\"");
+fn runtime_eq_across_types_is_total() {
+    // 相等是总函数：不相关类型返回 false/true，而不是 TypeError。
+    assert_bool("1 == \"a\"", false);
+    assert_bool("1 != \"a\"", true);
+    assert_bool("1 == true", false);
+    assert_bool("1 != true", true);
+    assert_bool("1 == none", false);
 }
 
 #[test]

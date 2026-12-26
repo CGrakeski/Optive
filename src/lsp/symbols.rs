@@ -69,7 +69,7 @@ pub struct Symbol {
     pub scope_hi: usize,
     pub container: Option<String>,
     pub ty: Ty,
-    /// `use spec.{ export as name }` → `(spec, export)`
+    /// `import spec.{ export as name }` → `(spec, export)`
     pub imported_from: Option<(String, String)>,
     /// `import spec` 绑定的模块路径
     pub module_spec: Option<String>,
@@ -244,7 +244,6 @@ fn token_index(source: &str, hi: usize) -> FileIndex {
                 | TokenKind::KwVar
                 | TokenKind::KwConst
                 | TokenKind::KwFunc
-                | TokenKind::KwGen
                 | TokenKind::KwStruct
                 | TokenKind::KwEnum
                 | TokenKind::KwVariant
@@ -256,7 +255,7 @@ fn token_index(source: &str, hi: usize) -> FileIndex {
             && n.kind == TokenKind::Identifier
         {
             let kind = match t.kind {
-                TokenKind::KwFunc | TokenKind::KwGen => KIND_FUNC,
+                TokenKind::KwFunc => KIND_FUNC,
                 TokenKind::KwStruct | TokenKind::KwEnum | TokenKind::KwVariant => KIND_CLASS,
                 _ => KIND_VAR,
             };
@@ -1033,7 +1032,7 @@ fn walk_use(st: &LocatedStmt, lo: usize, hi: usize, idx: &mut FileIndex) {
             idx,
             name.to_string(),
             KIND_FUNC,
-            format!("use {mod_s}.{}", it.name),
+            format!("import {mod_s}.{}", it.name),
             st.line,
             st.column,
             lo,
@@ -1250,9 +1249,7 @@ fn walk_expr(expr: &Expr, idx: &mut FileIndex) {
     match &expr.kind {
         ExprKind::Var(n) => idx.uses.push((n.clone(), expr.loc.line, expr.loc.column)),
         ExprKind::Unary { operand, .. }
-        | ExprKind::Handle { operand }
         | ExprKind::Go { operand }
-        | ExprKind::Snap { operand }
         | ExprKind::Await { operand } => walk_expr(operand, idx),
         ExprKind::Binary { left, right, .. } => {
             walk_expr(left, idx);

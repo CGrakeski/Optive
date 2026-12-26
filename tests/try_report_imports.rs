@@ -25,21 +25,21 @@ fn run_text(source: &str) -> String {
         .print_string()
 }
 
-const SHADOWED_USE_JOIN: &str = r#"use std.text.{ join }
-use std.path.{ join }
+const SHADOWED_USE_JOIN: &str = r#"import std.text.{ join }
+import std.path.{ join }
 print(join("-", ["a", "b"]))
 "#;
 
-const SHADOWED_USE_JOIN_EXPR: &str = r#"use std.text.{ join }
-use std.path.{ join }
+const SHADOWED_USE_JOIN_EXPR: &str = r#"import std.text.{ join }
+import std.path.{ join }
 join("-", ["a", "b"])
 "#;
 
-const DIRECT_PATH_JOIN_EXPR: &str = r#"use std.path.{ join }
+const DIRECT_PATH_JOIN_EXPR: &str = r#"import std.path.{ join }
 join("-", ["a", "b"])
 "#;
 
-const DIRECT_PATH_JOIN: &str = r#"use std.path.{ join }
+const DIRECT_PATH_JOIN: &str = r#"import std.path.{ join }
 print(join("-", ["a", "b"]))
 "#;
 
@@ -79,7 +79,7 @@ m.join("a", "b")
 
 #[test]
 fn opt05_duplicate_use_in_one_list_is_last_wins() {
-    let source = r#"use std.math.{ abs, abs }
+    let source = r#"import std.math.{ abs, abs }
 abs(-3)
 "#;
     let diagnostics = semantic_messages(source);
@@ -102,7 +102,7 @@ fn opt05_other_duplicate_bindings_still_reported() {
         "{let_duplicate:?}"
     );
 
-    let let_then_use = semantic_messages("let join = 1\nuse std.path.{ join }\nprint(join)\n");
+    let let_then_use = semantic_messages("let join = 1\nimport std.path.{ join }\nprint(join)\n");
     assert!(
         let_then_use
             .iter()
@@ -113,7 +113,7 @@ fn opt05_other_duplicate_bindings_still_reported() {
 
 #[test]
 fn opt05_unused_import_still_reported() {
-    let diagnostics = semantic_messages("use std.math.{ sin }\nlet x = 1\nprint(x)\n");
+    let diagnostics = semantic_messages("import std.math.{ sin }\nlet x = 1\nprint(x)\n");
     assert!(
         diagnostics
             .iter()

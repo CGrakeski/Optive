@@ -1,9 +1,9 @@
 // dupscan — find duplicate files by content fingerprint.
 //
 //   Optive run examples/dupscan -- <dir> [--json] [--fail] [--min-bytes N]
-use "host.tive".{ host_pid, pack_counts }
+import "host.tive".{ host_pid, pack_counts }
 
-use "scan.tive".{ collect_files, try_probe, group_hits, partition_probes, labeled_paths }
+import "scan.tive".{ collect_files, try_probe, group_hits, partition_probes, labeled_paths }
 
 enum Mode {
     Text

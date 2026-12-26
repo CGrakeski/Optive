@@ -114,7 +114,7 @@ fn text_ascii_upper(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
 标准库函数的调用链是：
 
 ```text
-tive: std.text.upper("x") / use std.text.{ upper }
+tive: std.text.upper("x") / import std.text.{ upper }
   → 编译：FindMod(["std","text"]) + GetAttr("upper")，或导入后直接加载绑定
   → VM: module::find_module_segments(self, &["std","text"]) 取到 Value::Module
   → StepAction::Call → Vm::call_value_ex → Value::Builtin(b) → b.call_with_keywords(...)

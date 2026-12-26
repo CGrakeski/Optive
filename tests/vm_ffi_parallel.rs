@@ -80,7 +80,7 @@ fn dual_sleep_source(ms: u32) -> String {
     let path = dll_path_literal();
     format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 var h = C.frompath({path})
 extern(h, "sleep_ms_a") func sleep_a(implicit ms: C.types.uint32_t) ...
 extern(h, "sleep_ms_b") func sleep_b(implicit ms: C.types.uint32_t) ...
@@ -166,7 +166,7 @@ fn offload_pool_lets_other_fibers_progress() {
     let path = dll_path_literal();
     let src = format!(
         r#"
-use std.language.{{ C }}
+import std.language.{{ C }}
 var h = C.frompath({path})
 extern(h, "sleep_ms") func sleep_ms(implicit ms: C.types.uint32_t) ...
 var progressed = 0
@@ -213,7 +213,7 @@ n
 fn ptr_registry_concurrent_alloc_free() {
     // 压力：多 fiber 并发 alloc/free；不在 free 后再查 ptr_live（地址可能被其它 fiber 立刻复用）。
     let src = r"
-use std.language.{ C }
+import std.language.{ C }
 var n = 0
 let tasks = []
 var i = 0

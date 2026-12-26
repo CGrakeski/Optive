@@ -91,7 +91,7 @@ print("split_commas 段数 =", len(groups))
 print("")
 print("=== 7. std.macros 标准宏 ===")
 
-use std.macros.{ when, dbg, assert, assert_eq, stringify, or_else, identity }
+import std.macros.{ when, dbg, assert, assert_eq, stringify, or_else, identity }
 
 var score = 85
 when{score >= 60} { print("  及格") }

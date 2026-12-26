@@ -146,7 +146,7 @@ S(4).bump()
 fn p2_std_typing_union() {
     assert_text(
         r"
-use std.typing.{ Union }
+import std.typing.{ Union }
 Union(num, text)
 ",
         "Union[num, text]",
@@ -157,8 +157,8 @@ Union(num, text)
 fn p2_std_functional_map() {
     assert_list(
         r"
-use std.functional.{ map }
-use std.iter.{ to_list }
+import std.functional.{ map }
+import std.iter.{ to_list }
 to_list(map(std.math.range(3), do(x) { return x * 2 }))
 ",
         "[0, 2, 4]",
@@ -169,7 +169,7 @@ to_list(map(std.math.range(3), do(x) { return x * 2 }))
 fn p2_std_collections_sum() {
     assert_num(
         r"
-use std.collections.{ sum }
+import std.collections.{ sum }
 sum([1, 2, 3])
 ",
         "6",
@@ -180,7 +180,7 @@ sum([1, 2, 3])
 fn p2_std_collections_sum_rejects_non_integer() {
     run_err(
         r#"
-use std.collections.{ sum }
+import std.collections.{ sum }
 sum([1, "x"])
 "#,
     );
@@ -218,7 +218,7 @@ fn p2_text_upper_method() {
 fn p2_decos_timer_exists() {
     value(
         r"
-use std.decos.{ timer }
+import std.decos.{ timer }
 timer func f() { return 1 }
 ",
     );
@@ -228,7 +228,7 @@ timer func f() { return 1 }
 fn p3_std_json_roundtrip() {
     assert_text(
         r#"
-use std.json.{ parse, stringify }
+import std.json.{ parse, stringify }
 stringify(parse("[1, 2]"))
 "#,
         "[1,2]",
@@ -239,7 +239,7 @@ stringify(parse("[1, 2]"))
 fn p3_json_stringify_rejects_struct() {
     let err = run_source(
         r#"
-use std.json.{ stringify }
+import std.json.{ stringify }
 struct Point { let x }
 stringify(Point(1))
 "#,
@@ -256,7 +256,7 @@ stringify(Point(1))
 fn p3_std_path_join() {
     assert_text(
         r#"
-use std.path.{ join }
+import std.path.{ join }
 join("a", "b")
 "#,
         "a/b",
@@ -267,7 +267,7 @@ join("a", "b")
 fn p3_std_test_assert_eq() {
     value(
         r"
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 assert_eq(1, 1)
 ",
     );
@@ -277,7 +277,7 @@ assert_eq(1, 1)
 fn p3_std_debug_traceback() {
     let v = value(
         r"
-use std.debug.{ traceback }
+import std.debug.{ traceback }
 type(traceback())
 ",
     );
@@ -329,7 +329,7 @@ fn complete_dict_alternating_kv() {
 fn complete_lazy_map_does_not_precompute() {
     assert_num(
         r"
-use std.functional.{ map }
+import std.functional.{ map }
 let it = map(std.math.range(1000000), do(x) { return x * 10 })
 next(it)
 ",
@@ -341,7 +341,7 @@ next(it)
 fn complete_assert_raises_catches() {
     value(
         r#"
-use std.test.{ assert_raises }
+import std.test.{ assert_raises }
 assert_raises(do() { throw ValueError("bad") }, ValueError)
 "#,
     );
@@ -351,7 +351,7 @@ assert_raises(do() { throw ValueError("bad") }, ValueError)
 fn complete_assert_raises_fails_without_exception() {
     run_err(
         r"
-use std.test.{ assert_raises }
+import std.test.{ assert_raises }
 assert_raises(do() { return 1 }, ValueError)
 ",
     );

@@ -11,7 +11,7 @@ fn native_programs_and_python_metadata_do_not_load_the_backend() {
     assert!(!python::backend_loaded());
     let helper = optive::run_source_in_vm(
         &mut vm,
-        "use std.language.{ Python }\nPython.info()[\"loaded\"]",
+        "import std.language.{ Python }\nPython.info()[\"loaded\"]",
         "<test>",
     )
     .unwrap();
@@ -29,7 +29,7 @@ fn invalid_library_arguments_do_not_load_the_backend() {
         "Python.from(\"math\", \"sqrt\", \"extra\")",
     ] {
         let mut vm = Vm::with_workers(1);
-        let source = format!("use std.language.{{ Python }}\n{call}");
+        let source = format!("import std.language.{{ Python }}\n{call}");
         let error = optive::run_source_in_vm(&mut vm, &source, "<test>").unwrap_err();
         assert!(error.message().contains("Python.from expects"), "{error}");
     }
@@ -44,7 +44,7 @@ fn denied_python_import_does_not_probe_or_load_a_backend() {
     vm.install_caps(caps);
     let error = optive::run_source_in_vm(
         &mut vm,
-        "use std.language.{ Python }\nPython.from(\"json\")",
+        "import std.language.{ Python }\nPython.from(\"json\")",
         "<test>",
     )
     .unwrap_err();
@@ -55,7 +55,7 @@ fn denied_python_import_does_not_probe_or_load_a_backend() {
 #[test]
 fn python_library_calls_are_not_compile_time_execution() {
     let source =
-        "use std.language.{ Python }\nlet mod = Python.from(\"missing_on_purpose\")\nmod.call()";
+        "import std.language.{ Python }\nlet mod = Python.from(\"missing_on_purpose\")\nmod.call()";
     assert!(optive::compile(source).is_ok());
     let program = optive::parse_program(source).unwrap();
     let diagnostics = optive::semantic::analyze_in(&program, "test.tive", &Default::default());
@@ -66,7 +66,7 @@ fn python_library_calls_are_not_compile_time_execution() {
 #[test]
 fn cached_python_import_is_still_resolved_only_at_runtime() {
     let compiled = optive::compile(
-        "use std.language.{ Python }\nPython.from(\"missing_on_purpose\", \"call\")",
+        "import std.language.{ Python }\nPython.from(\"missing_on_purpose\", \"call\")",
     )
     .unwrap();
     let encoded = optive::bc_cache::encode_program(&compiled).unwrap();

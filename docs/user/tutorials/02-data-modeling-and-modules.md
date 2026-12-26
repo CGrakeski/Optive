@@ -12,7 +12,7 @@
 - 定义 `variant`，构造分支并用 `match` 解构；
 - 用模式匹配处理字面量、或模式、列表、元组、结构体字段与嵌套值；
 - 写协议（`protocol`）和泛型函数，理解约束在调用点检查；
-- 用 `export` 与默认私有组织模块，用 `import`/`use` 导入他人代码；
+- 用 `export` 与默认私有组织模块，用 `import` 导入他人代码；
 - 独立写出并测试一个多文件小项目。
 
 ## 前置知识
@@ -373,7 +373,7 @@ func module_private() {
 `scratch/modules/main.tive`：
 
 ```tive
-use "math_helpers.tive".{ double }
+import "math_helpers.tive".{ double }
 import "math_helpers.tive" as helpers
 
 print(double(21))          // 42
@@ -399,15 +399,19 @@ print(helpers.FACTOR)      // 10
 
 - `export`：导出给导入方使用；
 - 不写 `export`：默认私有，只在本模块内可用，跨模块导入会报 `module has no export`；
-- `use "相对路径.tive".{ name, other as alias }`：按名字导入（支持 `as` 重命名）；
-- `import "相对路径.tive" as alias`：按模块对象导入，之后写 `alias.name(...)`；也可以是同一目录下省去扩展名的 `import config`（对应 `config.tive`），见 [`examples/standalone_hello/src/main.tive`](../../../examples/standalone_hello/src/main.tive)；
+- `import "相对路径.tive".{ name, other as alias }`：成员导入（支持 `as` 重命名），只绑定列出的成员；
+- `import "相对路径.tive"` / `import "相对路径.tive" as alias`：模块导入，分别绑定文件名（去掉 `.tive`）或别名，之后写 `alias.name(...)`；同一目录下也可省去扩展名写 `import config`（对应 `config.tive`），见 [`examples/standalone_hello/src/main.tive`](../../../examples/standalone_hello/src/main.tive)；
+- 模块导入 `import a.b` 绑定模块路径最后一段 `b`（或 `as` 指定的别名）；成员导入 `import a.b.{ c }` 只绑定列出的成员 `c`；
 - 导入路径相对**发起导入的文件所在目录**解析；测试文件在 `tests/` 下时常用 `"../src/foo.tive"`，例如 [`examples/polyrhythm_lab/tests/rhythm_test.tive`](../../../examples/polyrhythm_lab/tests/rhythm_test.tive)；
 - 标准库按模块导入：
   ```tive
-  import std.math as math
+  import std.math
   print(math.abs(-5))                  // 5
 
-  use std.math.{ abs as magnitude, range }
+  import std.math as m
+  print(m.abs(-5))                     // 5
+
+  import std.math.{ abs as magnitude, range }
   print(magnitude(-7))                 // 7
 
   import std as s
@@ -565,7 +569,7 @@ if (len(args) > 2) {
 `scratch/reading_list/tests/library_test.tive`——测试文件本身就是一个 `.tive` 脚本，用 `std.test.assert_eq` 断言：
 
 ```tive
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 import "../src/library.tive" as library
 import "../src/model.tive" as model
 

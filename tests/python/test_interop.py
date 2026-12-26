@@ -35,17 +35,17 @@ class InteropTests(unittest.TestCase):
 
     def test_library_symbol_binding(self):
         self.assertEqual(self.engine.eval('''
-use std.language.{ Python }
+import std.language.{ Python }
 let sqrt = Python.from("math", "sqrt")
 sqrt(81)
 '''), 9.0)
         self.assertTrue(self.engine.eval('''
-use std.language.{ Python }
+import std.language.{ Python }
 let isclose = Python.from("math", "isclose")
 isclose(1.0, 1.00001, rel_tol=0.001)
 '''))
         counter = self.engine.eval('''
-use std.language.{ Python }
+import std.language.{ Python }
 let Counter = Python.from("collections", "Counter")
 Counter("abracadabra")
 ''')
@@ -60,7 +60,7 @@ Counter("abracadabra")
 
     def test_bound_callback_function(self):
         self.assertEqual(self.engine.eval('''
-use std.language.{ Python }
+import std.language.{ Python }
 let reduce = Python.from("functools", "reduce")
 func sum_items(a, b) { a + b }
 reduce(sum_items, [1, 2, 3], 0)
@@ -253,12 +253,12 @@ Numeric(4)
 
     def test_explicit_container_copies_preserve_cycles_and_aliases(self):
         native = self.engine.eval('[1,2]')
-        convert = self.engine.eval('use std.language.{ Python }\nfunc convert(value) { Python.to_python(value) }\nconvert')
+        convert = self.engine.eval('import std.language.{ Python }\nfunc convert(value) { Python.to_python(value) }\nconvert')
         values = convert(native)
         self.assertIs(type(values), list)
         values[0] = 99
         self.assertEqual(native[0], 1)
-        reverse = self.engine.eval('use std.language.{ Python }\nfunc convert(value) { Python.to_optive(value) }\nconvert')
+        reverse = self.engine.eval('import std.language.{ Python }\nfunc convert(value) { Python.to_optive(value) }\nconvert')
         cycle = []
         cycle.append(cycle)
         copied = reverse(cycle)
@@ -333,7 +333,7 @@ Numeric(4)
         self.assertIsNone(ref())
 
     def test_generators_and_truth_protocol_errors(self):
-        generator=self.engine.eval('gen numbers() { yield 1\nyield 2 }\nnumbers()')
+        generator=self.engine.eval('func numbers() { yield 1\nyield 2 }\nnumbers()')
         self.assertEqual(list(generator),[1,2])
         mod=self.engine.load(OPS)
         self.assertEqual(list(mod.transform((x for x in range(3)),lambda x:x+1)),[1,2,3])

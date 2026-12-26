@@ -55,7 +55,7 @@ fn collections_sorted_min_max_accept_key_callback() {
     // 默认仍是按显示串排序；传入 key 后数字按数值比较。
     assert_list(
         r"
-use std.collections.{ sorted }
+import std.collections.{ sorted }
 func ident(n) { return n }
 sorted([10, 9, 2, 100, 33], ident)
 ",
@@ -63,14 +63,14 @@ sorted([10, 9, 2, 100, 33], ident)
     );
     assert_list(
         r#"
-use std.collections.{ sorted }
+import std.collections.{ sorted }
 sorted([10, 9, 2, 100, 33])
 "#,
         "[10, 100, 2, 33, 9]",
     );
     assert_num(
         r"
-use std.collections.{ min, max }
+import std.collections.{ min, max }
 func ident(n) { return n }
 min([10, 9, 2, 100, 33], ident)
 ",
@@ -78,7 +78,7 @@ min([10, 9, 2, 100, 33], ident)
     );
     assert_num(
         r"
-use std.collections.{ max }
+import std.collections.{ max }
 func ident(n) { return n }
 max([10, 9, 2, 100, 33], ident)
 ",
@@ -109,7 +109,7 @@ fn list_comp_with_guard() {
 fn std_decos_log_decorator() {
     assert_num(
         r"
-use std.decos.{ log }
+import std.decos.{ log }
 var calls = 0
 log func f(x) {
     calls = calls + 1
@@ -126,7 +126,7 @@ calls
 fn std_decos_memoize_caches_calls() {
     assert_num(
         r"
-use std.decos.{ memoize }
+import std.decos.{ memoize }
 var calls = 0
 memoize func f(x) {
     calls = calls + 1
@@ -144,7 +144,7 @@ calls
 fn std_decos_memoize_has_a_bounded_cache() {
     assert_num(
         r"
-use std.decos.{ memoize }
+import std.decos.{ memoize }
 var calls = 0
 memoize func f(x) {
     calls = calls + 1
@@ -166,7 +166,7 @@ calls
 fn std_decos_once_runs_once() {
     assert_num(
         r"
-use std.decos.{ once }
+import std.decos.{ once }
 var calls = 0
 once func f() {
     calls = calls + 1
@@ -217,7 +217,7 @@ A.(7).n
 fn type_convert_list_iterator_roundtrip() {
     assert_list(
         r"
-use std.math.{ range }
+import std.math.{ range }
 list.(range(3))
 ",
         "[0, 1, 2]",
