@@ -1098,8 +1098,15 @@ impl Vm {
                     self.call_args_buf.reverse();
                     let args = std::mem::take(&mut self.call_args_buf);
                     let bound = self.bind_call_arguments(&func, args, DictMap::new())?;
-                    self.setup_user_call(func, bound, true)?;
-                    self.user_call_deferred = true;
+                    if func.is_generator() {
+                        // 自递归生成器调用与其他调用点一致：创建惰性迭代器，
+                        // 不能按普通函数同步执行其 body（会破坏外层生成器状态）。
+                        let iter = self.make_generator_iterator(func, bound)?;
+                        self.finish_value_call(iter)?;
+                    } else {
+                        self.setup_user_call(func, bound, true)?;
+                        self.user_call_deferred = true;
+                    }
                 }
             }
             StepAction::CallList => {

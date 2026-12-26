@@ -288,6 +288,17 @@ impl Vm {
         &mut self,
         state: &Shared<IteratorState>,
     ) -> Result<Option<Value>> {
+        // 生成器可以嵌套恢复（外层生成器用 for/next/yield from 消费内层）。
+        // 保存并恢复当前恢复上下文，避免内层返回后外层后续 yield 失去归属。
+        let saved_active = self.active_generator.clone();
+        let saved_resuming = self.generator_resuming;
+        let result = self.resume_generator_inner(state);
+        self.active_generator = saved_active;
+        self.generator_resuming = saved_resuming;
+        result
+    }
+
+    fn resume_generator_inner(&mut self, state: &Shared<IteratorState>) -> Result<Option<Value>> {
         // 消费者取消时，生成器在下一 yield/恢复点协作退出。
         self.fail_if_current_task_cancelled()?;
         loop {

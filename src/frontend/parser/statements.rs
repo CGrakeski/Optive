@@ -12,6 +12,18 @@ impl Parser {
         if vis == Visibility::Default && !is_const && self.match_kind(TokenKind::Ellipsis) {
             return Ok(Stmt::Block(Block::new()));
         }
+        if vis == Visibility::Default
+            && !is_const
+            && self.check(TokenKind::Identifier)
+            && self.current().value == "use"
+            && let Some(next) = self.tokens.get(self.pos + 1)
+            && next.line == self.current().line
+            && matches!(next.kind, TokenKind::Identifier | TokenKind::StringLiteral)
+        {
+            return Err(self.error(
+                "`use` import syntax was removed; write `import ...` instead (for example `import std.math.{ range }`)",
+            ));
+        }
 
         if self.check(TokenKind::KwWith)
             && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(TokenKind::LParen)

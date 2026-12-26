@@ -110,6 +110,7 @@ print(helpers.double(21), double(21), times3(7))  // 42 42 21
 - `import std.math` 绑定模块名 `math`；`import std.math as m` 绑定别名 `m`；`import std.math.{ abs, range as r }` 只绑定列出的成员并可用 `as` 重命名；
 - `import "相对路径.tive"`、`import "相对路径.tive" as h`、`import "相对路径.tive".{ double, other as alias }` 分别按模块对象或成员导入本地文件；模块导入不写 `as` 时绑定文件名（去掉 `.tive`）；
 - `import a.b` 是模块导入，绑定路径最后一段 `b`（或 `as` 指定的别名）；`import a.b.{ c }` 是成员导入，只绑定 `c`；`import std` 绑定根模块 `std`；
+- 同一作用域内导入同名绑定时，后写的导入覆盖先写的（与同名变量重定义一致，不报错）；需要同时保留两者时用 `as` 分别为它们起别名；
 - 同目录模块用相对路径导入；`export` 导出符号，未标注声明默认不导出、只在本模块内可用；
 - 标准库通过 `std.<module>` 使用，例如 `import std.test.{ assert_eq }`、`import std.math.{ range }`、`import std.language.{ Python }`；
 - 包依赖在 `Optive.toml` 中声明，由 `Optive add/update/run` 解析并写入 `Optive.lock`。

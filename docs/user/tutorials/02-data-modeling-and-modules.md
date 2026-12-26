@@ -402,6 +402,7 @@ print(helpers.FACTOR)      // 10
 - `import "相对路径.tive".{ name, other as alias }`：成员导入（支持 `as` 重命名），只绑定列出的成员；
 - `import "相对路径.tive"` / `import "相对路径.tive" as alias`：模块导入，分别绑定文件名（去掉 `.tive`）或别名，之后写 `alias.name(...)`；同一目录下也可省去扩展名写 `import config`（对应 `config.tive`），见 [`examples/standalone_hello/src/main.tive`](../../../examples/standalone_hello/src/main.tive)；
 - 模块导入 `import a.b` 绑定模块路径最后一段 `b`（或 `as` 指定的别名）；成员导入 `import a.b.{ c }` 只绑定列出的成员 `c`；
+- 同一作用域内导入同名绑定时，后写的导入覆盖先写的（与同名变量重定义一致，不报错）；需要同时保留两者时用 `as` 分别为它们起别名；
 - 导入路径相对**发起导入的文件所在目录**解析；测试文件在 `tests/` 下时常用 `"../src/foo.tive"`，例如 [`examples/polyrhythm_lab/tests/rhythm_test.tive`](../../../examples/polyrhythm_lab/tests/rhythm_test.tive)；
 - 标准库按模块导入：
   ```tive
