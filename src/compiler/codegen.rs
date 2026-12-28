@@ -775,6 +775,7 @@ impl Generator {
             global_names: self.program.global_names.clone(),
             globals: std::sync::Arc::new(crate::shared::SyncCell::new(HashMap::new())),
             package_id: String::new(),
+            package_root: None,
             finalized: false,
         });
         let updated: HashMap<String, Arc<FunctionObject>> = self

@@ -791,6 +791,13 @@ fn relative_under_host_aliases(path: &Path, root: &Path) -> Option<(PathBuf, Pat
     }
 
     #[cfg(windows)]
+    if is_nonlocal_windows_path(path) || is_nonlocal_windows_path(root) {
+        // Never let a sandbox probe open a UNC/device path: canonicalize would
+        // initiate an SMB connection before the path can be rejected.
+        return None;
+    }
+
+    #[cfg(windows)]
     let canonical_root = std::fs::canonicalize(root)
         .ok()
         .map(crate::paths::strip_windows_verbatim_path)?;
@@ -813,6 +820,16 @@ fn relative_under_host_aliases(path: &Path, root: &Path) -> Option<(PathBuf, Pat
     {
         None
     }
+}
+
+#[cfg(windows)]
+fn is_nonlocal_windows_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    matches!(
+        path.components().next(),
+        Some(Component::Prefix(prefix))
+            if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    )
 }
 
 #[cfg(windows)]
@@ -1020,5 +1037,13 @@ mod tests {
         assert!(caps.is_file("package manifest", canonical).unwrap());
 
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_unc_and_device_paths_are_not_local() {
+        assert!(is_nonlocal_windows_path(Path::new(r"\\server\share\x")));
+        assert!(is_nonlocal_windows_path(Path::new(r"\\.\pipe\x")));
+        assert!(!is_nonlocal_windows_path(Path::new(r"C:\work\x")));
     }
 }

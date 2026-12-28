@@ -297,6 +297,19 @@ impl Vm {
         self.pc = entry_pc;
     }
 
+    /// Convert a hot-path failure recorded by a helper into a normal error so
+    /// cold dispatch (e.g. `StepAction::CallSelf`) cannot continue on stale state.
+    pub(super) fn take_hot_failure(&mut self) -> Result<()> {
+        if !self.hot_failed {
+            return Ok(());
+        }
+        self.hot_failed = false;
+        Err(self
+            .hot_error
+            .take()
+            .unwrap_or_else(|| RuntimeError::msg("hot path error")))
+    }
+
     pub(super) fn local_set(&mut self, slot: usize, val: Value) {
         self.track_value(&val);
         if self.lw_depth != 0 {
@@ -1480,7 +1493,11 @@ impl Vm {
                         self.call_self_lightweight(argc, entry_pc, frame_slots);
                     }
                 }
-                HotFlow::Cont
+                if self.hot_failed {
+                    HotFlow::Fail
+                } else {
+                    HotFlow::Cont
+                }
             }
             H_CALL_SELF_FAST_SUB_IMM => {
                 let (slot, imm) = crate::hot_code::decode_slot_imm(arg);

@@ -36,6 +36,27 @@ pub fn validate_program(program: &CompiledProgram) -> Result<()> {
             validate_function_hot(f, program.global_names.len())?;
         }
     }
+    for mac in program.macros.values() {
+        validate_function_hot(&mac.function, program.global_names.len())?;
+    }
+    for def in program.struct_defs.values() {
+        for func in def.field_defaults.iter().flatten() {
+            validate_function_hot(func, program.global_names.len())?;
+        }
+        for func in def.methods.values() {
+            validate_function_hot(func, program.global_names.len())?;
+        }
+        for overloads in def.overloads.values() {
+            for func in overloads {
+                validate_function_hot(func, program.global_names.len())?;
+            }
+        }
+    }
+    for def in program.enum_defs.values() {
+        for func in def.methods.values() {
+            validate_function_hot(func, program.global_names.len())?;
+        }
+    }
     Ok(())
 }
 
@@ -67,6 +88,38 @@ pub(super) fn validate_function_hot(
             func.name, func.fast_locals, func.frame_slots
         )));
     }
+    if func.defaults.len() > func.params.len() {
+        return Err(RuntimeError::msg(format!(
+            "invalid bytecode: function `{}` has {} default values for {} parameters",
+            func.name,
+            func.defaults.len(),
+            func.params.len()
+        )));
+    }
+    if let Some(index) = func.variadic_param_index
+        && (!func
+            .params
+            .get(index)
+            .is_some_and(|param| param.is_variadic))
+    {
+        return Err(RuntimeError::msg(format!(
+            "invalid bytecode: function `{}` variadic parameter index {index} does not identify a variadic parameter (params={})",
+            func.name,
+            func.params.len()
+        )));
+    }
+    if let Some(index) = func.kwvariadic_param_index
+        && (!func
+            .params
+            .get(index)
+            .is_some_and(|param| param.is_kwvariadic))
+    {
+        return Err(RuntimeError::msg(format!(
+            "invalid bytecode: function `{}` keyword variadic parameter index {index} does not identify a keyword variadic parameter (params={})",
+            func.name,
+            func.params.len()
+        )));
+    }
     let global_count = func
         .module_env
         .as_ref()
@@ -77,7 +130,27 @@ pub(super) fn validate_function_hot(
         &func.hot,
         func.frame_slots,
         global_count,
-    )
+    )?;
+    let expected_hot_call_argc = crate::opcode::FunctionObject::compute_hot_call_argc(
+        func.lightweight(),
+        func.is_generator(),
+        func.needs_arg_checks(),
+        func.params.len(),
+        func.captured.is_some(),
+        func.variadic_param_index.is_some(),
+        func.kwvariadic_param_index.is_some(),
+        func.defaults.iter().any(Option::is_some),
+    );
+    if func.hot_call_argc != expected_hot_call_argc {
+        return Err(RuntimeError::msg(format!(
+            "invalid bytecode: function `{}` hot call argc {} is inconsistent with its signature (expected {expected_hot_call_argc})",
+            func.name, func.hot_call_argc
+        )));
+    }
+    for default in func.defaults.iter().flatten() {
+        validate_embedded_constant(default, global_count)?;
+    }
+    Ok(())
 }
 
 thread_local! { static VERIFY_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -105,6 +178,7 @@ fn validate_embedded_constant(value: &Value, global_count: usize) -> Result<()> 
     let _depth = VerifierDepth::enter()?;
     match value {
         Value::Function(function) => validate_function_hot(function, global_count)?,
+        Value::Macro(mac) => validate_function_hot(&mac.function, global_count)?,
         Value::Tuple(values) => {
             for value in values.iter() {
                 validate_embedded_constant(value, global_count)?;

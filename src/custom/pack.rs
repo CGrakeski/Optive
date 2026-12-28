@@ -350,8 +350,11 @@ fn load_pack_dir_inner(
             file.format_version
         )));
     }
-    if file.id.is_empty() {
-        return Err(PackLoadError::Invalid("id must be non-empty".into()));
+    if !valid_pack_id(&file.id) {
+        return Err(PackLoadError::Invalid(format!(
+            "id must be a single safe path segment (ASCII letters/digits plus '.', '_' or '-', starting and ending with a letter or digit): {:?}",
+            file.id
+        )));
     }
     if require_dir_match_id {
         let dir_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -415,6 +418,22 @@ fn load_pack_dir_inner(
         layout_set,
         gloss: file.gloss,
     })
+}
+
+fn valid_pack_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let Some(first) = bytes.first() else {
+        return false;
+    };
+    let Some(last) = bytes.last() else {
+        return false;
+    };
+    id.len() <= 128
+        && first.is_ascii_alphanumeric()
+        && last.is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 #[must_use]

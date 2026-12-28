@@ -833,6 +833,7 @@ impl Vm {
             // 与 saved_code 相同：底帧的 lw 水位属于当前宿主，不是旧 worker。
             frame.saved_lw_depth = self.lw_depth;
             frame.saved_lw_base = self.lw_base;
+            frame.saved_caps = self.caps.clone();
         }
 
         self.code = fiber.code;

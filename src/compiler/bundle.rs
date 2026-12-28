@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::versions::BUNDLE_FORMAT_VERSION;
 
 pub const BUNDLE_MAGIC: &[u8; 4] = b"TIVB";
-const MAX_BUNDLE_FILE: usize = 64 * 1024 * 1024;
+pub const MAX_BUNDLE_FILE: usize = 64 * 1024 * 1024;
 const MAX_BUNDLE_ITEMS: u32 = 100_000;
 const MAX_BUNDLE_BLOB: u32 = 16 * 1024 * 1024;
 const MAX_BUNDLE_STRING: u32 = 1024 * 1024;

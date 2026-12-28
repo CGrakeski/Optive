@@ -211,7 +211,14 @@ fn consts_of_file<S: ConstImportSource>(
     file: &Path,
     visiting: &mut BTreeSet<String>,
 ) -> Result<Option<HashMap<String, Value>>, String> {
-    let key = format!("{package_id}:{}", file.to_string_lossy().replace('\\', "/"));
+    let canonical = std::fs::canonicalize(file).unwrap_or_else(|_| lexical_normalize(file));
+    let key = format!(
+        "{package_id}:{}",
+        canonical.to_string_lossy().replace('\\', "/")
+    );
+    if visiting.len() >= 128 {
+        return Err("compile-time import nesting is too deep (possible import cycle)".into());
+    }
     if !visiting.insert(key.clone()) {
         return Ok(Some(HashMap::new()));
     }
@@ -234,6 +241,20 @@ fn consts_of_file<S: ConstImportSource>(
             .into_iter()
             .collect(),
     ))
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 fn declared_entry<S: ConstImportSource>(

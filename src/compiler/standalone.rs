@@ -52,6 +52,12 @@ pub fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     let length = u64::from_le_bytes(footer[20..28].try_into().expect("footer length"));
     let offset = usize::try_from(offset).map_err(|_| "invalid embedded bundle offset")?;
     let length = usize::try_from(length).map_err(|_| "invalid embedded bundle length")?;
+    if length > crate::bundle::MAX_BUNDLE_FILE {
+        return Err(format!(
+            "embedded bundle exceeds maximum size ({} bytes)",
+            crate::bundle::MAX_BUNDLE_FILE
+        ));
+    }
     let end = offset
         .checked_add(length)
         .ok_or("invalid embedded bundle range")?;

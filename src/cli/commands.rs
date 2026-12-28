@@ -92,7 +92,7 @@ pub fn add_dependency(
 
     manifest::upsert_dependency(&project.manifest_path, &name, &dep)?;
     let project = manifest::load_project(&project.manifest_path)?;
-    deps::ensure_for_update(&project, None)?;
+    deps::ensure_for_update(&project, None, &optive::caps::Capabilities::full())?;
     let rev_desc = match &dep.rev {
         RevSpec::Commit(r) => format!("rev={r}"),
         RevSpec::Tag(t) => format!("tag={t}"),
@@ -117,6 +117,7 @@ pub fn remove_dependency(
         EnsureOptions {
             mode: ResolveMode::Update,
             only_root_dep: None,
+            forbid_local_git: false,
         },
     )?;
     Ok(format!("removed {name}"))

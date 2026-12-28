@@ -63,6 +63,9 @@ pub struct EnsureOptions {
     pub mode: ResolveMode,
     /// `update <name>` 时只更新该根依赖子树；`None` = 全部
     pub only_root_dep: Option<String>,
+    /// In a filesystem-sandboxed run, local `file://` dependencies would copy
+    /// arbitrary host repositories into the readable dependency root.
+    pub forbid_local_git: bool,
 }
 
 impl Default for EnsureOptions {
@@ -70,6 +73,7 @@ impl Default for EnsureOptions {
         Self {
             mode: ResolveMode::Run,
             only_root_dep: None,
+            forbid_local_git: false,
         }
     }
 }
@@ -173,7 +177,7 @@ fn ensure_graph_inner(
         if !lock.matches_root_intent(&project.manifest) {
             return Err(ResolveError::LockStale);
         }
-        return ensure_from_lock(project, lock, &mut cache);
+        return ensure_from_lock(project, lock, &mut cache, opts.forbid_local_git);
     }
 
     ensure_from_queue(project, opts, existing_lock.as_ref(), &mut cache)
@@ -240,8 +244,10 @@ fn ensure_from_queue(
 
     while let Some((parent, name, dep)) = queue.pop_front() {
         let dep = bind_index_source(&name, dep)?;
+        reject_local_git(&dep.git, opts.forbid_local_git)?;
         let commit = resolve_effective_rev(&dep, force_fetch_tips, cache, opts.mode)?;
         let source = store::normalize_git_url(&dep.git);
+        reject_local_git(&source, opts.forbid_local_git)?;
 
         let id = store::content_id(&source, &commit);
         let key = (parent.clone(), name.clone());
@@ -381,10 +387,20 @@ fn project_key(project: &Project) -> String {
     project.root.to_string_lossy().to_string()
 }
 
+fn reject_local_git(source: &str, forbid: bool) -> Result<(), ResolveError> {
+    if forbid && source.trim().to_ascii_lowercase().starts_with("file://") {
+        return Err(ResolveError::Other(
+            "local file:// git dependencies are disabled while filesystem sandboxing is active; use an https/ssh dependency or run without --sandbox".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn ensure_from_lock(
     project: &Project,
     lock: &LockFile,
     cache: &mut ProjectCache,
+    forbid_local_git: bool,
 ) -> Result<EnsureResult, ResolveError> {
     let mut report = ResolveReport::default();
     let mut dep_map: DepMap = FxHashMap::default();
@@ -396,6 +412,7 @@ fn ensure_from_lock(
     let mut local_name_ids: FxHashMap<String, String> = FxHashMap::default();
 
     for edge in &lock.edges {
+        reject_local_git(&edge.source, forbid_local_git)?;
         let computed = store::content_id(&edge.source, &edge.commit);
         if computed != edge.package_id {
             return Err(ResolveError::CorruptLock {
@@ -467,6 +484,8 @@ fn ensure_from_lock(
         });
     }
 
+    validate_transitive_lock_intents(lock, &dep_map)?;
+
     cache.save(&project.cache_path())?;
     if let Some(ref mut st) = store {
         let ids: FxHashSet<String> = lock.edges.iter().map(|e| e.package_id.clone()).collect();
@@ -478,6 +497,58 @@ fn ensure_from_lock(
         dep_map,
         wrote_lock: false,
     })
+}
+
+/// The root manifest is checked by `LockFile::matches_root_intent`; verify every
+/// non-root edge against the installed parent's own `Optive.toml` as well, so a
+/// lock-only edit cannot substitute a transitive dependency.
+fn validate_transitive_lock_intents(lock: &LockFile, dep_map: &DepMap) -> Result<(), ResolveError> {
+    let mut parent_roots: FxHashMap<String, PathBuf> = FxHashMap::default();
+    for binding in dep_map.values() {
+        parent_roots
+            .entry(binding.id.clone())
+            .or_insert_with(|| binding.path.clone());
+    }
+    let mut checked = FxHashSet::default();
+    for first in lock.edges.iter().filter(|edge| edge.parent != ROOT_PARENT) {
+        if !checked.insert(first.parent.clone()) {
+            continue;
+        }
+        let Some(root) = parent_roots.get(&first.parent) else {
+            return Err(ResolveError::Other(format!(
+                "Optive.lock edge `{}` references unknown parent package `{}`; regenerate the lock with `Optive update`",
+                first.name, first.parent
+            )));
+        };
+        let declared = read_deps_if_exists(root).map_err(ResolveError::from)?;
+        let locked: BTreeMap<&str, &LockEdge> = lock
+            .edges
+            .iter()
+            .filter(|edge| edge.parent == first.parent)
+            .map(|edge| (edge.name.as_str(), edge))
+            .collect();
+        if declared.len() != locked.len() {
+            return Err(ResolveError::Other(format!(
+                "Optive.lock is out of date for package `{}` (transitive dependency set differs from its Optive.toml); run `Optive update`",
+                first.parent
+            )));
+        }
+        for (name, dep) in &declared {
+            let Some(edge) = locked.get(name.as_str()) else {
+                return Err(ResolveError::Other(format!(
+                    "Optive.lock is missing transitive dependency `{name}` declared by package `{}`; run `Optive update`",
+                    first.parent
+                )));
+            };
+            if !lock::dependency_matches_lock_edge(dep, edge) {
+                return Err(ResolveError::Other(format!(
+                    "Optive.lock intent for transitive dependency `{name}` of package `{}` changed; run `Optive update`",
+                    first.parent
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 将 lock 中以 `root_edge` 为根的整棵子树按钉死 rev 物化，不 tip-fetch、不重读 pack toml。
@@ -654,6 +725,7 @@ pub fn dry_run_summary(
         EnsureOptions {
             mode: ResolveMode::DryRun,
             only_root_dep: None,
+            forbid_local_git: false,
         },
     )?;
     let mut lines = Vec::new();

@@ -166,7 +166,7 @@ impl Parser {
     }
 
     pub(super) fn parse_expr(&mut self) -> Result<Expr, ParseError> {
-        self.parse_named_assign()
+        self.with_expr_depth(Self::parse_named_assign)
     }
 
     /// 海象赋值：`name := expr`（右结合于本层；优先级低于三元 / 管道）。
@@ -177,7 +177,7 @@ impl Parser {
             let loc = self.loc_here();
             let name = self.advance().value;
             self.advance(); // :=
-            let value = self.parse_named_assign()?;
+            let value = self.with_expr_depth(Self::parse_named_assign)?;
             return Ok(Expr::new(
                 loc,
                 ExprKind::NamedAssign {
@@ -196,12 +196,12 @@ impl Parser {
             self.advance();
             let cond = self.parse_or()?;
             if self.match_kind(TokenKind::KwThen) {
-                let then_expr = self.parse_ternary()?;
+                let then_expr = self.with_expr_depth(Self::parse_ternary)?;
                 self.expect(
                     TokenKind::KwElse,
                     "expected 'else' in if-then-else expression",
                 )?;
-                let else_expr = self.parse_ternary()?;
+                let else_expr = self.with_expr_depth(Self::parse_ternary)?;
                 return Ok(Expr::new(
                     loc,
                     ExprKind::IfThenElse {
@@ -231,7 +231,10 @@ impl Parser {
             }
         }
         let mut expr = self.parse_or()?;
+        let mut chain = 0usize;
         while self.match_kind(TokenKind::Pipe) {
+            chain += 1;
+            self.check_parse_chain(chain)?;
             let prev = self.allow_placeholder;
             self.allow_placeholder = true;
             let right = self.parse_or()?;
@@ -270,7 +273,7 @@ impl Parser {
                 loc,
                 ExprKind::Unary {
                     op: UnaryOp::TruthyNot,
-                    operand: Box::new(self.parse_not()?),
+                    operand: Box::new(self.with_expr_depth(Self::parse_not)?),
                 },
             ));
         }
@@ -289,7 +292,10 @@ impl Parser {
         next: fn(&mut Self) -> Result<Expr, ParseError>,
     ) -> Result<Expr, ParseError> {
         let mut expr = next(self)?;
+        let mut chain = 0usize;
         while self.match_kind(token) {
+            chain += 1;
+            self.check_parse_chain(chain)?;
             let loc = expr.loc;
             let right = next(self)?;
             expr = Expr::new(
@@ -310,7 +316,10 @@ impl Parser {
 
     pub(super) fn parse_is_ex(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         let mut expr = self.parse_comparison_ex(allow_macro)?;
+        let mut chain = 0usize;
         while self.match_kind(TokenKind::KwIs) {
+            chain += 1;
+            self.check_parse_chain(chain)?;
             let neg = self.match_kind(TokenKind::KwNot);
             let right = self.parse_comparison_ex(allow_macro)?;
             {
@@ -330,6 +339,7 @@ impl Parser {
 
     fn parse_comparison_ex(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         let mut expr = self.parse_bitor_ex(allow_macro)?;
+        let mut chain = 0usize;
         loop {
             self.skip_newlines();
             let op = match self.current().kind {
@@ -341,6 +351,8 @@ impl Parser {
                 TokenKind::Ge => BinaryOp::Ge,
                 _ => break,
             };
+            chain += 1;
+            self.check_parse_chain(chain)?;
             self.advance();
             {
                 let __loc = expr.loc;
@@ -394,11 +406,14 @@ impl Parser {
         next: fn(&mut Self, bool) -> Result<Expr, ParseError>,
     ) -> Result<Expr, ParseError> {
         let mut expr = next(self, allow_macro)?;
+        let mut chain = 0usize;
         loop {
             self.skip_newlines();
             if !self.check(token) {
                 break;
             }
+            chain += 1;
+            self.check_parse_chain(chain)?;
             self.advance();
             self.skip_newlines();
             let loc = expr.loc;
@@ -417,6 +432,7 @@ impl Parser {
 
     fn parse_shift_ex(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         let mut expr = self.parse_additive_ex(allow_macro)?;
+        let mut chain = 0usize;
         loop {
             self.skip_newlines();
             let op = match self.current().kind {
@@ -424,6 +440,8 @@ impl Parser {
                 TokenKind::GtGt => BinaryOp::RShift,
                 _ => break,
             };
+            chain += 1;
+            self.check_parse_chain(chain)?;
             self.advance();
             self.skip_newlines();
             {
@@ -443,6 +461,7 @@ impl Parser {
 
     fn parse_additive_ex(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         let mut expr = self.parse_multiplicative_ex(allow_macro)?;
+        let mut chain = 0usize;
         loop {
             self.skip_newlines();
             let op = match self.current().kind {
@@ -450,6 +469,8 @@ impl Parser {
                 TokenKind::Minus => BinaryOp::Sub,
                 _ => break,
             };
+            chain += 1;
+            self.check_parse_chain(chain)?;
             self.advance();
             self.skip_newlines();
             {
@@ -469,6 +490,7 @@ impl Parser {
 
     fn parse_multiplicative_ex(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         let mut expr = self.parse_unary_ex(allow_macro)?;
+        let mut chain = 0usize;
         loop {
             self.skip_newlines();
             let op = match self.current().kind {
@@ -477,6 +499,8 @@ impl Parser {
                 TokenKind::Percent => BinaryOp::Mod,
                 _ => break,
             };
+            chain += 1;
+            self.check_parse_chain(chain)?;
             self.advance();
             self.skip_newlines();
             {
@@ -550,7 +574,9 @@ impl Parser {
                 loc,
                 ExprKind::Unary {
                     op: UnaryOp::Neg,
-                    operand: Box::new(self.parse_unary_ex(allow_macro)?),
+                    operand: Box::new(
+                        self.with_expr_depth(|parser| parser.parse_unary_ex(allow_macro))?,
+                    ),
                 },
             ));
         }
@@ -561,7 +587,9 @@ impl Parser {
                 loc,
                 ExprKind::Unary {
                     op: UnaryOp::Not,
-                    operand: Box::new(self.parse_unary_ex(allow_macro)?),
+                    operand: Box::new(
+                        self.with_expr_depth(|parser| parser.parse_unary_ex(allow_macro))?,
+                    ),
                 },
             ));
         }
@@ -572,7 +600,9 @@ impl Parser {
                 loc,
                 ExprKind::Unary {
                     op: UnaryOp::Invert,
-                    operand: Box::new(self.parse_unary_ex(allow_macro)?),
+                    operand: Box::new(
+                        self.with_expr_depth(|parser| parser.parse_unary_ex(allow_macro))?,
+                    ),
                 },
             ));
         }
@@ -591,7 +621,7 @@ impl Parser {
             return Ok(expr);
         }
         self.skip_newlines();
-        let right = self.parse_unary_ex(allow_macro)?;
+        let right = self.with_expr_depth(|parser| parser.parse_unary_ex(allow_macro))?;
         let loc = expr.loc;
         Ok(Expr::new(
             loc,
@@ -640,7 +670,10 @@ impl Parser {
 
     fn parse_postfix_inner(&mut self, allow_macro: bool) -> Result<Expr, ParseError> {
         let mut expr = self.parse_primary()?;
+        let mut chain = 0usize;
         loop {
+            chain += 1;
+            self.check_parse_chain(chain)?;
             if self.match_kind(TokenKind::LParen) {
                 let args = self.parse_call_args(true)?;
                 self.expect(TokenKind::RParen, "expected ')'")?;

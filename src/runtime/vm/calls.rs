@@ -5,6 +5,35 @@ use super::validate::validate_function_hot;
 use super::*;
 
 impl Vm {
+    /// Capabilities that apply while executing a function from `func`'s package.
+    /// Root/bundle code uses the host capabilities; installed dependencies are
+    /// restricted according to the host grants even when invoked from root.
+    pub(super) fn function_caps(
+        &self,
+        func: &crate::opcode::FunctionObject,
+    ) -> crate::caps::Capabilities {
+        let Some(env) = func.module_env.as_ref() else {
+            return self.host_caps.clone();
+        };
+        if env.package_id.is_empty() || env.package_id == "__root__" {
+            return self.host_caps.clone();
+        }
+        let Some(root) = env.package_root.as_ref() else {
+            return self.host_caps.clone();
+        };
+        self.host_caps
+            .restrict_for_dependency(root, &env.package_id)
+    }
+
+    /// Switch to a function's package capabilities, returning the caller's set.
+    pub(super) fn enter_function_caps(
+        &mut self,
+        func: &crate::opcode::FunctionObject,
+    ) -> crate::caps::Capabilities {
+        let next = self.function_caps(func);
+        std::mem::replace(&mut self.caps, next)
+    }
+
     /// 将平行槽刷回 SharedMap（M:1 热 `StoreGlobal` 可延迟同步；调度其它纤程前必须刷）。
     #[inline]
     pub(super) fn flush_script_globals_to_map(&mut self) {
@@ -1405,7 +1434,9 @@ impl Vm {
             } else if let Some(expr) = &param.default_expr {
                 let previous = self.annotation_bind_env.take();
                 self.annotation_bind_env.clone_from(&func.module_env);
+                let saved_caps = self.enter_function_caps(func);
                 let evaluated = self.eval_expr(expr);
+                self.caps = saved_caps;
                 self.annotation_bind_env = previous;
                 bound[pi] = Some(evaluated?);
             } else {
@@ -2101,7 +2132,10 @@ impl Vm {
         if !reenter {
             self.note_jit_call_func(&func);
         }
-        let args = self.apply_implicit_param_converts(&func, args)?;
+        let saved_conversion_caps = self.enter_function_caps(&func);
+        let converted = self.apply_implicit_param_converts(&func, args);
+        self.caps = saved_conversion_caps;
+        let args = converted?;
         if self.active_exception.is_some() {
             return Ok(());
         }
@@ -2193,6 +2227,7 @@ impl Vm {
 
         let saved_lw_depth = self.lw_depth;
         let saved_lw_base = self.lw_base;
+        let saved_caps = self.enter_function_caps(&func);
         // 脚本未逃逸局部占用 lw 帧；重函数的 LoadFast 走 locals_stack，须暂时摘掉。
         self.lw_depth = 0;
         self.user_call_frames.push(UserCallFrame {
@@ -2208,6 +2243,7 @@ impl Vm {
             pushed_name_frame: true,
             saved_lw_depth,
             saved_lw_base,
+            saved_caps,
         });
         if func.cooperative_cancel
             && let Some(ctx) = &self.task_ctx
@@ -2265,6 +2301,7 @@ impl Vm {
         let frame_slots = func.frame_slots;
         let saved_lw_depth = self.lw_depth;
         let saved_lw_base = self.lw_base;
+        let saved_caps = self.enter_function_caps(&func);
         self.user_call_frames.push(UserCallFrame {
             // Lightweight code is selected through this stack-top frame; keep
             // module/heavy-function component Arcs in place instead of cloning
@@ -2281,6 +2318,7 @@ impl Vm {
             pushed_name_frame: false,
             saved_lw_depth,
             saved_lw_base,
+            saved_caps,
         });
         let base = self.lw_sp;
         self.push_lw_base(base);
@@ -2324,6 +2362,7 @@ impl Vm {
         self.pc = frame.saved_pc;
         self.lw_depth = frame.saved_lw_depth;
         self.lw_base = frame.saved_lw_base;
+        self.caps = frame.saved_caps;
         if let Some(func) = self.active_lightweight_func.as_ref() {
             self.lw_entry_pc = func.entry_pc;
             self.lw_frame_slots = func.frame_slots;

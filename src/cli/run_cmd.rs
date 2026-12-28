@@ -29,7 +29,7 @@ pub(crate) fn cmd_run(
     }
     let project = manifest::find_project(path)?;
     print_project_header(&project);
-    let ensured = deps::ensure_for_run(&project)?;
+    let ensured = deps::ensure_for_run(&project, &caps)?;
     print_ensure_report(&ensured);
     run_project_entry(&project, &ensured, caps, script_args)
 }
@@ -40,7 +40,7 @@ pub(crate) fn cmd_repl_project(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let project = manifest::find_project(path)?;
     print_project_header(&project);
-    let ensured = deps::ensure_for_run(&project)?;
+    let ensured = deps::ensure_for_run(&project, &caps)?;
     print_ensure_report(&ensured);
     enter_project(&project, &ensured, &mut caps)?;
     color::status_line("Starting project REPL");
@@ -53,6 +53,14 @@ fn cmd_run_bundle(
     caps: Capabilities,
     script_args: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let size = std::fs::metadata(path)?.len();
+    if size > optive::bundle::MAX_BUNDLE_FILE as u64 {
+        return Err(format!(
+            "bundle exceeds maximum size ({} bytes)",
+            optive::bundle::MAX_BUNDLE_FILE
+        )
+        .into());
+    }
     let bytes =
         std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     cmd_run_bundle_bytes(&bytes, caps, script_args)
@@ -96,7 +104,7 @@ pub(crate) fn cmd_up(
     let project = manifest::find_project(path)?;
     print_project_header(&project);
     color::status_line("Updating dependencies…");
-    let ensured = deps::ensure_for_update(&project, None)?;
+    let ensured = deps::ensure_for_update(&project, None, &caps)?;
     print_ensure_report(&ensured);
     run_project_entry(&project, &ensured, caps, script_args)
 }

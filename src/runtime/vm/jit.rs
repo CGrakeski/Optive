@@ -467,6 +467,10 @@ impl Vm {
     #[inline]
     pub(super) fn jit_entry_allowed(&self) -> bool {
         self.jit.enabled
+            // Native frames do not switch package capabilities per call. With
+            // installed dependencies present, keep execution in the interpreter
+            // where every user frame rebuilds its package capability set.
+            && self.dep_map.is_empty()
             && !self.debug_active
             && self.debug.is_none()
             && !self.cover_active
@@ -494,6 +498,9 @@ impl Vm {
             return false;
         }
         let max_frames = max_frames.min(self.jit.frame_capacity.max(1));
+        // The native depth guard must use this call's remaining interpreter
+        // budget, not the historical scratch capacity (which only grows).
+        self.jit.ctx.max_frames = max_frames as u64;
         let frames_len = max_frames * frame_stride;
         let stacks_len = max_frames * stack_stride;
         let relocated;
@@ -705,12 +712,6 @@ impl Vm {
                     ctx.stack_stride = scratch.stack_stride as u64;
                     ctx.call_ic = state.call_ic.as_mut_ptr().cast::<u8>();
                     ctx.global_ic = state.global_ic.as_mut_ptr().cast::<u8>();
-                    let actual_max_frames = scratch
-                        .frames
-                        .len()
-                        .checked_div(scratch.frame_stride)
-                        .unwrap_or(0);
-                    ctx.max_frames = actual_max_frames as u64;
                 }
                 state.ctx_ready = true;
             }
@@ -1130,6 +1131,7 @@ impl Vm {
                             self.active_lightweight_func.replace(func_k.clone());
                         let saved_lw_depth = self.lw_depth;
                         let saved_lw_base = self.lw_base;
+                        let saved_caps = self.enter_function_caps(&func_k);
                         self.user_call_frames.push(UserCallFrame {
                             saved_code: None,
                             saved_hot_ops: None,
@@ -1143,6 +1145,7 @@ impl Vm {
                             pushed_name_frame: false,
                             saved_lw_depth,
                             saved_lw_base,
+                            saved_caps,
                         });
                     }
                     if is_self {
@@ -1210,6 +1213,7 @@ impl Vm {
                     };
                     let saved_lw_depth = self.lw_depth;
                     let saved_lw_base = self.lw_base;
+                    let saved_caps = self.enter_function_caps(&func_k);
                     self.lw_depth = 0;
                     let saved_lightweight = self.active_lightweight_func.take();
                     self.user_call_frames.push(UserCallFrame {
@@ -1225,6 +1229,7 @@ impl Vm {
                         pushed_name_frame: true,
                         saved_lw_depth,
                         saved_lw_base,
+                        saved_caps,
                     });
                     self.code = func_k.body.clone();
                     self.hot_ops = func_k.hot.ops.clone();

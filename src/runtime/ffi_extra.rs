@@ -271,7 +271,17 @@ pub fn builtin_unsafe_ptr(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
             builtin_repr("unsafe_ptr")
         )));
     }
-    let p = expect_ptr("unsafe_ptr", &args[0])?;
+    let p = match &args[0] {
+        Value::Ptr(p) => *p,
+        other => {
+            return Err(RuntimeError::type_err(format!(
+                "{} expects a pointer value, got {} (obtain pointers from FFI calls or {}; numeric addresses are not accepted)",
+                builtin_repr("unsafe_ptr"),
+                other.type_name(),
+                builtin_repr("alloc")
+            )));
+        }
+    };
     if p == 0 {
         return Err(RuntimeError::value_err(format!(
             "{}: null pointer",
@@ -508,20 +518,32 @@ pub fn builtin_cstring_to_text(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if p == 0 {
         return Ok(Value::Text(String::new()));
     }
-    if !ptr_registry::is_registered(p) {
+    let Some(entry) = ptr_registry::lookup(p) else {
         return Err(RuntimeError::value_err(format!(
             "{}: pointer not registered ({} to allow)",
             builtin_repr("cstring_to_text"),
             builtin_repr("unsafe_ptr")
         )));
-    }
+    };
+    let limit = if entry.kind == PtrKind::Owned {
+        entry.nbytes
+    } else {
+        usize::MAX
+    };
     // 拷贝到 Optive 托管 `text`；调用方仍须按所有权释放 C 侧缓冲。
     let mut bytes = Vec::new();
     let mut i = 0usize;
-    loop {
+    while i < limit {
         let b = unsafe { std::ptr::read_unaligned((p as *const u8).add(i)) };
         if b == 0 {
-            break;
+            return std::str::from_utf8(&bytes)
+                .map(|text| Value::Text(text.to_string()))
+                .map_err(|e| {
+                    RuntimeError::value_err(format!(
+                        "{}: invalid UTF-8: {e}",
+                        builtin_repr("cstring_to_text")
+                    ))
+                });
         }
         bytes.push(b);
         i += 1;
@@ -531,6 +553,13 @@ pub fn builtin_cstring_to_text(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 builtin_repr("cstring_to_text")
             )));
         }
+    }
+    if entry.kind == PtrKind::Owned {
+        return Err(RuntimeError::value_err(format!(
+            "{}: NUL terminator not found within registered buffer of {} bytes",
+            builtin_repr("cstring_to_text"),
+            entry.nbytes
+        )));
     }
     let text = std::str::from_utf8(&bytes)
         .map_err(|e| {
@@ -583,20 +612,25 @@ pub fn builtin_wstring_to_text(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     if p == 0 {
         return Ok(Value::Text(String::new()));
     }
-    if !ptr_registry::is_registered(p) {
+    let Some(entry) = ptr_registry::lookup(p) else {
         return Err(RuntimeError::value_err(format!(
             "{}: pointer not registered ({} to allow)",
             builtin_repr("wstring_to_text"),
             builtin_repr("unsafe_ptr")
         )));
-    }
+    };
+    let limit = if entry.kind == PtrKind::Owned {
+        entry.nbytes / 2
+    } else {
+        usize::MAX
+    };
     // 拷贝到 Optive 托管 `text`。
     let mut units = Vec::new();
     let mut i = 0usize;
-    loop {
+    while i < limit {
         let u = unsafe { std::ptr::read_unaligned((p as *const u16).add(i)) };
         if u == 0 {
-            break;
+            return Ok(Value::Text(String::from_utf16_lossy(&units)));
         }
         units.push(u);
         i += 1;
@@ -606,6 +640,13 @@ pub fn builtin_wstring_to_text(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
                 builtin_repr("wstring_to_text")
             )));
         }
+    }
+    if entry.kind == PtrKind::Owned {
+        return Err(RuntimeError::value_err(format!(
+            "{}: NUL terminator not found within registered buffer of {} bytes",
+            builtin_repr("wstring_to_text"),
+            entry.nbytes
+        )));
     }
     Ok(Value::Text(String::from_utf16_lossy(&units)))
 }
@@ -687,7 +728,8 @@ pub fn builtin_struct(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let layout_a = layout.clone();
     exports.insert(
         "alloc".into(),
-        Value::builtin("alloc", move |_vm, a| {
+        Value::builtin("alloc", move |vm, a| {
+            vm.caps.check_ffi("Struct.alloc")?;
             if !a.is_empty() {
                 return Err(RuntimeError::type_err("Struct.alloc takes no arguments"));
             }
@@ -702,7 +744,8 @@ pub fn builtin_struct(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let layout_r = layout.clone();
     exports.insert(
         "read".into(),
-        Value::builtin("read", move |_vm, a| {
+        Value::builtin("read", move |vm, a| {
+            vm.caps.check_ffi("Struct.read")?;
             if a.len() != 2 {
                 return Err(RuntimeError::type_err(
                     "Struct.read(ptr, field_name) requires 2 arguments",
@@ -724,7 +767,8 @@ pub fn builtin_struct(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     let layout_w = layout.clone();
     exports.insert(
         "write".into(),
-        Value::builtin("write", move |_vm, a| {
+        Value::builtin("write", move |vm, a| {
+            vm.caps.check_ffi("Struct.write")?;
             if a.len() != 3 {
                 return Err(RuntimeError::type_err(
                     "Struct.write(ptr, field_name, value) requires 3 arguments",
@@ -988,6 +1032,7 @@ pub fn builtin_load(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 
 /// `p[i]` / `p[i]=`：依赖 registry 中的 elem 类型。
 pub fn ptr_index_get(vm: &mut Vm, addr: usize, index: i64) -> Result<Value> {
+    vm.caps.check_ffi("pointer index")?;
     let (entry, elem) = ptr_registry::require_elem(addr)?;
     if index < 0 {
         return Err(RuntimeError::index_err("pointer index must be >= 0"));
@@ -1007,6 +1052,7 @@ pub fn ptr_index_get(vm: &mut Vm, addr: usize, index: i64) -> Result<Value> {
 }
 
 pub fn ptr_index_set(vm: &mut Vm, addr: usize, index: i64, val: Value) -> Result<()> {
+    vm.caps.check_ffi("pointer index")?;
     let (_entry, elem) = ptr_registry::require_elem(addr)?;
     if index < 0 {
         return Err(RuntimeError::index_err("pointer index must be >= 0"));

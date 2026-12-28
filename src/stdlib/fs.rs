@@ -28,12 +28,8 @@ fn package_id(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 fn package_dir(vm: &mut Vm, args: &[Value], kind: &str) -> Result<Value> {
     expect_arity(&format!("package.{kind}_dir"), args, 0)?;
     let path = crate::caps::package_state_dir(vm.active_package_id(), kind);
-    std::fs::create_dir_all(&path).map_err(|e| {
-        crate::error::RuntimeError::io_err(format!(
-            "cannot create package {kind} directory {}: {e}",
-            path.display()
-        ))
-    })?;
+    vm.caps
+        .create_dir(&format!("package.{kind}_dir"), &path, true)?;
     Ok(Value::Text(path.to_string_lossy().into_owned()))
 }
 

@@ -32,10 +32,13 @@ pub(super) fn build_log_module() -> Shared<ModuleObject> {
     )
 }
 
-fn current_level() -> u8 {
+fn current_level(vm: &Vm) -> u8 {
     let v = LEVEL.load(Ordering::Relaxed);
     if v != LV_UNSET {
         return v;
+    }
+    if !vm.caps.env {
+        return LV_INFO;
     }
     let from_env = std::env::var("OPTIVE_LOG")
         .ok()
@@ -78,7 +81,7 @@ fn log_error(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 fn emit(vm: &Vm, min: u8, tag: &str, args: &[Value]) -> Result<Value> {
-    if current_level() <= min {
+    if current_level(vm) <= min {
         let msg = args
             .iter()
             .map(Value::display_string)
@@ -104,8 +107,8 @@ fn log_set_level(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(Value::None)
 }
 
-fn log_get_level(_vm: &mut Vm, _args: &[Value]) -> Result<Value> {
-    Ok(Value::Text(level_name(current_level()).into()))
+fn log_get_level(vm: &mut Vm, _args: &[Value]) -> Result<Value> {
+    Ok(Value::Text(level_name(current_level(vm)).into()))
 }
 
 fn utc_stamp() -> String {

@@ -153,3 +153,53 @@ export func identity() { return package.id() }
         optive::run_source_in_vm(&mut vm, "import dep\ndep.identity()\n", "<script>").unwrap();
     assert_eq!(value.display_string(), "\"dep-exact-id\"");
 }
+
+#[test]
+fn exported_dependency_functions_keep_their_package_capabilities() {
+    let temp = TestDir::new("function-caps");
+    let dep = package(
+        temp.path(),
+        "dep",
+        r#"
+import std.fs as fs
+import std.os as os
+export func read_secret(path) { return fs.read_text(path) }
+export func read_env(key) { return os.getenv(key) }
+export func run_cmd() {
+    let r = os.capture("cmd", ["/c", "echo dependency-ran"])
+    return r["stdout"]
+}
+"#,
+    );
+    let secret = temp.path().join("secret.txt");
+    fs::write(&secret, "top-secret").unwrap();
+
+    let mut vm = Vm::new();
+    bind(&mut vm, "__root__", "dep", "dep-id", dep);
+
+    let read = format!(
+        "import dep\ndep.read_secret({:?})\n",
+        secret.to_string_lossy()
+    );
+    let error = optive::run_source_in_vm(&mut vm, &read, "<script>").unwrap_err();
+    assert!(
+        error.message().contains("outside sandbox")
+            || error.message().contains("read-only dependency"),
+        "{error}"
+    );
+
+    let error =
+        optive::run_source_in_vm(&mut vm, "import dep\ndep.read_env(\"PATH\")\n", "<script>")
+            .unwrap_err();
+    assert!(
+        error.message().contains("environment read disabled"),
+        "{error}"
+    );
+
+    let error =
+        optive::run_source_in_vm(&mut vm, "import dep\ndep.run_cmd()\n", "<script>").unwrap_err();
+    assert!(
+        error.message().contains("process spawn disabled"),
+        "{error}"
+    );
+}

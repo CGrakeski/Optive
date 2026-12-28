@@ -48,7 +48,7 @@ pub fn cmd_test(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let project = manifest::find_project(path)?;
     color::status_line(&format!("Test project {}", project.root.display()));
-    let ensured = deps::ensure_for_run(&project)?;
+    let ensured = deps::ensure_for_run(&project, &caps)?;
     std::env::set_current_dir(&project.root)?;
 
     let tests_root = project.root.join("tests");

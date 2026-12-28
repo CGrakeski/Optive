@@ -437,6 +437,32 @@ pub fn builtin_extern(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 #[cfg(not(target_os = "android"))]
+fn validate_ffi_abi(abi: &AbiType, what: &str, allow_void: bool) -> Result<()> {
+    match abi {
+        AbiType::Void if !allow_void => Err(RuntimeError::type_err(format!(
+            "{what}: void is not a valid FFI parameter type"
+        ))),
+        AbiType::CStruct {
+            name,
+            field_abis,
+            size,
+            ..
+        } => {
+            if *size == 0 {
+                return Err(RuntimeError::type_err(format!(
+                    "{what}: C struct `{name}` has zero size and cannot cross the libffi boundary"
+                )));
+            }
+            for field in field_abis {
+                validate_ffi_abi(field, what, false)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
 fn bind_extern_function(
     vm: &mut Vm,
     handle: Arc<DllHandle>,
@@ -495,6 +521,10 @@ fn bind_extern_function(
         None => AbiType::Void,
     };
 
+    for (index, abi) in arg_abis.iter().enumerate() {
+        validate_ffi_abi(abi, &format!("parameter {}", index + 1), false)?;
+    }
+    validate_ffi_abi(&ret_abi, "return type", true)?;
     let arg_ffi: Vec<FfiType> = arg_abis.iter().map(AbiType::ffi_type).collect();
     let cif = Cif::new(arg_ffi, ret_abi.ffi_type());
     apply_call_conv(conv)?;
@@ -601,13 +631,14 @@ fn bind_extern_function(
         }
         let offload = vm.ffi_threads() > 0 && vm.can_offload_ffi();
 
-        let pin_addrs: Vec<usize> = storage
-            .iter()
-            .filter_map(|s| match s {
-                ArgStorage::Ptr(p) if *p != 0 => Some(*p),
-                _ => None,
-            })
-            .collect();
+        let mut pin_addrs: Vec<usize> = Vec::new();
+        for item in &storage {
+            match item {
+                ArgStorage::Ptr(p) if *p != 0 => pin_addrs.push(*p),
+                ArgStorage::CStruct { pointers, .. } => pin_addrs.extend(pointers.iter().copied()),
+                _ => {}
+            }
+        }
         let raw = if offload {
             let pending = match crate::ffi_pool::submit_call(
                 ffi.clone(),
@@ -770,7 +801,12 @@ pub(crate) enum ArgStorage {
         buf: Vec<u16>,
         ptr: usize,
     },
-    CStruct(Vec<u8>),
+    CStruct {
+        buf: Vec<u8>,
+        /// Pointer-valued fields copied into the by-value buffer. They must be
+        /// pinned for the whole native call just like direct pointer arguments.
+        pointers: Vec<usize>,
+    },
 }
 
 impl ArgStorage {
@@ -796,7 +832,7 @@ impl ArgStorage {
                 *ptr = buf.as_ptr() as usize;
                 Arg::new(ptr)
             }
-            Self::CStruct(buf) => {
+            Self::CStruct { buf, .. } => {
                 // ZST reference is valid at Vec::as_mut_ptr() even when len==0;
                 // libffi still wants a pointer, and unpacking uses the ABI size.
                 let ptr = buf.as_mut_ptr().cast::<()>();
@@ -876,7 +912,10 @@ fn value_to_storage(v: &Value, abi: &AbiType) -> Result<ArgStorage> {
         },
         AbiType::F32 => Ok(ArgStorage::F32(as_f64(v)? as f32)),
         AbiType::F64 => Ok(ArgStorage::F64(as_f64(v)?)),
-        AbiType::CStruct { name, .. } => match v {
+        AbiType::CStruct { name, size, .. } => match v {
+            _ if *size == 0 => Err(RuntimeError::type_err(format!(
+                "cannot pass zero-sized C struct `{name}` by value"
+            ))),
             Value::Struct(inst) => {
                 if inst.def.native_layout.is_none() {
                     return Err(RuntimeError::type_err(format!(
@@ -890,7 +929,14 @@ fn value_to_storage(v: &Value, abi: &AbiType) -> Result<ArgStorage> {
                         inst.def.name
                     )));
                 }
-                Ok(ArgStorage::CStruct(crate::ffi_extra::pack_c_struct(inst)?))
+                let buf = crate::ffi_extra::pack_c_struct(inst)?;
+                let layout = inst
+                    .def
+                    .native_layout
+                    .as_ref()
+                    .expect("native layout checked above");
+                let pointers = c_struct_pointer_values(&buf, layout);
+                Ok(ArgStorage::CStruct { buf, pointers })
             }
             other => Err(RuntimeError::type_err(format!(
                 "FFI struct `{name}` expects a struct instance, got {}",
@@ -908,6 +954,29 @@ fn narrow_i64(v: &Value, min: i64, max: i64, abi_name: &str) -> Result<i64> {
         )));
     }
     Ok(n)
+}
+
+fn c_struct_pointer_values(
+    buf: &[u8],
+    layout: &crate::ffi_extra::NativeStructLayout,
+) -> Vec<usize> {
+    let mut pointers = Vec::new();
+    for field in &layout.fields {
+        if matches!(
+            field.abi,
+            AbiType::Pointer | AbiType::CharPtr | AbiType::WCharPtr
+        ) && field.offset + std::mem::size_of::<usize>() <= buf.len()
+        {
+            // SAFETY: bounds checked above; buffer alignment is 1 so pointer-width
+            // fields are read unaligned.
+            let p =
+                unsafe { std::ptr::read_unaligned(buf.as_ptr().add(field.offset).cast::<usize>()) };
+            if p != 0 {
+                pointers.push(p);
+            }
+        }
+    }
+    pointers
 }
 
 pub(crate) enum RetStorage {
@@ -1061,7 +1130,14 @@ fn export_builtin(
     name: &str,
     f: fn(&mut Vm, &[Value]) -> Result<Value>,
 ) {
-    exports.insert(name.into(), Value::builtin_fn(name, f));
+    let op = name.to_string();
+    exports.insert(
+        name.into(),
+        Value::builtin(name, move |vm, args| {
+            vm.caps.check_ffi(&op)?;
+            f(vm, args)
+        }),
+    );
 }
 
 /// 构建 `std.language.C` 模块（含 `types` 子模块）。
@@ -1174,4 +1250,52 @@ pub fn build_language_module() -> Shared<ModuleObject> {
         live_globals: None,
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod ffi_boundary_tests {
+    use super::*;
+    use crate::ffi_extra::{NativeFieldLayout, NativeStructLayout};
+
+    #[test]
+    fn by_value_struct_pins_all_pointer_fields() {
+        let layout = NativeStructLayout {
+            fields: vec![
+                NativeFieldLayout {
+                    name: "buffer".into(),
+                    abi: AbiType::Pointer,
+                    offset: 0,
+                    size: std::mem::size_of::<usize>(),
+                },
+                NativeFieldLayout {
+                    name: "tag".into(),
+                    abi: AbiType::Pointer,
+                    offset: 8,
+                    size: std::mem::size_of::<usize>(),
+                },
+            ],
+            size: 16,
+            align: 8,
+        };
+        let mut buf = vec![0u8; 16];
+        // SAFETY: test buffer is 16 bytes and offsets are within it.
+        unsafe {
+            std::ptr::write_unaligned(buf.as_mut_ptr().cast::<usize>(), 0x1111);
+            std::ptr::write_unaligned(buf.as_mut_ptr().add(8).cast::<usize>(), 0x2222);
+        }
+        assert_eq!(c_struct_pointer_values(&buf, &layout), vec![0x1111, 0x2222]);
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn zero_sized_c_struct_abi_is_rejected_before_libffi() {
+        let abi = AbiType::CStruct {
+            name: "Empty".into(),
+            field_abis: Vec::new(),
+            size: 0,
+            align: 1,
+        };
+        let error = validate_ffi_abi(&abi, "parameter", false).unwrap_err();
+        assert!(error.message().contains("zero size"), "{error}");
+    }
 }

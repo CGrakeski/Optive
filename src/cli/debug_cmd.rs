@@ -52,7 +52,7 @@ fn debug_project(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let project = super::manifest::find_project(path)?;
     color::status_line(&format!("Debug project {}", project.root.display()));
-    let ensured = super::deps::ensure_for_run(&project)?;
+    let ensured = super::deps::ensure_for_run(&project, &caps)?;
     std::env::set_current_dir(&project.root)?;
     caps.configure_project_fs(
         &project.root,
@@ -141,11 +141,12 @@ pub fn prepare_dap_vm(args: &Json, file: &str) -> Result<Vm, String> {
         .map(Path::new);
     let project_start = explicit_project.or_else(|| file_path.parent());
     let mut vm = Vm::new();
-    vm.install_caps(caps);
+    vm.install_caps(caps.clone());
     if let Some(start) = project_start {
         match super::manifest::find_project(Some(start)) {
             Ok(project) => {
-                let ensured = super::deps::ensure_for_run(&project).map_err(|e| e.to_string())?;
+                let ensured =
+                    super::deps::ensure_for_run(&project, &caps).map_err(|e| e.to_string())?;
                 std::env::set_current_dir(&project.root).map_err(|e| {
                     format!(
                         "cannot set project working directory to {}: {e}",

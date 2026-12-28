@@ -121,10 +121,11 @@ pub fn key(version: &str, file: &str, source: &str, dep_ids: &str) -> String {
 }
 
 pub fn load(path: &Path) -> Option<CompiledProgram> {
-    let bytes = fs::read(path).ok()?;
-    if bytes.len() > MAX_CACHE_FILE {
+    let size = fs::metadata(path).ok()?.len();
+    if size > MAX_CACHE_FILE as u64 {
         return None;
     }
+    let bytes = fs::read(path).ok()?;
     decode(&bytes).ok()
 }
 
@@ -413,6 +414,7 @@ fn read_func(r: &mut Cursor<&[u8]>) -> Result<(String, FunctionObject)> {
             global_names: names,
             globals: Arc::new(SyncCell::new(HashMap::new())),
             package_id: String::new(),
+            package_root: None,
             finalized: false,
         }))
     };

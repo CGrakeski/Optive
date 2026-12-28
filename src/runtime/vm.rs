@@ -446,6 +446,9 @@ struct UserCallFrame {
     /// 进入本帧前的轻量深度；重函数会把 `lw_depth` 置 0，返回时恢复。
     saved_lw_depth: usize,
     saved_lw_base: usize,
+    /// Capabilities active in the caller. Restored when this frame returns so a
+    /// dependency's restrictions never leak into the host (or a sibling package).
+    saved_caps: crate::caps::Capabilities,
 }
 
 #[derive(Clone)]
@@ -1870,6 +1873,7 @@ impl Vm {
             global_names: self.script_global_names.clone(),
             globals: std::sync::Arc::new(crate::shared::SyncCell::new(map.into_iter().collect())),
             package_id: self.current_package_id.clone(),
+            package_root: self.package_root.clone(),
             finalized: true,
         }
     }

@@ -40,6 +40,7 @@ fn function_with_module_env(
             global_names: prev.global_names.clone(),
             globals: env.globals.clone(),
             package_id: env.package_id.clone(),
+            package_root: env.package_root.clone(),
             finalized: env.finalized,
         }),
         None => env.clone(),
@@ -549,6 +550,20 @@ fn load_from_package(
     result
 }
 
+/// Return an already-completed module or report an active import cycle.
+/// Placeholder modules have no finalized live globals while their body runs.
+fn cached_module(vm: &Vm, module_id: &ModuleId, module_name: &str) -> Result<Option<Value>> {
+    let Some(cached) = vm.module_cache.get(module_id) else {
+        return Ok(None);
+    };
+    if cached.borrow().live_globals.is_none() {
+        return Err(RuntimeError::msg(format!(
+            "import cycle detected while loading module `{module_name}`"
+        )));
+    }
+    Ok(Some(Value::Module(cached.clone())))
+}
+
 fn load_file_as_module(
     vm: &mut Vm,
     module_name: &str,
@@ -569,8 +584,8 @@ fn load_file_as_module(
         package_id: package_id.clone(),
         path: identity_path,
     };
-    if let Some(cached) = vm.module_cache.get(&module_id) {
-        return Ok(Value::Module(cached.clone()));
+    if let Some(cached) = cached_module(vm, &module_id, module_name)? {
+        return Ok(cached);
     }
     let source = read_module_file(vm, file_path)?;
     let placeholder = Shared::new(ModuleObject::new_user(last.to_string()));
@@ -848,8 +863,8 @@ pub fn load_string_module(vm: &mut Vm, path: &str) -> Result<Value> {
         package_id: vm.current_package_id.clone(),
         path: identity_path,
     };
-    if let Some(cached) = vm.module_cache.get(&module_id) {
-        return Ok(Value::Module(cached.clone()));
+    if let Some(cached) = cached_module(vm, &module_id, path)? {
+        return Ok(cached);
     }
     let source = read_module_file(vm, &file_path)?;
     let alias = file_path
@@ -860,7 +875,10 @@ pub fn load_string_module(vm: &mut Vm, path: &str) -> Result<Value> {
     let import_base = file_path
         .parent()
         .map_or_else(|| vm.import_base.clone(), std::path::Path::to_path_buf);
-    let (exports, live_globals) = run_module_source(
+    let placeholder = Shared::new(ModuleObject::new_user(alias.clone()));
+    vm.module_cache
+        .insert(module_id.clone(), placeholder.clone());
+    let result = run_module_source(
         vm,
         &source,
         &file_path.to_string_lossy(),
@@ -868,17 +886,21 @@ pub fn load_string_module(vm: &mut Vm, path: &str) -> Result<Value> {
         import_base,
         vm.current_package_id.clone(),
         vm.package_root.clone(),
-    )?;
-    let module = Shared::new(ModuleObject {
-        name: alias.clone(),
-        exports,
-        children: HashMap::new(),
-        is_user: true,
-        live_globals: Some(live_globals),
-        ..Default::default()
-    });
-    vm.module_cache.insert(module_id, module.clone());
-    Ok(Value::Module(module))
+    );
+    match result {
+        Ok((exports, live_globals)) => {
+            {
+                let mut module = placeholder.borrow_mut();
+                module.exports = exports;
+                module.live_globals = Some(live_globals);
+            }
+            Ok(Value::Module(placeholder))
+        }
+        Err(error) => {
+            vm.module_cache.remove(&module_id);
+            Err(error)
+        }
+    }
 }
 
 fn try_load_bundle_segments(
@@ -934,8 +956,8 @@ fn load_bundle_module(
         package_id: package_id.to_string(),
         path: PathBuf::from(relative),
     };
-    if let Some(cached) = vm.module_cache.get(&module_id) {
-        return Ok(Value::Module(cached.clone()));
+    if let Some(cached) = cached_module(vm, &module_id, module_name)? {
+        return Ok(cached);
     }
     let bytecode = vm
         .bundle

@@ -70,7 +70,7 @@
 | `--quiet` | 静默 stderr 上的 Project / Running 状态行 |
 | `--sandbox[=DIR]` | 无网络、无环境变量、无 FFI；文件系统限制在指定目录（默认当前目录） |
 | `--no-network` | 禁用 `std.http` / `std.net` |
-| `--no-ffi` | 禁用 `C.frompath` / `extern`（不可与 `--allow-ffi` 同用） |
+| `--no-ffi` | 禁用原生 FFI（`C.*` 内存原语、`C.frompath`、`extern`、回调与 Python；不可与 `--allow-ffi` 同用） |
 | `--allow-ffi` | 允许原生 FFI（不改变文件系统沙箱范围） |
 | `--allow-path DIR` | 允许访问 DIR 下文件系统，可重复；可与 `--sandbox` 组合 |
 | `--trust-deps` | 让依赖继承宿主的全部能力 |

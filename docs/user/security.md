@@ -20,7 +20,7 @@ Optive 是通用脚本语言，**默认以当前用户身份完整运行本地�
 | --- | --- |
 | `--sandbox[=DIR]` | 禁用网络、环境变量与 FFI，并将文件系统访问限制在 DIR（默认当前目录） |
 | `--no-network` | 禁用 `std.http` / `std.net` |
-| `--no-ffi` | 禁用 `C.frompath` / `extern`（不可与 `--allow-ffi` 同用） |
+| `--no-ffi` | 禁用原生 FFI（`C.*` 内存原语、`C.frompath`、`extern`、回调与 Python；不可与 `--allow-ffi` 同用） |
 | `--allow-ffi` | 允许 FFI；不改变文件系统沙箱范围，且不可与 `--no-ffi` 同用 |
 | `--allow-path DIR` | 允许访问 DIR 下的文件系统，可重复；可与 `--sandbox` 组合 |
 
@@ -28,10 +28,10 @@ Optive 是通用脚本语言，**默认以当前用户身份完整运行本地�
 
 ```powershell
 # 无网络、无环境变量、无 FFI，仅可读当前项目目录
-Optive --sandbox run ./third_party_app
+Optive run --sandbox ./third_party_app
 
 # 允许读取项目目录与只读数据目录，但禁用网络
-Optive --sandbox=./third_party_app --allow-path ./data --no-network run ./third_party_app
+Optive run --sandbox=./third_party_app --allow-path ./data --no-network ./third_party_app
 ```
 
 说明：

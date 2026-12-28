@@ -348,6 +348,7 @@ impl Generator {
                 global_names: func_global_names,
                 globals: std::sync::Arc::new(crate::shared::SyncCell::new(HashMap::new())),
                 package_id: String::new(),
+                package_root: None,
                 finalized: false,
             }))
         };
@@ -569,6 +570,7 @@ impl Generator {
             global_names: sub.program.global_names,
             globals: Arc::new(crate::shared::SyncCell::new(HashMap::new())),
             package_id: String::new(),
+            package_root: None,
             finalized: false,
         }));
         Ok(mac)

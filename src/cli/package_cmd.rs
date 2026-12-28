@@ -45,7 +45,11 @@ pub(crate) fn cmd_update(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         }
         return Ok(());
     }
-    let ensured = super::deps::ensure_for_update(&project, only.as_deref())?;
+    let ensured = super::deps::ensure_for_update(
+        &project,
+        only.as_deref(),
+        &optive::caps::Capabilities::full(),
+    )?;
     print_ensure_report(&ensured);
     if ensured.wrote_lock {
         color::status_line("Wrote Optive.lock");

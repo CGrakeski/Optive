@@ -1089,6 +1089,7 @@ impl Vm {
                     .ok_or_else(|| RuntimeError::msg("CallSelf outside function"))?;
                 if func.lightweight() && !self.debug_active {
                     self.call_self_lightweight(argc, func.entry_pc, func.frame_slots);
+                    self.take_hot_failure()?;
                 } else {
                     self.call_args_buf.clear();
                     for _ in 0..argc {

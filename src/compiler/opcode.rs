@@ -881,6 +881,9 @@ pub struct ModuleGlobalEnv {
     /// Exact package identity that owned the module when its globals were finalized.
     /// Empty on compile/cache placeholders; module loading replaces those placeholders.
     pub package_id: String,
+    /// Filesystem root of the package that owns this function. Used to rebuild
+    /// the package's capability set when the function is called from another package.
+    pub package_root: Option<std::path::PathBuf>,
     pub finalized: bool,
 }
 

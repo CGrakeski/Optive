@@ -79,11 +79,23 @@ fn tag_exactly_at_head(repo: &gix::Repository, head_hex: &str) -> Option<String>
     semver_hit.or(any_hit)
 }
 
-/// 工作区是否有未提交变更（含未跟踪）。优先 `git status --porcelain`。
+/// 工作区是否有未提交变更（含未跟踪）。
+///
+/// 仓库可能来自不可信压缩包，其 `.git/config` 可设置 `core.fsmonitor` 等
+/// 会执行命令的配置。这里显式关闭仓库配置中的可执行项，并禁用交互/可选锁。
 pub fn is_worktree_dirty(root: &Path) -> Result<bool, Box<dyn Error>> {
     let out = Command::new("git")
-        .args(["status", "--porcelain"])
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=",
+            "status",
+            "--porcelain",
+        ])
         .current_dir(root)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .map_err(|e| format!("git status failed: {e}"))?;
     if !out.status.success() {

@@ -14,6 +14,11 @@ mod expressions;
 mod patterns;
 mod statements;
 
+// Recursive-descent frames in debug builds are large; these limits keep both
+// parsing and later recursive AST passes inside a 1 MiB main-thread stack.
+const MAX_PARSE_DEPTH: usize = 10;
+const MAX_PARSE_CHAIN: usize = 32;
+
 fn stmt_accepts_visibility(stmt: &Stmt) -> bool {
     matches!(
         stmt,
@@ -35,6 +40,10 @@ pub struct Parser {
     paren_depth: usize,
     bracket_depth: usize,
     brace_depth: usize,
+    /// Recursive expression / block nesting budget; bounds parser stack use on
+    /// untrusted source and therefore also bounds AST depth reached later.
+    expr_depth: usize,
+    stmt_depth: usize,
     /// 仅在管道右侧与返回包装器中为 true；其余位置的 `_` 在解析期报错。
     allow_placeholder: bool,
     next_pipe_id: usize,
@@ -43,6 +52,27 @@ pub struct Parser {
 }
 
 impl Parser {
+    fn with_expr_depth<R>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> Result<R, ParseError>,
+    ) -> Result<R, ParseError> {
+        if self.expr_depth >= MAX_PARSE_DEPTH {
+            return Err(self.error("expression nesting is too deep"));
+        }
+        self.expr_depth += 1;
+        let result = parse(self);
+        self.expr_depth -= 1;
+        result
+    }
+
+    fn check_parse_chain(&self, count: usize) -> Result<(), ParseError> {
+        if count > MAX_PARSE_CHAIN {
+            Err(self.error("expression chain is too deep"))
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn parse(source: &str) -> Result<Program, ParseError> {
         let tokens = Self::lex(source)?;
         let mut p = Self {
@@ -51,6 +81,8 @@ impl Parser {
             paren_depth: 0,
             bracket_depth: 0,
             brace_depth: 0,
+            expr_depth: 0,
+            stmt_depth: 0,
             allow_placeholder: false,
             next_pipe_id: 0,
             parsing_decorator_expr: false,
@@ -79,6 +111,8 @@ impl Parser {
             paren_depth: 0,
             bracket_depth: 0,
             brace_depth: 0,
+            expr_depth: 0,
+            stmt_depth: 0,
             allow_placeholder: false,
             next_pipe_id: 0,
             parsing_decorator_expr: false,
@@ -111,6 +145,8 @@ impl Parser {
             paren_depth: 0,
             bracket_depth: 0,
             brace_depth: 0,
+            expr_depth: 0,
+            stmt_depth: 0,
             allow_placeholder: false,
             next_pipe_id: 0,
             parsing_decorator_expr: false,
@@ -362,6 +398,16 @@ impl Parser {
     }
 
     fn parse_stmt(&mut self) -> Result<LocatedStmt, ParseError> {
+        if self.stmt_depth >= MAX_PARSE_DEPTH {
+            return Err(self.error("statement nesting is too deep"));
+        }
+        self.stmt_depth += 1;
+        let result = self.parse_stmt_inner();
+        self.stmt_depth -= 1;
+        result
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<LocatedStmt, ParseError> {
         self.skip_newlines_only();
         let line = self.current().line;
         let column = self.current().column;

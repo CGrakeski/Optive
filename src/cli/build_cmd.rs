@@ -1,6 +1,6 @@
 //! Ahead-of-run module builder and interface emitter.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +78,7 @@ pub fn cmd_build(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err(usage("--output requires --exe"));
     }
     let project = find_project(path.as_deref())?;
-    let ensured = deps::ensure_for_run(&project)?;
+    let ensured = deps::ensure_for_run(&project, &optive::caps::Capabilities::full())?;
     let optive_dir = project.root.join(".optive");
     let live = optive_dir.join("build");
     clean_temp_build_dirs(&optive_dir);
@@ -537,13 +537,20 @@ fn build_one(
         .as_ref()
         .and_then(|path| fs::read(path).ok())
         .and_then(|bytes| optive::module_interface::decode_interface(&bytes).ok());
-    let cached_bytecode = prev_tivc.as_ref().and_then(|path| fs::read(path).ok());
-    let hit = cached_interface.as_ref().is_some_and(|interface| {
+    // Cached bytecode is untrusted input: never copy it into a new bundle
+    // without decoding and validating it first. A corrupt/tampered cache is a
+    // miss and gets recompiled from the current source.
+    let cached_bytecode = prev_tivc
+        .as_ref()
+        .and_then(|path| fs::read(path).ok())
+        .filter(|bytes| bc_cache::decode_program(bytes).is_ok());
+    let cache_candidate = cached_interface.as_ref().is_some_and(|interface| {
         interface.build_digest == build_digest
             && interface.package_id == node.key.package_id
             && interface.module == node.key.relative
     }) && (!opts.emit.write_bytecode() || cached_bytecode.is_some());
-    if hit {
+    let needs_bytecode = opts.emit.write_bytecode() || opts.bundle;
+    if cache_candidate && !needs_bytecode {
         return Ok(ModuleOutput {
             key: node.key.clone(),
             interface: cached_interface.expect("cache hit has interface"),
@@ -563,20 +570,33 @@ fn build_one(
     } else {
         None
     };
+    let interface = ModuleInterface {
+        format: INTERFACE_FORMAT,
+        package_id: node.key.package_id.clone(),
+        module: node.key.relative.clone(),
+        source_digest,
+        build_digest,
+        interface_digest,
+        imports,
+        exports,
+    };
+    // For executable artifacts, cached bytes are never trusted on their own:
+    // compile from source and only report a hit when the fresh interface and
+    // bytecode are byte-for-byte identical to the validated cache entries.
+    let hit = cache_candidate
+        && cached_interface.as_ref().is_some_and(|cached| {
+            cached.format == interface.format
+                && cached.source_digest == interface.source_digest
+                && cached.build_digest == interface.build_digest
+                && cached.interface_digest == interface.interface_digest
+                && cached.imports == interface.imports
+        })
+        && cached_bytecode.as_deref() == bytecode.as_deref();
     Ok(ModuleOutput {
         key: node.key.clone(),
-        interface: ModuleInterface {
-            format: INTERFACE_FORMAT,
-            package_id: node.key.package_id.clone(),
-            module: node.key.relative.clone(),
-            source_digest,
-            build_digest,
-            interface_digest,
-            imports,
-            exports,
-        },
+        interface,
         bytecode,
-        hit: false,
+        hit,
     })
 }
 
@@ -685,24 +705,40 @@ fn commit_build(live: &Path, staging: &Path) -> Result<(), Box<dyn std::error::E
 }
 
 fn source_files(root: &Path) -> Result<Vec<PathBuf>, std::io::Error> {
-    fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), std::io::Error> {
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        seen: &mut HashSet<PathBuf>,
+        files: &mut Vec<PathBuf>,
+    ) -> Result<(), std::io::Error> {
+        let canonical = fs::canonicalize(dir)?;
+        if !canonical.starts_with(root) || !seen.insert(canonical) {
+            return Ok(());
+        }
         let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
         entries.sort_by_key(std::fs::DirEntry::file_name);
         for entry in entries {
             let path = entry.path();
-            if path.is_dir() {
+            let file_type = fs::symlink_metadata(&path)?.file_type();
+            if file_type.is_symlink() {
+                // Project trees may come from archives with junctions/symlinks
+                // pointing outside the project. Never compile through them.
+                continue;
+            }
+            if file_type.is_dir() {
                 let name = entry.file_name();
                 if !matches!(name.to_str(), Some(".git" | ".optive" | "target")) {
-                    walk(&path, files)?;
+                    walk(root, &path, seen, files)?;
                 }
-            } else if path.extension().is_some_and(|e| e == "tive") {
+            } else if file_type.is_file() && path.extension().is_some_and(|e| e == "tive") {
                 files.push(path);
             }
         }
         Ok(())
     }
+    let canonical_root = fs::canonicalize(root)?;
     let mut files = Vec::new();
-    walk(root, &mut files)?;
+    walk(&canonical_root, root, &mut HashSet::new(), &mut files)?;
     Ok(files)
 }
 

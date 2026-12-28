@@ -369,6 +369,7 @@ impl Vm {
             self.local_consts.push(local_consts);
             let saved_lw_depth = self.lw_depth;
             let saved_lw_base = self.lw_base;
+            let saved_caps = self.enter_function_caps(&func);
             self.lw_depth = 0;
             self.user_call_frames.push(UserCallFrame {
                 saved_code: Some(self.code.clone()),
@@ -383,6 +384,7 @@ impl Vm {
                 pushed_name_frame: true,
                 saved_lw_depth,
                 saved_lw_base,
+                saved_caps,
             });
             self.code = func.body.clone();
             validate_function_hot(&func, self.script_global_names.len())?;

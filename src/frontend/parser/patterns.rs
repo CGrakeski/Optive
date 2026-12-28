@@ -5,6 +5,10 @@ use super::*;
 impl Parser {
     /// `(a, [b, *rest], _)` / `[x, y]` / `name` / `_`
     pub(super) fn parse_destruct_pattern(&mut self) -> Result<DestructPattern, ParseError> {
+        self.with_expr_depth(Self::parse_destruct_pattern_inner)
+    }
+
+    fn parse_destruct_pattern_inner(&mut self) -> Result<DestructPattern, ParseError> {
         if self.match_kind(TokenKind::Placeholder) {
             return Ok(DestructPattern::Discard);
         }
@@ -150,6 +154,10 @@ impl Parser {
     }
 
     pub(super) fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        self.with_expr_depth(Self::parse_pattern_inner)
+    }
+
+    fn parse_pattern_inner(&mut self) -> Result<Pattern, ParseError> {
         let first = self.parse_pattern_unit()?;
         let mut alts = vec![first];
         while self.match_kind(TokenKind::Bar) {
