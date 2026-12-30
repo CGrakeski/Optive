@@ -129,8 +129,8 @@ impl Vm {
         if self.script_local_to_global.is_empty() || self.lw_bases_sp == 0 {
             return;
         }
-        let pairs: Vec<(usize, usize)> = self.script_local_to_global.clone();
-        for (local, global) in pairs {
+        for idx in 0..self.script_local_to_global.len() {
+            let (local, global) = self.script_local_to_global[idx];
             let Some(sv) = self.script_fast_slot(local).map(StackVal::copy_imm) else {
                 continue;
             };
@@ -229,6 +229,9 @@ impl Vm {
     pub(super) fn sync_local_fn_hot(&mut self, idx: usize, val: &Value) {
         // 任何全局写入都必须失效 LoadGlobal IC，即使函数绑定未变化。
         self.gc.bump_global_epoch();
+        if self.mn_parallel && !self.mn_primary {
+            self.mn.note_global_write();
+        }
         if idx >= self.local_fn_hot.len() {
             return;
         }

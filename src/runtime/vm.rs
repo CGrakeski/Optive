@@ -627,6 +627,8 @@ pub struct Vm {
     pub(crate) in_ffi_callback: bool,
     /// M:N 死锁检测：连续「全局静默」轮次计数（仅主实例使用）。
     mn_idle_rounds: u32,
+    /// 已同步过的 helper 全局写入序号（主线程 overlay 缓存）。
+    seen_global_write_seq: u64,
     /// 当前 select 轮次的伪随机 case 次序（`SelectBegin` / `SelectNextIndex`）。
     select_fair_order: Vec<usize>,
     select_fair_pos: usize,
@@ -644,6 +646,10 @@ pub struct Vm {
     sched_depth: u32,
     /// 同步原语请求「挂起并重试当前 Call」（由 `call_value` 武装栈/PC）。
     pub(crate) block_suspend: bool,
+    /// 本次 `block_suspend` 来自同步原语等待（`wait_or_deadlock`）：挂起时进入调度器挂起表。
+    pub(crate) sync_blocked: bool,
+    /// 检查阻塞条件前读取的 `MnScheduler::state_epoch`；`u64::MAX` 表示未记录。
+    pub(crate) sync_wait_epoch: u64,
     /// `arm_call_retry` 已把 callee/args 压回并回绕 PC；Call 勿再压返回值。
     /// 与 `request_cooperative_yield` 区分：后者挂起前仍须压入本次真实返回值。
     call_retry_armed: bool,
@@ -1130,6 +1136,7 @@ impl Vm {
             mn_parallel: false,
             mn_primary: true,
             mn_idle_rounds: 0,
+            seen_global_write_seq: 0,
             select_fair_order: Vec::new(),
             select_fair_pos: 0,
             select_rng: 0x00C0_FFEE_u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64,
@@ -1139,6 +1146,8 @@ impl Vm {
             gc_auto_cooldown_hold_count: 0,
             sched_depth: 0,
             block_suspend: false,
+            sync_blocked: false,
+            sync_wait_epoch: u64::MAX,
             call_retry_armed: false,
             ffi_cfg: crate::ffi::FfiRuntimeConfig::from_env(),
             ffi_wait: None,
@@ -2115,7 +2124,7 @@ mod python_layout_guards {
         // 3128 → 3176：`with_timeout` 作用域栈 `main_timeouts` 与热循环超时标记
         // `pending_timeout`（R05 方案 A），有意为之。
         // 3176 → 3192：函数内循环 OSR 的 `func_osr_pending` 与 scratch 保留槽表，有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 3192);
+        assert_eq!(std::mem::size_of::<Vm>(), 3208);
     }
 }
 

@@ -38,6 +38,7 @@ impl Vm {
             // M:N：injector 不可遍历，靠弱表给 GC 补根；挂起重入队是热路径。
             self.mn.note_scheduled_task(&task);
             self.local_worker.push(task);
+            self.mn.note_local_task_pushed();
             self.mn.notify_one();
         } else {
             // M:1：就绪队列 + task_fibers 已是完整根，避免每次挂起抢 scheduled_tasks 锁。
@@ -301,6 +302,7 @@ impl Vm {
             mn_parallel: true,
             mn_primary: false,
             mn_idle_rounds: 0,
+            seen_global_write_seq: 0,
             select_fair_order: Vec::new(),
             select_fair_pos: 0,
             select_rng: 0x00C0_FFEE_u64 ^ std::time::Instant::now().elapsed().as_nanos() as u64,
@@ -310,6 +312,8 @@ impl Vm {
             gc_auto_cooldown_hold_count: 0,
             sched_depth: 0,
             block_suspend: false,
+            sync_blocked: false,
+            sync_wait_epoch: u64::MAX,
             call_retry_armed: false,
             ffi_cfg: self.ffi_cfg.clone(),
             ffi_wait: None,
@@ -399,10 +403,14 @@ impl Vm {
             return Ok(());
         }
         // 任务内阻塞：立即挂起并回绕 Call，由外层（主纤程/其它 worker）推进。
+        // 若调用方记录了条件检查前的 epoch，则挂起时进入同步挂起表，等待状态变化唤醒。
         if self.sched_depth > 0 && self.task_ctx.is_some() {
             self.block_suspend = true;
+            // M:1 保持原有协作重入队语义；仅 M:N 使用调度器挂起表，避免跨核空转抢占。
+            self.sync_blocked = self.mn_parallel && self.sync_wait_epoch != u64::MAX;
             return Ok(());
         }
+        let wait_epoch = self.sync_wait_epoch;
         if self.scheduler_run_one()? || self.debug_break_requested {
             return Ok(());
         }
@@ -413,10 +421,10 @@ impl Vm {
             let wake = self
                 .nearest_timeout_deadline()
                 .map_or(until, |deadline| deadline.min(until));
-            self.mn.wait_for(
-                wake.saturating_duration_since(std::time::Instant::now())
-                    .min(COOP_SLEEP_SLICE),
-            );
+            let timeout = wake
+                .saturating_duration_since(std::time::Instant::now())
+                .min(COOP_SLEEP_SLICE);
+            self.mn.wait_for_change(timeout, wait_epoch);
             self.mn_idle_rounds = 0;
             return Ok(());
         }
@@ -442,7 +450,8 @@ impl Vm {
                 self.mn_idle_rounds = 0;
             }
             self.poll_gc_safepoint();
-            self.mn.wait_brief();
+            self.mn
+                .wait_for_change(std::time::Duration::from_millis(2), wait_epoch);
             return Ok(());
         }
         Err(RuntimeError::deadlock(msg))
@@ -937,8 +946,37 @@ impl Vm {
             sleep_until = Some(until.min(deadline));
         }
         self.fiber_insert(key, fiber);
+        let sync_blocked = std::mem::take(&mut self.sync_blocked);
+        let sync_epoch = std::mem::replace(&mut self.sync_wait_epoch, u64::MAX);
+        let task = ctx.task.clone();
+        if sync_blocked && sync_epoch != u64::MAX {
+            // 同步原语阻塞：挂起后不再无条件重入队；由 notify_all 或超时定时器唤醒。
+            let mut inner = task.borrow_mut();
+            let abort = inner.should_abort_on_cancel();
+            if abort {
+                sleep_until = None;
+            }
+            let parked = if abort {
+                false
+            } else {
+                self.mn.park_sync(task.clone(), sync_epoch)
+            };
+            inner.state = TaskState::Suspended;
+            if parked {
+                // 仅当超时作用域存在时登记截止定时器；普通唤醒依赖 notify_all。
+                if let Some(until) = sleep_until.or(timeout_deadline) {
+                    self.mn.park_sleep(task.clone(), until);
+                }
+            }
+            drop(inner);
+            if !parked {
+                // 挂起前已有状态变化（或已取消）：立刻重试，不挂起。
+                self.enqueue_task(task);
+            }
+            return Ok(InterpreterResult::Suspended);
+        }
         {
-            let mut inner = ctx.task.borrow_mut();
+            let mut inner = task.borrow_mut();
             // Cancellation can arrive while the task is still Running, before park publication.
             if inner.should_abort_on_cancel() {
                 sleep_until = None;
@@ -946,12 +984,12 @@ impl Vm {
             // Publish the timer and state while holding the task lock: a worker waking an
             // immediately-expiring timer cannot claim the task before it is Suspended.
             if let Some(until) = sleep_until {
-                self.mn.park_sleep(ctx.task.clone(), until);
+                self.mn.park_sleep(task.clone(), until);
             }
             inner.state = TaskState::Suspended;
         }
         if sleep_until.is_none() {
-            self.enqueue_task(ctx.task);
+            self.enqueue_task(task);
         }
         Ok(InterpreterResult::Suspended)
     }
@@ -985,7 +1023,11 @@ impl Vm {
                 self.pull_script_globals_if_helper();
             } else {
                 // 主线程不 pull 快照，但 helper 的 StoreGlobal 只写了 SharedMap / 对方槽。
-                self.overlay_script_globals_from_map();
+                let seq = self.mn.global_write_seq();
+                if seq != self.seen_global_write_seq {
+                    self.seen_global_write_seq = seq;
+                    self.overlay_script_globals_from_map();
+                }
                 if self.local_fn_hot.is_empty() {
                     self.rebuild_local_fn_hot();
                 }
@@ -1036,6 +1078,8 @@ impl Vm {
         let saved_pending = self.pending_suspend;
         let saved_pending_timeout = self.pending_timeout;
         let saved_block_suspend = self.block_suspend;
+        let saved_sync_blocked = self.sync_blocked;
+        let saved_sync_epoch = self.sync_wait_epoch;
         let saved_call_retry = self.call_retry_armed;
         let saved_ucd = self.user_call_deferred;
         let saved_nested_suspend = self.nested_user_call_suspended;
@@ -1044,6 +1088,8 @@ impl Vm {
         // 任务内阻塞挂起不得泄漏到调用方（主 fiber 的 Channel.recv 等），
         // 否则调用方会误走 arm_call_retry / 把栈上残留的 Task 当成 recv 结果。
         self.block_suspend = false;
+        self.sync_blocked = false;
+        self.sync_wait_epoch = u64::MAX;
         // 任务内 Call 重试 / 延迟返回标志同样不得泄漏：任务体内 `arm_call_retry`
         // 留下的 `call_retry_armed`/`user_call_deferred` 会让宿主下一次 `Call`
         // 跳过压栈返回值（如 `ch.recv()` 结果），栈顶残留值被误绑定。
@@ -1175,11 +1221,19 @@ impl Vm {
         self.pending_suspend = saved_pending;
         self.pending_timeout = saved_pending_timeout;
         self.block_suspend = saved_block_suspend;
+        self.sync_blocked = saved_sync_blocked;
+        self.sync_wait_epoch = saved_sync_epoch;
         self.call_retry_armed = saved_call_retry;
         self.user_call_deferred = saved_ucd;
         self.nested_user_call_suspended = saved_nested_suspend;
         self.replace_callback_context(saved_callback_context);
-        self.mn.notify_all();
+        // 仅任务完成/失败是其他等待者关心的状态变化；挂起重试已由 enqueue_task / notify_all 处理。
+        if matches!(
+            task.borrow().state,
+            TaskState::Done(_) | TaskState::Failed(_)
+        ) {
+            self.mn.notify_all();
+        }
         Ok(true)
     }
 
@@ -1300,6 +1354,7 @@ impl Vm {
             return Ok(value);
         };
         loop {
+            let epoch = self.mn.state_epoch();
             if task.borrow().should_abort_on_cancel()
                 && !matches!(
                     task.borrow().state,
@@ -1334,12 +1389,14 @@ impl Vm {
                         return Ok(Value::None);
                     }
                     self.ensure_task_runnable(&task);
+                    self.sync_wait_epoch = epoch;
                     self.wait_or_deadlock("no runnable tasks while awaiting")?;
                     if self.block_suspend || self.debug_break_requested {
                         return Ok(Value::None);
                     }
                 }
                 TaskState::Running => {
+                    self.sync_wait_epoch = epoch;
                     self.wait_or_deadlock("no runnable tasks while awaiting")?;
                     if self.block_suspend || self.debug_break_requested {
                         return Ok(Value::None);
@@ -1351,7 +1408,20 @@ impl Vm {
 
     /// 确保任务在就绪队列中（不阻塞等待完成）。
     pub(crate) fn ensure_task_runnable(&mut self, task: &Shared<TaskInner>) {
-        if task.borrow().debug_paused || self.mn.is_sleeping(task) {
+        if task.borrow().debug_paused {
+            return;
+        }
+        // 任务可能正挂在同步原语上：从挂起表取出并立即入队，避免与后续 notify 重复唤醒。
+        if self.mn.unpark_sync(task) {
+            self.mn.remove_sleep(task);
+            if self.mn_parallel {
+                self.enqueue_task(task.clone());
+            } else if !self.ready_tasks.iter().any(|t| Shared::ptr_eq(t, task)) {
+                self.ready_tasks.push_back(task.clone());
+            }
+            return;
+        }
+        if self.mn.is_sleeping(task) {
             return;
         }
         let state = task.borrow().state.clone();
@@ -1415,6 +1485,7 @@ impl Vm {
 
     pub(crate) fn channel_send(&mut self, ch: &Shared<ChannelInner>, value: Value) -> Result<()> {
         loop {
+            let epoch = self.mn.state_epoch();
             let outcome = {
                 let mut inner = ch.borrow_mut();
                 inner.try_send(value.clone())
@@ -1424,9 +1495,11 @@ impl Vm {
                     self.mn.notify_all();
                     if ch.borrow().capacity == Some(0) {
                         loop {
+                            let epoch = self.mn.state_epoch();
                             if ch.borrow().queue.is_empty() {
                                 return Ok(());
                             }
+                            self.sync_wait_epoch = epoch;
                             self.wait_or_deadlock("channel send blocked")?;
                             if self.block_suspend {
                                 return Ok(());
@@ -1444,6 +1517,7 @@ impl Vm {
                     ));
                 }
                 None => {
+                    self.sync_wait_epoch = epoch;
                     self.wait_or_deadlock("channel send blocked")?;
                     if self.block_suspend {
                         return Ok(());
@@ -1455,6 +1529,7 @@ impl Vm {
 
     pub(crate) fn channel_recv(&mut self, ch: &Shared<ChannelInner>) -> Result<Value> {
         loop {
+            let epoch = self.mn.state_epoch();
             let outcome = {
                 let mut inner = ch.borrow_mut();
                 inner.try_recv()
@@ -1466,6 +1541,7 @@ impl Vm {
                 }
                 Some(None) => return Ok(Value::None),
                 None => {
+                    self.sync_wait_epoch = epoch;
                     self.wait_or_deadlock("channel recv blocked")?;
                     if self.block_suspend {
                         return Ok(Value::None);
@@ -1477,15 +1553,17 @@ impl Vm {
 
     pub(crate) fn mutex_lock(&mut self, m: &Shared<MutexInner>) -> Result<Value> {
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let mut inner = m.borrow_mut();
                 if !inner.locked {
                     inner.locked = true;
                     return Ok(Value::MutexGuard(Shared::new(
-                        crate::value::MutexGuardInner::new(m.clone()),
+                        crate::value::MutexGuardInner::new(m.clone(), Arc::downgrade(&self.mn)),
                     )));
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("mutex lock blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -1496,6 +1574,7 @@ impl Vm {
     pub(crate) fn rwmutex_read(&mut self, s: &Shared<crate::value::SyncInner>) -> Result<Value> {
         use crate::value::{SyncGuardInner, SyncInner};
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let mut inner = s.borrow_mut();
                 if let SyncInner::RWMutex {
@@ -1512,6 +1591,7 @@ impl Vm {
                     return Err(RuntimeError::type_err("expected RWMutex"));
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("RWMutex.read blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -1522,6 +1602,7 @@ impl Vm {
     pub(crate) fn rwmutex_write(&mut self, s: &Shared<crate::value::SyncInner>) -> Result<Value> {
         use crate::value::{SyncGuardInner, SyncInner};
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let mut inner = s.borrow_mut();
                 if let SyncInner::RWMutex {
@@ -1538,6 +1619,7 @@ impl Vm {
                     return Err(RuntimeError::type_err("expected RWMutex"));
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("RWMutex.write blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -1548,6 +1630,7 @@ impl Vm {
     pub(crate) fn waitgroup_wait(&mut self, s: &Shared<crate::value::SyncInner>) -> Result<Value> {
         use crate::value::SyncInner;
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let inner = s.borrow();
                 if let SyncInner::WaitGroup { count } = &*inner {
@@ -1558,6 +1641,7 @@ impl Vm {
                     return Err(RuntimeError::type_err("expected WaitGroup"));
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("WaitGroup.wait blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -1794,6 +1878,7 @@ impl Vm {
     pub(crate) fn taskgroup_wait(&mut self, s: &Shared<crate::value::SyncInner>) -> Result<Value> {
         use crate::value::SyncInner;
         loop {
+            let epoch = self.mn.state_epoch();
             let first_error = {
                 let mut inner = s.borrow_mut();
                 let SyncInner::TaskGroup {
@@ -1806,6 +1891,7 @@ impl Vm {
                     first_error.take()
                 } else {
                     drop(inner);
+                    self.sync_wait_epoch = epoch;
                     self.wait_or_deadlock("TaskGroup.wait blocked")?;
                     if self.block_suspend {
                         return Ok(Value::None);
@@ -1896,6 +1982,7 @@ impl Vm {
         let mut first_error: Option<Value> = None;
         let mut cancel_requested = false;
         loop {
+            let epoch = self.mn.state_epoch();
             let mut any_open = false;
             for item in items {
                 let Value::Task(task) = item else {
@@ -1940,6 +2027,7 @@ impl Vm {
             if !any_open {
                 break;
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("gather blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -1977,6 +2065,7 @@ impl Vm {
     /// `{ ok, value, error }` 结果对象列表（失败不抛出，`error` 为异常值）。
     pub(crate) fn await_tasks_join_all(&mut self, items: &[Value]) -> Result<Value> {
         loop {
+            let epoch = self.mn.state_epoch();
             let mut any_open = false;
             for item in items {
                 let Value::Task(task) = item else {
@@ -1995,6 +2084,7 @@ impl Vm {
             if !any_open {
                 break;
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("join_all blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -2162,6 +2252,7 @@ impl Vm {
             None => {}
         }
         let exc = exceptions::make_exception(self, "Cancelled", "task cancelled")?;
+        let _ = self.mn.unpark_sync(task);
         self.mn.remove_sleep(task);
         let discard_fiber = {
             let mut inner = task.borrow_mut();
@@ -2186,6 +2277,7 @@ impl Vm {
     ) -> Result<Value> {
         use crate::value::SyncInner;
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let mut inner = s.borrow_mut();
                 if let SyncInner::Semaphore { permits } = &mut *inner {
@@ -2197,6 +2289,7 @@ impl Vm {
                     return Err(RuntimeError::type_err("expected Semaphore"));
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("Semaphore.acquire blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
@@ -2211,6 +2304,7 @@ impl Vm {
     ) -> Result<Value> {
         use crate::value::{OncePhase, SyncInner};
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let inner = s.borrow();
                 let SyncInner::Once { phase, value } = &*inner else {
@@ -2223,12 +2317,14 @@ impl Vm {
                 }
             }
             // 其它任务正在执行：等待 Done（或挂起重试本 Call）。
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("Once.run blocked")?;
             if self.block_suspend {
                 return Ok(Value::None);
             }
         }
         {
+            let epoch = self.mn.state_epoch();
             let mut inner = s.borrow_mut();
             let SyncInner::Once { phase, value } = &mut *inner else {
                 return Err(RuntimeError::type_err("expected Once"));
@@ -2238,6 +2334,7 @@ impl Vm {
                 OncePhase::Running => {
                     // 竞态下另一线程抢先：回环等待。
                     drop(inner);
+                    self.sync_wait_epoch = epoch;
                     self.wait_or_deadlock("Once.run blocked")?;
                     if self.block_suspend {
                         return Ok(Value::None);
@@ -2363,6 +2460,7 @@ impl Vm {
             *generation
         };
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let inner = s.borrow();
                 if let SyncInner::Barrier { generation, .. } = &*inner {
@@ -2374,6 +2472,7 @@ impl Vm {
                     return Err(RuntimeError::type_err("expected Barrier"));
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("Barrier.wait blocked")?;
             if self.block_suspend {
                 self.sync_wait_resume = Some(SyncWaitResume::Barrier {
@@ -2413,12 +2512,15 @@ impl Vm {
                 *waiters += 1;
             }
             guard.borrow().release();
+            // 释放锁可能唤醒阻塞在 mutex 上的任务。
+            self.mn.notify_all();
         }
 
         // CondRelock：信号已消耗，直接重新加锁。
         if !resume_relock {
             // 等待信号
             loop {
+                let epoch = self.mn.state_epoch();
                 let got = {
                     let mut inner = cond.borrow_mut();
                     let SyncInner::Cond { signals, waiters } = &mut *inner else {
@@ -2435,6 +2537,7 @@ impl Vm {
                 if got {
                     break;
                 }
+                self.sync_wait_epoch = epoch;
                 match self.wait_or_deadlock("Cond.wait blocked") {
                     Ok(()) => {
                         if self.block_suspend {
@@ -2456,6 +2559,7 @@ impl Vm {
 
         // 重新加锁并复活当前守卫（勿新建 Guard 再立刻 Drop，否则会再次 unlock）。
         loop {
+            let epoch = self.mn.state_epoch();
             {
                 let mutex = guard.borrow().mutex();
                 let mut inner = mutex.borrow_mut();
@@ -2467,6 +2571,7 @@ impl Vm {
                     break;
                 }
             }
+            self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("mutex lock blocked")?;
             if self.block_suspend {
                 self.sync_wait_resume = Some(SyncWaitResume::CondRelock { id });

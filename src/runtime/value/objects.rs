@@ -258,6 +258,7 @@ impl TaskInner {
             cooperative_cancel,
             cooperative_depth: 0,
             debug_paused: false,
+            scheduler_noted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -273,6 +274,7 @@ impl TaskInner {
             cooperative_cancel: false,
             cooperative_depth: 0,
             debug_paused: false,
+            scheduler_noted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -399,10 +401,14 @@ impl MutexInner {
 
 impl MutexGuardInner {
     #[must_use]
-    pub const fn new(mutex: Shared<MutexInner>) -> Self {
+    pub fn new(
+        mutex: Shared<MutexInner>,
+        scheduler: std::sync::Weak<crate::runtime::scheduler::MnScheduler>,
+    ) -> Self {
         Self {
             mutex,
             released: std::sync::atomic::AtomicBool::new(false),
+            scheduler: Some(scheduler),
         }
     }
 
@@ -410,15 +416,25 @@ impl MutexGuardInner {
         self.mutex.clone()
     }
 
-    /// 幂等释放；`__exit__` / `unlock` / `Drop` 均可调用。
-    pub fn release(&self) {
+    /// 幂等释放；`__exit__` / `unlock` / `Drop` 均可调用。返回是否本次真正释放了锁。
+    pub fn release(&self) -> bool {
         if self
             .released
             .swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            return;
+            return false;
         }
         self.mutex.borrow_mut().locked = false;
+        true
+    }
+
+    /// 隐式释放（作用域结束 / 临时守卫丢弃）时唤醒等待该互斥锁的任务。
+    pub fn release_and_notify(&self) {
+        if self.release()
+            && let Some(scheduler) = self.scheduler.as_ref().and_then(std::sync::Weak::upgrade)
+        {
+            scheduler.notify_all();
+        }
     }
 
     /// `Cond.wait` 重新获得锁时复活守卫，使后续 Drop/`__exit__` 再次负责 unlock。
@@ -430,7 +446,12 @@ impl MutexGuardInner {
 
 impl Drop for MutexGuardInner {
     fn drop(&mut self) {
-        self.release();
+        if self.release() {
+            // 显式 unlock/__exit__ 已自行 notify；这里兜底隐式释放（临时守卫、作用域结束）。
+            if let Some(scheduler) = self.scheduler.as_ref().and_then(std::sync::Weak::upgrade) {
+                scheduler.notify_all();
+            }
+        }
     }
 }
 

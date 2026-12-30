@@ -217,6 +217,8 @@ pub struct TaskInner {
     pub cooperative_depth: usize,
     /// 调试器停在该任务上：勿入就绪队列，直至会话 `continue`。
     pub debug_paused: bool,
+    /// 已登记进调度器弱引用表（避免热路径重复加锁查表）。
+    pub scheduler_noted: std::sync::atomic::AtomicBool,
 }
 
 /// 一次 `with (std.async.with_timeout(sec))` 进入所创建的作用域。
@@ -260,6 +262,8 @@ pub struct MutexInner {
 pub struct MutexGuardInner {
     mutex: Shared<MutexInner>,
     released: std::sync::atomic::AtomicBool,
+    /// 释放锁时用于唤醒调度器上的同步等待者（守卫可能在 GC/析构时隐式释放）。
+    scheduler: Option<std::sync::Weak<crate::runtime::scheduler::MnScheduler>>,
 }
 
 /// `Once.run` 生命周期。
