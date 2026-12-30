@@ -399,6 +399,17 @@ pub enum Terminator {
         then_block: BlockId,
         else_block: BlockId,
     },
+    /// 通用比较直接驱动分支：两侧均为内联整数时直接比较，否则调用运行时
+    /// helper 比较，避免在条件分支上物化 tagged bool 再二次判断。
+    CmpBranch {
+        symbol: RuntimeSymbol,
+        lhs: VReg,
+        rhs: VReg,
+        negate: bool,
+        on_fail: BailoutId,
+        then_block: BlockId,
+        else_block: BlockId,
+    },
     Return {
         value: Option<VReg>,
     },
@@ -410,7 +421,7 @@ impl Terminator {
         match self {
             Self::Jump(_) | Self::Bailout(_) => {}
             Self::Branch { cond, .. } => f(*cond),
-            Self::BranchInt { lhs, rhs, .. } => {
+            Self::BranchInt { lhs, rhs, .. } | Self::CmpBranch { lhs, rhs, .. } => {
                 f(*lhs);
                 f(*rhs);
             }
@@ -426,7 +437,7 @@ impl Terminator {
         match self {
             Self::Jump(_) | Self::Bailout(_) => {}
             Self::Branch { cond, .. } => f(cond),
-            Self::BranchInt { lhs, rhs, .. } => {
+            Self::BranchInt { lhs, rhs, .. } | Self::CmpBranch { lhs, rhs, .. } => {
                 f(lhs);
                 f(rhs);
             }
@@ -451,8 +462,21 @@ impl Terminator {
                 then_block,
                 else_block,
                 ..
+            }
+            | Self::CmpBranch {
+                then_block,
+                else_block,
+                ..
             } => vec![*then_block, *else_block],
             Self::Return { .. } | Self::Bailout(_) => Vec::new(),
+        }
+    }
+
+    /// 终结指令自带的回退点（当前只有 `CmpBranch`）。
+    pub fn bailout(&self) -> Option<BailoutId> {
+        match self {
+            Self::CmpBranch { on_fail, .. } => Some(*on_fail),
+            _ => None,
         }
     }
 }
@@ -492,6 +516,12 @@ pub struct JitIr {
     pub max_stack: u32,
     /// 序言必须清零的局部/溢出槽（其余槽保证首次读取前已写入）。
     pub init_slots: Vec<u32>,
+    /// 入口处由宿主经影子帧内存预填的槽（形参槽；OSR 时为局部槽与入口栈槽）。
+    /// 序言从影子内存读取这些槽的初值；其余局部槽由块内定义，不再单独初始化。
+    pub entry_slots: Vec<u32>,
+    /// 正常 `Return` 前是否把所有局部槽同步回影子内存（脚本 OSR 需要，宿主
+    /// 据此把 native 更新后的脚本局部槽写回解释器快照）。
+    pub sync_return_slots: bool,
     /// 每个 native 帧专属的 safepoint 倒计时槽（`total_slots` 的最后一槽）。
     pub tick_slot: u32,
     pub reg_count: u32,
@@ -507,6 +537,20 @@ impl JitIr {
         self.frame_slots
             .saturating_add(self.stack_slots)
             .saturating_add(1)
+    }
+
+    /// 该槽是否被任意 IR 指令读取或写入（`LoadSlot` / `StoreSlot`）。
+    ///
+    /// OSR 入口中用宿主解释器帧预填影子槽：不可内联（堆值）的槽若从未被
+    /// native IR 触碰，就不必拒绝进入 native（填占位值且回退时不覆盖原值）。
+    #[must_use]
+    pub fn slot_referenced(&self, slot: u32) -> bool {
+        self.blocks.iter().any(|block| {
+            block.insts.iter().any(|inst| match inst {
+                IrInst::LoadSlot { slot: s, .. } | IrInst::StoreSlot { slot: s, .. } => *s == slot,
+                _ => false,
+            })
+        })
     }
 
     /// 每个 native 帧在解释器轻量帧中的槽位数（与 `call_self_lightweight` /
@@ -561,6 +605,13 @@ impl JitIr {
                 ));
             }
         }
+        for &slot in &self.entry_slots {
+            if slot >= slot_limit {
+                return Err(format!(
+                    "entry slot {slot} out of range (limit {slot_limit})"
+                ));
+            }
+        }
         for (index, block) in self.blocks.iter().enumerate() {
             let expected = BlockId(u32::try_from(index).map_err(|_| "too many blocks")?);
             if block.id != expected {
@@ -607,7 +658,7 @@ impl JitIr {
             if let Some(error) = use_error {
                 return Err(error);
             }
-            if let Terminator::Bailout(bail) = &block.terminator
+            if let Some(bail) = block.terminator.bailout()
                 && bail.0 as usize >= self.deopts.len()
             {
                 return Err(format!("{} references unknown {bail}", block.id));
@@ -775,6 +826,19 @@ impl fmt::Display for JitIr {
                     f,
                     "    branch.int{negate} {} {lhs}, {rhs}, {then_block}, {else_block}",
                     op.as_str()
+                )?,
+                Terminator::CmpBranch {
+                    symbol,
+                    lhs,
+                    rhs,
+                    negate,
+                    on_fail,
+                    then_block,
+                    else_block,
+                } => writeln!(
+                    f,
+                    "    branch.cmp{negate} {} {lhs}, {rhs} else {on_fail}, {then_block}, {else_block}",
+                    symbol.as_str()
                 )?,
                 Terminator::Return { value: Some(value) } => {
                     writeln!(f, "    return {value}")?;

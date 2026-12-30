@@ -1351,6 +1351,11 @@ impl Vm {
                 if self.jit.script_jit_hot && !self.jit.script_jit_attempted {
                     return HotFlow::ScriptOsr;
                 }
+                if self.jit.func_osr_pending.is_some()
+                    && let Some(flow) = self.try_func_osr_at_loop_header()
+                {
+                    return flow;
+                }
                 HotFlow::Cont
             }
             H_LOOP_COUNTDOWN => {

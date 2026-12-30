@@ -19,7 +19,7 @@ use super::ir::{
     BailoutId, Block, BlockId, CmpOp, DeoptPoint, IntOp, IrInst, JitIr, RuntimeSymbol, Terminator,
     VReg,
 };
-use super::values::{JIT_INT_MAX, JIT_INT_MIN, encode_int};
+use super::values::{JIT_INT_MAX, JIT_INT_MIN, MAX_JIT_PARAMS, encode_int};
 use crate::opcode::{FunctionObject, HOT_CALL_ARGC_NONE, Instruction};
 use crate::value::{Num, Value};
 
@@ -138,7 +138,10 @@ fn check_shape(func: &FunctionObject) -> Result<(), Unsupported> {
             kind: UnsupportedKind::Generator,
         });
     }
-    if func.frame_slots < func.params.len() || func.params.len() >= HOT_CALL_ARGC_NONE as usize {
+    if func.frame_slots < func.params.len()
+        || func.params.len() >= HOT_CALL_ARGC_NONE as usize
+        || func.params.len() > MAX_JIT_PARAMS
+    {
         return Err(shape_error("frame-slots"));
     }
     if func.lightweight() {
@@ -373,9 +376,78 @@ fn analyze_function_at(
     Ok(analysis)
 }
 
+/// 计算函数从入口（栈深 0）出发在 `target_pc` 处的帧内操作数栈深。
+///
+/// 用作函数内热循环 OSR 的入口深度（解释器操作数栈中调用方前缀之下的部分）。
+/// 与 [`analyze_function_at`] 不同，这里不把冷回退指令当作终止，因为热循环头
+/// 可能位于冷指令之后；遇到 try 区域或深度不一致返回 `None`，保守跳过 OSR。
+#[must_use]
+pub fn stack_depth_at(func: &FunctionObject, target_pc: usize) -> Option<u32> {
+    use crate::compiler::stack_effect::StackEffect;
+    let code = &func.body;
+    let n = code.len();
+    let start = func.entry_pc;
+    if n == 0 || start >= n || target_pc >= n {
+        return None;
+    }
+    let mut depths: Vec<Option<u32>> = vec![None; n];
+    let mut work: Vec<(usize, u32)> = vec![(start, 0)];
+    while let Some((pc, depth)) = work.pop() {
+        if pc >= n {
+            return None;
+        }
+        match depths[pc] {
+            Some(prev) if prev != depth => return None,
+            Some(_) => continue,
+            None => depths[pc] = Some(depth),
+        }
+        match code[pc].stack_effect() {
+            StackEffect::Adjust {
+                pop,
+                push,
+                alt_push,
+            } => {
+                if depth < u32::from(pop) {
+                    return None;
+                }
+                let base = depth - u32::from(pop);
+                if let Some(alt) = alt_push {
+                    work.push((pc + 1, base + u32::from(alt)));
+                }
+                work.push((pc + 1, base + u32::from(push)));
+            }
+            StackEffect::Jump { target } => work.push((target, depth)),
+            StackEffect::CondJump { pop, target } => {
+                if depth < u32::from(pop) {
+                    return None;
+                }
+                let next = depth - u32::from(pop);
+                work.push((pc + 1, next));
+                work.push((target, next));
+            }
+            StackEffect::Exit { pop } => {
+                if depth < u32::from(pop) {
+                    return None;
+                }
+            }
+            StackEffect::LoopCountdown { target } => {
+                if depth < 1 {
+                    return None;
+                }
+                work.push((pc + 1, depth));
+                work.push((target, depth - 1));
+            }
+            StackEffect::EnterTry { .. } | StackEffect::EndTry | StackEffect::PopTry => {
+                return None;
+            }
+        }
+    }
+    depths[target_pc]
+}
+
 /// 把函数字节码 lowering 为 [`JitIr`]；失败时返回首个不支持点。
 pub fn lower_function(func: &FunctionObject) -> Result<JitIr, Unsupported> {
-    lower_function_at(func, func.entry_pc, 0, false)
+    lower_function_at(func, func.entry_pc, 0, false, false)
 }
 
 /// 从指定入口 PC 与入口栈深 lowering（不给普通函数入口使用）。
@@ -384,10 +456,21 @@ pub fn lower_function_at(
     entry: usize,
     entry_depth: u32,
     seed_locals: bool,
+    sync_return_slots: bool,
 ) -> Result<JitIr, Unsupported> {
     check_eligibility_at(func, entry, entry_depth)?;
     let code = func.body.clone();
     let analysis = analyze_function_at(func, entry, entry_depth)?;
+    if seed_locals {
+        // OSR 变体的 `self_ref` 指向它自己（带 `entry_slots` 的入口），原生
+        // `CallSelf` 会以普通调用约定重入而忽略形参寄存器，因此可达区域内
+        // 出现自递归时拒绝该循环头 OSR（函数入口编译仍然可用）。
+        for (pc, ins) in code.iter().enumerate() {
+            if analysis.reachable[pc] && matches!(ins, Instruction::CallSelf { .. }) {
+                return Err(unsupported(pc, ins, UnsupportedKind::ControlFlow));
+            }
+        }
+    }
     if code.is_empty() || entry >= code.len() {
         return Err(Unsupported {
             pc: entry,
@@ -502,6 +585,14 @@ pub fn lower_function_at(
     }
 
     let max_stack = analysis.max_stack.max(1);
+    // 形参由调用 ABI 寄存器传入；只有 OSR 预填的局部槽 / 入口栈槽需要经影子
+    // 内存进入序言。
+    let mut entry_slots = Vec::new();
+    if seed_locals {
+        entry_slots.extend(0..frame_slots);
+    }
+    let entry_depth = entry_depth.min(max_stack);
+    entry_slots.extend(frame_slots..frame_slots.saturating_add(entry_depth));
     let mut ir = JitIr {
         name: func.name.clone(),
         code_len: code.len(),
@@ -511,6 +602,8 @@ pub fn lower_function_at(
         stack_slots: max_stack,
         max_stack,
         init_slots: Vec::new(),
+        entry_slots,
+        sync_return_slots,
         tick_slot: frame_slots.saturating_add(max_stack),
         reg_count: lower.reg_count,
         blocks,
@@ -577,6 +670,18 @@ fn runtime_symbol_kind(symbol: RuntimeSymbol) -> ValKind {
     }
 }
 
+fn compare_cmp_op(symbol: RuntimeSymbol) -> Option<CmpOp> {
+    Some(match symbol {
+        RuntimeSymbol::Eq => CmpOp::Eq,
+        RuntimeSymbol::Ne => CmpOp::Ne,
+        RuntimeSymbol::Lt => CmpOp::Lt,
+        RuntimeSymbol::Le => CmpOp::Le,
+        RuntimeSymbol::Gt => CmpOp::Gt,
+        RuntimeSymbol::Ge => CmpOp::Ge,
+        _ => return None,
+    })
+}
+
 fn inst_result_kind(inst: &IrInst) -> Option<(VReg, ValKind)> {
     match inst {
         IrInst::ConstInt { dst, .. } | IrInst::CheckedIntOp { dst, .. } => {
@@ -609,10 +714,134 @@ fn optimize_value_kinds(ir: &mut JitIr) {
     if slots_n == 0 || ir.blocks.is_empty() {
         return;
     }
+    let reg_count = ir.reg_count as usize;
     let mut entry_kinds = vec![ValKind::Unknown; slots_n];
     for &slot in &ir.init_slots {
         if let Some(kind) = entry_kinds.get_mut(slot as usize) {
             *kind = ValKind::None;
+        }
+    }
+
+    // OSR 预填局部槽的类型特化：入口处一次性守卫「在 native 中被当作整数解箱」
+    // 的槽位（UnboxInt），成功后循环体内这些槽位已知为内联整数，可消除每轮
+    // 重复的 UnboxInt 守卫。
+    let seeded_local = {
+        let mut flags = vec![false; slots_n];
+        if ir.entry_slots.iter().any(|&s| s < ir.frame_slots) {
+            for &slot in &ir.entry_slots {
+                if (slot as usize) < flags.len() && slot < ir.frame_slots {
+                    flags[slot as usize] = true;
+                }
+            }
+        }
+        flags
+    };
+    if seeded_local.iter().any(|&flag| flag) {
+        let mut int_used = vec![false; slots_n];
+        let mut slot_of: Vec<Option<u32>> = vec![None; reg_count];
+        for block in &ir.blocks {
+            slot_of.fill(None);
+            for inst in &block.insts {
+                match inst {
+                    IrInst::LoadSlot { dst, slot } => {
+                        if (dst.0 as usize) < reg_count {
+                            slot_of[dst.0 as usize] = Some(*slot);
+                        }
+                    }
+                    IrInst::StoreSlot { slot, .. } => {
+                        for cell in &mut slot_of {
+                            if *cell == Some(*slot) {
+                                *cell = None;
+                            }
+                        }
+                    }
+                    IrInst::UnboxInt { src, .. } => {
+                        if let Some(slot) = slot_of.get(src.0 as usize).copied().flatten()
+                            && (slot as usize) < slots_n
+                            && seeded_local[slot as usize]
+                        {
+                            int_used[slot as usize] = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let guard_slots: Vec<u32> = (0..slots_n)
+            .filter(|&slot| int_used[slot])
+            .map(|slot| slot as u32)
+            .collect();
+        if !guard_slots.is_empty() {
+            let mut next_reg = reg_count;
+            let mut preheader_insts: Vec<IrInst> = Vec::new();
+            // 入口操作数栈槽也预填在影子内存中：为整型守卫失败回退准备
+            // 完整的入口栈快照（自底向顶）。
+            let entry_stack_slots: Vec<u32> = ir
+                .entry_slots
+                .iter()
+                .copied()
+                .filter(|&slot| slot >= ir.frame_slots)
+                .collect();
+            let mut stack_regs = Vec::with_capacity(entry_stack_slots.len());
+            for slot in entry_stack_slots {
+                let dst = VReg(u32::try_from(next_reg).expect("reg count fits u32"));
+                next_reg += 1;
+                preheader_insts.push(IrInst::LoadSlot { dst, slot });
+                stack_regs.push(dst);
+            }
+            let bail_id = BailoutId(u32::try_from(ir.deopts.len()).expect("deopt count fits u32"));
+            ir.deopts.push(DeoptPoint {
+                pc: ir.entry_pc,
+                stack: stack_regs,
+            });
+            for slot in guard_slots {
+                let loaded = VReg(u32::try_from(next_reg).expect("reg count fits u32"));
+                next_reg += 1;
+                let checked = VReg(u32::try_from(next_reg).expect("reg count fits u32"));
+                next_reg += 1;
+                preheader_insts.push(IrInst::LoadSlot { dst: loaded, slot });
+                preheader_insts.push(IrInst::UnboxInt {
+                    dst: checked,
+                    src: loaded,
+                    on_fail: bail_id,
+                });
+            }
+            ir.reg_count = u32::try_from(next_reg).expect("reg count fits u32");
+            let old_blocks = std::mem::take(&mut ir.blocks);
+            let mut shifted = Vec::with_capacity(old_blocks.len() + 1);
+            shifted.push(Block {
+                id: BlockId(0),
+                start_pc: ir.entry_pc,
+                insts: preheader_insts,
+                terminator: Terminator::Jump(BlockId(1)),
+            });
+            for mut block in old_blocks {
+                block.id = BlockId(block.id.0 + 1);
+                match &mut block.terminator {
+                    Terminator::Jump(target) => target.0 += 1,
+                    Terminator::Branch {
+                        then_block,
+                        else_block,
+                        ..
+                    }
+                    | Terminator::BranchInt {
+                        then_block,
+                        else_block,
+                        ..
+                    }
+                    | Terminator::CmpBranch {
+                        then_block,
+                        else_block,
+                        ..
+                    } => {
+                        then_block.0 += 1;
+                        else_block.0 += 1;
+                    }
+                    Terminator::Return { .. } | Terminator::Bailout(_) => {}
+                }
+                shifted.push(block);
+            }
+            ir.blocks = shifted;
         }
     }
     let reg_count = ir.reg_count as usize;
@@ -622,20 +851,42 @@ fn optimize_value_kinds(ir: &mut JitIr) {
         |block: &Block, in_kinds: &[ValKind], reg_kind: &mut [ValKind]| -> Vec<ValKind> {
             let mut slots = in_kinds.to_vec();
             reg_kind.fill(ValKind::Unknown);
+            let mut slot_of: Vec<Option<u32>> = vec![None; reg_count];
             for inst in &block.insts {
                 match inst {
                     IrInst::LoadSlot { dst, slot } => {
-                        reg_kind[dst.0 as usize] = slots
+                        let kind = slots
                             .get(*slot as usize)
                             .copied()
                             .unwrap_or(ValKind::Unknown);
+                        reg_kind[dst.0 as usize] = kind;
+                        slot_of[dst.0 as usize] = Some(*slot);
                     }
                     IrInst::StoreSlot { slot, src } => {
+                        for cell in &mut slot_of {
+                            if *cell == Some(*slot) {
+                                *cell = None;
+                            }
+                        }
                         if let Some(cell) = slots.get_mut(*slot as usize) {
                             *cell = reg_kind
                                 .get(src.0 as usize)
                                 .copied()
                                 .unwrap_or(ValKind::Unknown);
+                        }
+                    }
+                    IrInst::UnboxInt { dst, src, .. } => {
+                        // 守卫成功即证明源值与对应槽位当前都是内联整数。
+                        if let Some(cell) = reg_kind.get_mut(src.0 as usize) {
+                            *cell = ValKind::Int;
+                        }
+                        if let Some(cell) = reg_kind.get_mut(dst.0 as usize) {
+                            *cell = ValKind::Int;
+                        }
+                        if let Some(slot) = slot_of.get(src.0 as usize).copied().flatten()
+                            && let Some(cell) = slots.get_mut(slot as usize)
+                        {
+                            *cell = ValKind::Int;
                         }
                     }
                     _ => {
@@ -703,6 +954,7 @@ fn optimize_value_kinds(ir: &mut JitIr) {
         };
         let mut slots = incoming;
         let mut slot_val: Vec<Option<VReg>> = vec![None; slots_n];
+        let mut reg_slot: Vec<Option<u32>> = vec![None; reg_count];
         let mut reg_kind = vec![ValKind::Unknown; reg_count];
         let old_insts = std::mem::take(&mut block.insts);
         let mut new_insts = Vec::with_capacity(old_insts.len());
@@ -718,11 +970,22 @@ fn optimize_value_kinds(ir: &mut JitIr) {
                     if kind == ValKind::Int {
                         map[dst.0 as usize] = Some(src_r);
                     } else {
+                        reg_kind[src_r.0 as usize] = ValKind::Int;
+                        if let Some(slot) = reg_slot.get(src_r.0 as usize).copied().flatten()
+                            && let Some(cell) = slots.get_mut(slot as usize)
+                        {
+                            *cell = ValKind::Int;
+                        }
                         new_insts.push(IrInst::UnboxInt {
                             dst: *dst,
                             src: src_r,
                             on_fail: *on_fail,
                         });
+                    }
+                    if let Some(slot) = reg_slot.get(src_r.0 as usize).copied().flatten()
+                        && (dst.0 as usize) < reg_slot.len()
+                    {
+                        reg_slot[dst.0 as usize] = Some(slot);
                     }
                 }
                 IrInst::ToBool { dst, src, on_fail } => {
@@ -761,6 +1024,9 @@ fn optimize_value_kinds(ir: &mut JitIr) {
                             slot: *slot,
                         });
                     }
+                    if (dst.0 as usize) < reg_slot.len() {
+                        reg_slot[dst.0 as usize] = Some(*slot);
+                    }
                 }
                 IrInst::StoreSlot { slot, src } => {
                     let src_r = resolve(&map, *src);
@@ -774,6 +1040,11 @@ fn optimize_value_kinds(ir: &mut JitIr) {
                     if let Some(cell) = slot_val.get_mut(*slot as usize) {
                         *cell = Some(src_r);
                     }
+                    for cell in &mut reg_slot {
+                        if *cell == Some(*slot) {
+                            *cell = None;
+                        }
+                    }
                     new_insts.push(IrInst::StoreSlot {
                         slot: *slot,
                         src: src_r,
@@ -782,6 +1053,29 @@ fn optimize_value_kinds(ir: &mut JitIr) {
                 other => {
                     let mut inst = other.clone();
                     inst.for_each_use_mut(|reg| *reg = resolve(&map, *reg));
+                    // 两侧都已知为内联整数时，比较可直接走 `IntCompare`，不再经过
+                    // 运行时 helper 的类型检查快路径。
+                    let specialized = match &inst {
+                        IrInst::CallRuntime {
+                            dst: Some(dst),
+                            symbol,
+                            args,
+                            ..
+                        } if args.len() == 2 => compare_cmp_op(*symbol).and_then(|op| {
+                            let lhs_int =
+                                reg_kind.get(args[0].0 as usize).copied() == Some(ValKind::Int);
+                            let rhs_int =
+                                reg_kind.get(args[1].0 as usize).copied() == Some(ValKind::Int);
+                            (lhs_int && rhs_int).then_some(IrInst::IntCompare {
+                                dst: *dst,
+                                op,
+                                lhs: args[0],
+                                rhs: args[1],
+                            })
+                        }),
+                        _ => None,
+                    };
+                    let inst = specialized.unwrap_or(inst);
                     if let Some((dst, kind)) = inst_result_kind(&inst) {
                         reg_kind[dst.0 as usize] = kind;
                     }
@@ -1240,6 +1534,65 @@ impl Lowerer {
         })
     }
 
+    /// 通用比较 + 条件跳转折叠：`CallRuntime` 比较结果仅被该分支使用时，
+    /// 直接生成 `CmpBranch`，整数快路径不再物化 tagged bool 后二次判断。
+    fn try_fold_cmp_branch(
+        &mut self,
+        block: &mut BlockCtx,
+        cond: VReg,
+        is_not: bool,
+        target_block: BlockId,
+        fallthrough: BlockId,
+    ) -> Option<Terminator> {
+        let (dst, symbol, args, on_fail) = match block.insts.last() {
+            Some(IrInst::CallRuntime {
+                dst: Some(dst),
+                symbol,
+                args,
+                on_fail,
+                ..
+            }) if *dst == cond
+                && args.len() == 2
+                && matches!(
+                    symbol,
+                    RuntimeSymbol::Eq
+                        | RuntimeSymbol::Ne
+                        | RuntimeSymbol::Lt
+                        | RuntimeSymbol::Le
+                        | RuntimeSymbol::Gt
+                        | RuntimeSymbol::Ge
+                ) =>
+            {
+                (*dst, *symbol, args.clone(), *on_fail)
+            }
+            _ => return None,
+        };
+        if self.deopts.iter().any(|d| d.stack.contains(&dst)) {
+            return None;
+        }
+        if block.insts[..block.insts.len() - 1].iter().any(|inst| {
+            let mut used = false;
+            inst.for_each_use(|reg| {
+                if reg == dst {
+                    used = true;
+                }
+            });
+            used
+        }) {
+            return None;
+        }
+        block.insts.pop();
+        Some(Terminator::CmpBranch {
+            symbol,
+            lhs: args[0],
+            rhs: args[1],
+            negate: is_not,
+            on_fail,
+            then_block: target_block,
+            else_block: fallthrough,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn lower_block(
         &mut self,
@@ -1584,6 +1937,12 @@ impl Lowerer {
                     pc += 1;
                 }
                 Instruction::CallGlobal { global_idx, argc } => {
+                    if *argc > MAX_JIT_PARAMS {
+                        // 实参超过寄存器参数上限：该调用点保持为冷回退。
+                        let bail = self.deopt_at(pc, &block.stack);
+                        terminator = Terminator::Bailout(bail);
+                        break;
+                    }
                     self.lower_call_global(&mut block, pc, ins, *global_idx, *argc)?;
                     pc += 1;
                 }
@@ -1635,6 +1994,17 @@ impl Lowerer {
                     let target_block = self.target_block(block_of_pc, *target, pc)?;
                     let fallthrough = self.target_block(block_of_pc, pc + 1, pc)?;
                     if let Some(folded) = self.try_fold_int_branch(
+                        &mut block,
+                        cond,
+                        is_not,
+                        target_block,
+                        fallthrough,
+                    ) {
+                        self.spill_stack(&mut block);
+                        terminator = folded;
+                        break;
+                    }
+                    if let Some(folded) = self.try_fold_cmp_branch(
                         &mut block,
                         cond,
                         is_not,
@@ -1800,11 +2170,10 @@ mod tests {
         let ir = lower_function(&func).expect("lower max");
         ir.validate().expect("valid ir");
         assert!(ir.blocks.len() >= 3, "{ir}");
-        assert!(
-            ir.blocks
-                .iter()
-                .any(|block| matches!(block.terminator, Terminator::Branch { .. }))
-        );
+        assert!(ir.blocks.iter().any(|block| matches!(
+            block.terminator,
+            Terminator::Branch { .. } | Terminator::BranchInt { .. } | Terminator::CmpBranch { .. }
+        )));
         assert!(
             ir.blocks
                 .iter()
@@ -1827,6 +2196,41 @@ mod tests {
                 .any(|block| matches!(block.terminator, Terminator::BranchInt { .. })),
             "{ir}"
         );
+    }
+
+    #[test]
+    fn osr_variant_hoists_integer_guards_out_of_loop() {
+        let func = function(
+            "func spin(n) {\n var i = 0\n var s = 0\n while (i < n) {\n  s = s + i\n  i = i + 1\n }\n return s\n}\nspin(10)",
+            "spin",
+        );
+        let header = func
+            .body
+            .iter()
+            .enumerate()
+            .find_map(|(pc, ins)| match ins {
+                Instruction::Goto(target) if *target <= pc => Some(*target),
+                _ => None,
+            })
+            .expect("loop header");
+        let ir = lower_function_at(&func, header, 0, true, false).expect("lower osr");
+        ir.validate().expect("valid osr ir");
+        assert!(
+            ir.blocks[0]
+                .insts
+                .iter()
+                .any(|inst| matches!(inst, IrInst::UnboxInt { .. })),
+            "{ir}"
+        );
+        for block in &ir.blocks[1..] {
+            assert!(
+                !block
+                    .insts
+                    .iter()
+                    .any(|inst| matches!(inst, IrInst::UnboxInt { .. })),
+                "loop block still has unbox guard:\n{ir}"
+            );
+        }
     }
 
     #[test]

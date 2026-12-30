@@ -24,10 +24,21 @@ pub const JIT_INT_MIN: i64 = -(1i64 << 62);
 /// 可内联表示的最大整数（包含）。
 pub const JIT_INT_MAX: i64 = (1i64 << 62) - 1;
 
-/// native 函数返回值：正常返回，结果在 [`JitCtx::ret`]。
-pub const JIT_STATUS_OK: u64 = 0;
-/// native 函数返回值：回退解释器；回退帧记录已写入 `ctx` 的按深度数组。
-pub const JIT_STATUS_BAIL: u64 = 1;
+/// 单个 native 函数支持的最大形参个数（与寄存器调用约定一致）。
+pub const MAX_JIT_PARAMS: usize = 8;
+
+/// native 函数返回值：正常返回时为结果 `JitVal`，回退解释器时为 [`JIT_BAIL`]。
+///
+/// native 调用约定（C ABI）：
+/// `(ctx: *mut JitCtx, depth_kind: u64, arg0..argN-1: u64) -> u64`
+///
+/// - `depth_kind = (depth << 3) | kind`，`depth` 为本帧在本次 native 调用链中的
+///   下标（根帧 0），`kind` 为本帧入口类型（`JIT_FRAME_*`，低 3 位）；
+/// - 形参直接经寄存器/栈传参，返回值直接作为函数结果，热路径不读写影子内存；
+/// - 只有回退路径才把局部槽与调用链元数据写入 `JitCtx` 的缓冲。
+///
+/// 入口地址按原始地址保存，宿主按实参个数选择对应签名的函数指针调用。
+pub type JitEntryRaw = usize;
 
 /// 把整数编码为 `JitVal`；超出 63 位可表示范围时返回 `None`（调用方回退）。
 #[inline]
@@ -94,9 +105,74 @@ pub fn is_valid(v: u64) -> bool {
     is_int(v) || matches!(v, JIT_NONE | JIT_FALSE | JIT_TRUE)
 }
 
-/// native JIT 代码入口签名：`(ctx, kind)`，`kind` 为本帧入口类型（`JIT_FRAME_*`）。
-/// 帧序言把 `(func_id << 3) | kind` 写入 `ctx.funcs[depth]` 供回退物化识别来源。
-pub type JitEntryFn = extern "C" fn(ctx: *mut JitCtx, kind: u64) -> u64;
+/// 按形参个数把 `entry` 转为对应的 native 函数指针并调用。
+///
+/// # Safety
+/// `entry` 必须指向按 `argc` 个形参编译的 native 入口，`ctx` 在调用期间有效，
+/// `args.len() >= argc`。
+#[inline]
+pub unsafe fn invoke_entry(
+    entry: JitEntryRaw,
+    argc: usize,
+    ctx: *mut JitCtx,
+    depth_kind: u64,
+    args: &[u64],
+) -> u64 {
+    // 每个分支使用对应的实参下标序列展开，避免运行期切片边界检查影响热入口。
+    match argc {
+        0 => {
+            let f: extern "C" fn(*mut JitCtx, u64) -> u64 = unsafe { std::mem::transmute(entry) };
+            f(ctx, depth_kind)
+        }
+        1 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(ctx, depth_kind, args[0])
+        }
+        2 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(ctx, depth_kind, args[0], args[1])
+        }
+        3 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(ctx, depth_kind, args[0], args[1], args[2])
+        }
+        4 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(ctx, depth_kind, args[0], args[1], args[2], args[3])
+        }
+        5 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(ctx, depth_kind, args[0], args[1], args[2], args[3], args[4])
+        }
+        6 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(
+                ctx, depth_kind, args[0], args[1], args[2], args[3], args[4], args[5],
+            )
+        }
+        7 => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64, u64, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(
+                ctx, depth_kind, args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+            )
+        }
+        _ => {
+            let f: extern "C" fn(*mut JitCtx, u64, u64, u64, u64, u64, u64, u64, u64, u64) -> u64 =
+                unsafe { std::mem::transmute(entry) };
+            f(
+                ctx, depth_kind, args[0], args[1], args[2], args[3], args[4], args[5], args[6],
+                args[7],
+            )
+        }
+    }
+}
 
 /// native 帧入口类型：来自 `CallSelf` 自递归。
 pub const JIT_FRAME_SELF: u64 = 1;
@@ -104,6 +180,9 @@ pub const JIT_FRAME_SELF: u64 = 1;
 pub const JIT_FRAME_GLOBAL_LIGHT: u64 = 2;
 /// native 帧入口类型：来自 `CallGlobal` 的重函数调用。
 pub const JIT_FRAME_GLOBAL_HEAVY: u64 = 3;
+/// native 帧入口类型：函数内热循环的栈上替换（OSR）根帧；局部槽与入口
+/// 操作数栈均由影子内存预填，入口实参寄存器被忽略。
+pub const JIT_FRAME_OSR: u64 = 4;
 
 /// 单个调用点的内联缓存槽（`#[repr(C)]`，固定 32 字节）。
 ///
@@ -150,14 +229,16 @@ pub struct JitCallTarget {
 /// JIT ↔ 宿主共享的调用上下文（`#[repr(C)]`，字段偏移由后端用
 /// `core::mem::offset_of!` 读取）。
 ///
-/// 一次顶层 JIT 调用可能包含多个 native 递归帧（`CallSelf`）。第 `k` 帧：
-/// - 影子局部槽 + 操作数栈溢出槽位于 `frames[k * frame_stride ..]`；
+/// 一次顶层 JIT 调用可能包含多个 native 帧（`CallSelf` / `CallGlobal`）。
+/// 第 `k` 帧：
+/// - 形参与返回值走调用 ABI 的寄存器，热路径不写 `ctx`；
+/// - 影子局部槽 + 操作数栈溢出槽位于 `frames[k * frame_stride ..]`，只在回退时写入；
 /// - 回退快照的操作数栈位于 `stacks[k * stack_stride ..]`，长度 `lens[k]`，
-///   回退字节码 PC 位于 `pcs[k]`，该帧发起自调用时的实参数位于 `argcs[k]`。
+///   回退字节码 PC 位于 `pcs[k]`，该帧发起调用时的实参数位于 `argcs[k]`。
 ///
-/// 宿主在调用前把 `depth` 清零；生成代码进入帧时 `my = depth; depth = my + 1`，
-/// 正常返回前恢复 `depth = my`；回退路径不恢复，因此宿主可从 `depth` 读出
-/// 活跃帧数（最内层回退帧的下标 = `depth - 1`）。
+/// 宿主在调用前把 `depth` 清零；只有最内层回退帧在自己的回退记录写入时设置
+/// `depth = 帧下标 + 1`（父帧继续向上传播时不覆盖），宿主据此读出活跃帧数
+/// （最内层回退帧的下标 = `depth - 1`）。
 #[repr(C)]
 pub struct JitCtx {
     /// `*mut Vm`（只由运行时 helper 解引用）。
@@ -170,9 +251,9 @@ pub struct JitCtx {
     pub pcs: *mut u64,
     /// 每帧回退操作数栈长度。
     pub lens: *mut u64,
-    /// 每帧 `CallSelf` 实参数（用于物化调用链）。
+    /// 每帧调用点实参数（用于物化调用链）。
     pub argcs: *mut u64,
-    /// 每帧的编译函数 ID（由被调帧序言写入，`(func_id << 3) | kind`，
+    /// 每帧的编译函数 ID（由回退帧写入，`(func_id << 3) | kind`，
     /// 低 3 位携带本帧入口类型 `JIT_FRAME_*`）。
     pub funcs: *mut u64,
     /// 调用点内联缓存基址（`max_site * JIT_CALL_IC_SIZE` 字节）。
@@ -189,14 +270,10 @@ pub struct JitCtx {
     pub frame_stride: u64,
     /// 单帧回退操作数栈跨度：所有已编译函数 `max_stack` 的全局最大值。
     pub stack_stride: u64,
-    /// 正常返回值（`JitVal`）。
-    pub ret: u64,
-    /// 当前活跃帧数（入口 0；进入帧 +1，正常返回 -1）。
+    /// 回退帧数（入口 0；仅回退路径写入，正常返回不更新）。
     pub depth: u64,
-    /// 本次顶层调用允许的最大帧数（达到后自调用在调用点回退）。
+    /// 本次顶层调用允许的最大帧数（达到后调用点在调用点回退）。
     pub max_frames: u64,
-    /// 循环头安全点倒计时（各帧共享，0 表示下一安全点立即检查）。
-    pub tick: u64,
 }
 
 // SAFETY: JitCtx 的原始指针只指向所属 Vm 的 scratch / IC 缓冲或共享 GC
@@ -223,10 +300,8 @@ impl JitCtx {
             depth_overflow: 0,
             frame_stride: 0,
             stack_stride: 0,
-            ret: JIT_NONE,
             depth: 0,
             max_frames: 0,
-            tick: 0,
         }
     }
 }

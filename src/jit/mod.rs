@@ -154,6 +154,15 @@ fn env_u32(name: &str) -> Option<u32> {
         .filter(|&value| value > 0)
 }
 
+/// 函数内循环 OSR 的编译产物（按 `(循环头 PC, 入口栈深)` 索引）。
+#[derive(Clone, Debug)]
+pub enum OsrVariant {
+    /// 已编译的 OSR 入口（以循环头为入口，局部槽与入口栈槽由宿主预填）。
+    Compiled(Arc<CompiledFunction>),
+    /// 该循环头无法编译；后续不再重试，留在解释器执行。
+    Unsupported,
+}
+
 /// 单个函数的 JIT 状态与热点计数。
 ///
 /// 字段全部使用 `Relaxed` 原子：计数只需要最终可见，状态迁移用 CAS 保证只触发一次。
@@ -170,6 +179,8 @@ pub struct JitFunction {
     /// 连续回退次数（成功原生返回清零），达到阈值后转入 `Deoptimized`。
     bail_streak: AtomicU32,
     compiled: OnceLock<Arc<CompiledFunction>>,
+    /// 函数内热循环 OSR 产物：`(循环头 PC, 入口栈深) -> OsrVariant`。
+    osr: OnceLock<std::sync::Mutex<HashMap<(u32, u32), OsrVariant>>>,
 }
 
 /// 函数 JIT 状态机：`Cold → Hot → Compiled | Unsupported`，原生入口可因
@@ -213,6 +224,7 @@ impl JitFunction {
             last_bail_pc: AtomicU32::new(0),
             bail_streak: AtomicU32::new(0),
             compiled: OnceLock::new(),
+            osr: OnceLock::new(),
         }
     }
 
@@ -365,13 +377,39 @@ impl JitFunction {
         self.state
             .store(JitFunctionState::Compiled as u8, Ordering::Release);
     }
+
+    /// 查询某个循环头的 OSR 编译状态（`None` 表示尚未尝试）。
+    #[must_use]
+    pub(crate) fn osr_variant(&self, entry_pc: usize, entry_depth: u32) -> Option<OsrVariant> {
+        let pc = u32::try_from(entry_pc).ok()?;
+        let cell = self.osr.get()?;
+        let map = cell.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&(pc, entry_depth)).cloned()
+    }
+
+    /// 记录某个循环头的 OSR 编译结果（同一循环头只保留首次结果）。
+    pub(crate) fn install_osr_variant(
+        &self,
+        entry_pc: usize,
+        entry_depth: u32,
+        variant: OsrVariant,
+    ) {
+        let Ok(pc) = u32::try_from(entry_pc) else {
+            return;
+        };
+        let cell = self
+            .osr
+            .get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let mut map = cell.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry((pc, entry_depth)).or_insert(variant);
+    }
 }
 
 /// 把函数 lowering + 编译为 native 入口（由热点升级点调用）。
 pub fn compile_function(
     func: &crate::opcode::FunctionObject,
 ) -> Result<Arc<CompiledFunction>, Unsupported> {
-    compile_function_at(func, func.entry_pc, 0, false)
+    compile_function_at(func, func.entry_pc, 0, false, false)
 }
 
 /// 从指定入口 PC 与入口操作数栈深度编译（用于循环头 OSR）。
@@ -380,8 +418,9 @@ pub fn compile_function_at(
     entry_pc: usize,
     entry_depth: u32,
     seed_locals: bool,
+    sync_return_slots: bool,
 ) -> Result<Arc<CompiledFunction>, Unsupported> {
-    let ir = lower::lower_function_at(func, entry_pc, entry_depth, seed_locals)?;
+    let ir = lower::lower_function_at(func, entry_pc, entry_depth, seed_locals, sync_return_slots)?;
     let ir = Arc::new(ir);
     match codegen::compile_ir(Arc::clone(&ir)) {
         Ok(compiled) => Ok(Arc::new(compiled)),
@@ -418,6 +457,9 @@ pub struct JitScratch {
     pub frame_stride: usize,
     /// 本次 native 调用使用的统一操作数栈跨度。
     pub stack_stride: usize,
+    /// 函数内 OSR 根帧中未被 native IR 引用、因而未预填的局部槽下标。
+    /// 回退物化时跳过这些槽位，保留解释器帧里原有的（堆）值。
+    pub(crate) osr_preserved: Vec<u32>,
 }
 
 /// 单个 `Vm` 的 JIT 运行期状态与统计。
@@ -471,6 +513,9 @@ pub struct JitVmState {
     pub script_jit_hot: bool,
     /// 每个 native 帧的有效模块全局环境（下标 = 帧深度）。
     pub(crate) frame_envs: Vec<Option<Arc<crate::opcode::ModuleGlobalEnv>>>,
+    /// 函数内 OSR 待尝试目标：采样变热并完成入口编译后设置，在下一个
+    /// 轻量函数循环回跳点被消费（只对当前调用帧生效）。
+    pub(crate) func_osr_pending: Option<Arc<crate::opcode::FunctionObject>>,
     /// 常驻 native 调用上下文：避免每次进入 JIT 都重建并零初始化；
     /// 只有 scratch/IC 缓冲重新分配时才刷新其指针字段。
     pub(crate) ctx: values::JitCtx,
@@ -520,6 +565,7 @@ impl JitVmState {
             script_jit_attempted: false,
             script_jit_hot: false,
             frame_envs: Vec::new(),
+            func_osr_pending: None,
             ctx: values::JitCtx::zeroed(),
             ctx_ready: false,
             last_target: None,

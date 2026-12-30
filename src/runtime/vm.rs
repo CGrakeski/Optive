@@ -158,6 +158,8 @@ enum JitRootEntry {
     SelfRec,
     /// 解释器 `call_value` 进入重函数。
     Heavy,
+    /// 轻量函数热循环的栈上替换（根帧即解释器当前活跃轻量帧）。
+    Osr,
 }
 
 /// 重函数 JIT 顶层调用结果。
@@ -443,6 +445,8 @@ struct UserCallFrame {
     pushed_func_stack: bool,
     /// 本帧是否压了 `locals_stack` / `name_to_slot`（轻量叶调用为 false）。
     pushed_name_frame: bool,
+    /// 重函数帧的局部变量帧在 `locals_stack` 中的下标（轻量帧为 0）。
+    locals_base: usize,
     /// 进入本帧前的轻量深度；重函数会把 `lw_depth` 置 0，返回时恢复。
     saved_lw_depth: usize,
     saved_lw_base: usize,
@@ -1798,6 +1802,7 @@ impl Vm {
         self.jit.script_jit = None;
         self.jit.script_jit_attempted = false;
         self.jit.script_jit_hot = false;
+        self.jit.func_osr_pending = None;
         self.pc = 0;
         // REPL 多次 load：热 Store 可能只写平行槽；重建表前刷入 SharedMap，
         // 否则下一行读到 NewVar 的 none（如 `acc = acc + 5`）。
@@ -1833,6 +1838,7 @@ impl Vm {
         self.lw_entry_pc = 0;
         self.lw_frame_slots = 0;
         self.pending_ret = None;
+        self.jit.func_osr_pending = None;
         self.hot_failed = false;
         self.hot_error = None;
         self.local_fn_hot.clear();
@@ -2108,7 +2114,8 @@ mod python_layout_guards {
         // 与 top-bail 字段、`deopts` 计数），有意为之。
         // 3128 → 3176：`with_timeout` 作用域栈 `main_timeouts` 与热循环超时标记
         // `pending_timeout`（R05 方案 A），有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 3176);
+        // 3176 → 3192：函数内循环 OSR 的 `func_osr_pending` 与 scratch 保留槽表，有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 3192);
     }
 }
 

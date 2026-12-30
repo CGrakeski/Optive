@@ -382,6 +382,7 @@ impl Vm {
                 func: func.clone(),
                 pushed_func_stack: true,
                 pushed_name_frame: true,
+                locals_base: self.locals_stack.len().saturating_sub(1),
                 saved_lw_depth,
                 saved_lw_base,
                 saved_caps,

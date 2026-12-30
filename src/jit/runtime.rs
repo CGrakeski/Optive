@@ -96,51 +96,70 @@ pub unsafe extern "C" fn jit_rt_safepoint(ctx: *mut JitCtx, work: u64) -> u64 {
 
 /// 读取全局槽/名字绑定并转成内联 `JitVal`；不可内联或出错时返回 `JIT_BAIL`
 /// （由解释器在该字节码 PC 重新执行以给出精确语义/错误）。
-/// `site` 为调用点编号，宿主按全局访问纪元维护单值内联缓存。
+/// `frame` 为当前 native 帧下标，`site` 为调用点编号，宿主按全局访问纪元维护
+/// 单值内联缓存。
 ///
 /// # Safety
 /// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
-pub unsafe extern "C" fn jit_rt_load_global(ctx: *mut JitCtx, site: u64, idx: u64) -> u64 {
+pub unsafe extern "C" fn jit_rt_load_global(
+    ctx: *mut JitCtx,
+    frame: u64,
+    site: u64,
+    idx: u64,
+) -> u64 {
     let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
         return JIT_BAIL;
     };
-    if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
+    if ctx_ref.vm.is_null() {
         return JIT_BAIL;
     }
-    let (Ok(site), Ok(idx)) = (usize::try_from(site), usize::try_from(idx)) else {
+    let (Ok(frame), Ok(site), Ok(idx)) = (
+        usize::try_from(frame),
+        usize::try_from(site),
+        usize::try_from(idx),
+    ) else {
         return JIT_BAIL;
     };
     // SAFETY: 同 [`jit_rt_binary`]。
     let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
-    vm.jit_load_global_ic(ctx, site, idx).unwrap_or(JIT_BAIL)
+    vm.jit_load_global_ic(ctx, frame, site, idx)
+        .unwrap_or(JIT_BAIL)
 }
 
 /// 写入全局槽/名字绑定（值必须是内联 `JitVal`）；返回 0 成功，1 回退。
 ///
 /// # Safety
 /// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
-pub unsafe extern "C" fn jit_rt_store_global(ctx: *mut JitCtx, idx: u64, val: u64) -> u64 {
+pub unsafe extern "C" fn jit_rt_store_global(
+    ctx: *mut JitCtx,
+    frame: u64,
+    idx: u64,
+    val: u64,
+) -> u64 {
     let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
         return 1;
     };
-    if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
+    if ctx_ref.vm.is_null() {
         return 1;
     }
-    let Ok(idx) = usize::try_from(idx) else {
+    let (Ok(frame), Ok(idx)) = (usize::try_from(frame), usize::try_from(idx)) else {
         return 1;
     };
     // SAFETY: 同 [`jit_rt_binary`]。
     let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
-    u64::from(!vm.jit_store_global(ctx, idx, val))
+    u64::from(!vm.jit_store_global(ctx, frame, idx, val))
 }
 
 /// 解析 `CallGlobal` 调用点并更新 IC 槽；成功返回稳定存储的
 /// [`super::values::JitCallTarget`] 指针，失败返回 0（调用点回退解释器）。
 ///
+/// `frame` 为调用方 native 帧下标，被调帧环境记录在 `frame + 1`。
+///
 /// # Safety
 /// `ctx` 必须是宿主在本次 JIT 调用期间提供的有效 `JitCtx` 指针。
 pub unsafe extern "C" fn jit_rt_resolve_call(
     ctx: *mut JitCtx,
+    frame: u64,
     site: u64,
     global_idx: u64,
     argc: u64,
@@ -148,10 +167,11 @@ pub unsafe extern "C" fn jit_rt_resolve_call(
     let Some(ctx_ref) = (unsafe { ctx.as_ref() }) else {
         return 0;
     };
-    if ctx_ref.vm.is_null() || ctx_ref.depth == 0 {
+    if ctx_ref.vm.is_null() {
         return 0;
     }
-    let (Ok(site), Ok(global_idx), Ok(argc)) = (
+    let (Ok(frame), Ok(site), Ok(global_idx), Ok(argc)) = (
+        usize::try_from(frame),
         usize::try_from(site),
         usize::try_from(global_idx),
         usize::try_from(argc),
@@ -160,5 +180,5 @@ pub unsafe extern "C" fn jit_rt_resolve_call(
     };
     // SAFETY: 同 [`jit_rt_binary`]。
     let vm = unsafe { &mut *(ctx_ref.vm as *mut Vm) };
-    vm.jit_resolve_call_global(ctx, site, global_idx, argc)
+    vm.jit_resolve_call_global(ctx, frame, site, global_idx, argc)
 }
