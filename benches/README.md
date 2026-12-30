@@ -2,6 +2,11 @@
 
 Criterion harness: `cargo bench --bench optive`.
 
+慢用例（`channel_ping_20000`、`parallel_primes_*`、`primes_to_100001`、`token_macros` 等）
+显式使用 `SamplingMode::Flat`，其余默认组为 20 样本 / 5s；`benches/language_compare.rs`
+统一 20 样本 / 6s / Flat。这样长耗时用例不会触发 Criterion 的
+“Unable to complete N samples” 警告，置信区间也更稳定。
+
 Tracked kernels: `fib(30)` / `fib(35)`, empty loop, arithmetic loop, function-call loop,
 parse-only, compile+run simple, nested loop (vm-only), sequential primes,
 token macros, channel ping-pong, parallel primes.
@@ -16,7 +21,7 @@ token macros, channel ping-pong, parallel primes.
 - `token_macros` 组：`macro_call(1000 calls)`、`const_macro compile (15 expansions)`、`quote+bind (3 expansions)`。
 
 - `function_call_loop(50_000)`：`id(n+1)` 浅调用。
-- `channel_ping_20000`：`workers=1` / `workers=4`，容量 1 的 Channel 乒乓（调度税，不是算术）。
+- `channel_ping_20000`：`workers=1` / `workers=4`，容量 1 的 Channel 乒乓（调度税，不是算术）。乒乓是单临界路径延迟基准，M:N 下已通过「同步挂起表 + 通知者本地认领宽限期」消除跨线程空转与任务在多 helper 间随机迁移；当前 release 参考值 `workers=1` ≈ 67 ms、`workers=4` ≈ 74 ms（约 1.1×，不再是 1.5×）。
 - `parallel_primes_to_10001`：小核，固定 8 个 `go` 切块，每次迭代新建 VM。测启动税，**不要**用来谈加速比。
 - `parallel_primes_to_50001`：与文档第 2.1–2.3 节同核（`[2, 50001]`、固定 8 个 `go`，OS worker = 1/2/4/8）。每次迭代新建 VM / 线程池，测启动税；8 worker 可以慢于 4。
 - `primes_to_100001`：公平加速比。

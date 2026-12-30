@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, SamplingMode, black_box, criterion_group, criterion_main};
 use optive::run_source;
 use optive::run_source_in_vm;
 use optive::vm::Vm;
@@ -414,6 +414,7 @@ fn bench_fib_vm_only(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("fib(30)_vm_only");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
     group.bench_function("reused_vm", |b| {
         b.iter(|| {
             vm.reset_execution();
@@ -457,6 +458,7 @@ fn bench_nested_loop_vm_only(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("nested_loop(100x100x100)_vm_only");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
     group.bench_function("reused_vm", |b| {
         b.iter(|| {
             vm.reset_execution();
@@ -471,6 +473,7 @@ fn bench_nested_loop_vm_only(c: &mut Criterion) {
 fn bench_primes_seq(c: &mut Criterion) {
     let mut group = c.benchmark_group("primes_seq(2..50001)");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
 
     group.bench_function("fresh_vm", |b| {
         b.iter(|| {
@@ -503,6 +506,7 @@ fn bench_primes_seq(c: &mut Criterion) {
 fn bench_token_macros(c: &mut Criterion) {
     let mut group = c.benchmark_group("token_macros");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
 
     group.bench_function("macro_call(1000 calls)", |b| {
         b.iter(|| {
@@ -531,7 +535,11 @@ fn bench_token_macros(c: &mut Criterion) {
 
 fn bench_channel_ping(c: &mut Criterion) {
     let mut group = c.benchmark_group("channel_ping_20000");
-    group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
+    // 乒乓是单临界路径（调度税），每次 ~60–110ms：用 Flat 采样 + 20 样本收敛置信区间。
+    group.sample_size(20);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(8));
     for w in [1usize, 4] {
         group.bench_with_input(
             BenchmarkId::from_parameter(format!("workers={w}")),
@@ -562,6 +570,7 @@ fn bench_parallel_primes_50001(c: &mut Criterion) {
 
     let mut group = c.benchmark_group("parallel_primes_to_50001");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
     group.warm_up_time(Duration::from_secs(2));
     group.measurement_time(Duration::from_secs(8));
     for w in [1usize, 2, 4, 8] {
@@ -580,6 +589,7 @@ fn bench_parallel_primes(c: &mut Criterion) {
     let src = parallel_primes_chunked_src(10_001);
     let mut group = c.benchmark_group("parallel_primes_to_10001");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
     group.bench_function("workers=1", |b| b.iter(|| run_primes(1, &src)));
     group.bench_function("workers=4", |b| b.iter(|| run_primes(4, &src)));
     group.finish();
@@ -589,6 +599,7 @@ fn bench_parallel_primes(c: &mut Criterion) {
 fn bench_primes_speedup(c: &mut Criterion) {
     let mut group = c.benchmark_group("primes_to_100001");
     group.sample_size(10);
+    group.sampling_mode(SamplingMode::Flat);
     group.warm_up_time(Duration::from_secs(2));
     group.measurement_time(Duration::from_secs(12));
 
@@ -604,8 +615,13 @@ fn bench_primes_speedup(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(
-    benches,
+criterion_group! {
+    name = benches;
+    config = Criterion::default()
+        .sample_size(20)
+        .warm_up_time(Duration::from_secs(1))
+        .measurement_time(Duration::from_secs(5));
+    targets =
     bench_fib,
     bench_fib_vm_only,
     bench_empty_loop,
@@ -623,5 +639,5 @@ criterion_group!(
     bench_parallel_primes,
     bench_parallel_primes_50001,
     bench_primes_speedup
-);
+}
 criterion_main!(benches);

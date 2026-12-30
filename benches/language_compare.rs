@@ -3,7 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+use criterion::{
+    BenchmarkGroup, Criterion, SamplingMode, black_box, criterion_group, criterion_main,
+};
 use optive::vm::Vm;
 
 const CASES: &[(&str, &str, &str)] = &[
@@ -150,7 +152,12 @@ caught
     ),
 ];
 
-fn bench_case(c: &mut Criterion, name: &str, source: &str, expected: &str) {
+fn bench_case(
+    group: &mut BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    name: &str,
+    source: &str,
+    expected: &str,
+) {
     let program = optive::compile(source).expect("benchmark source must compile");
     let mut vm = Vm::with_workers(1);
     vm.source_file = "<language-compare>".into();
@@ -161,7 +168,7 @@ fn bench_case(c: &mut Criterion, name: &str, source: &str, expected: &str) {
     let warm = vm.run().expect("benchmark warmup must run");
     assert_eq!(warm.display_string(), expected, "wrong result for {name}");
 
-    c.bench_function(&format!("language_compare/{name}"), |b| {
+    group.bench_function(name, |b| {
         b.iter(|| {
             vm.reset_script_bindings();
             black_box(vm.run().expect("benchmark iteration must run"));
@@ -170,9 +177,12 @@ fn bench_case(c: &mut Criterion, name: &str, source: &str, expected: &str) {
 }
 
 fn language_compare(c: &mut Criterion) {
+    let mut group = c.benchmark_group("language_compare");
+    group.sampling_mode(SamplingMode::Flat);
     for &(name, source, expected) in CASES {
-        bench_case(c, name, source, expected);
+        bench_case(&mut group, name, source, expected);
     }
+    group.finish();
 }
 
 fn lifecycle(c: &mut Criterion) {
@@ -182,11 +192,13 @@ let values = [square(x) for (x in std.math.range(1000))]
 len(values)
 "#;
 
-    c.bench_function("lifecycle/compile_medium", |b| {
+    let mut group = c.benchmark_group("lifecycle");
+    group.sampling_mode(SamplingMode::Flat);
+    group.bench_function("compile_medium", |b| {
         b.iter(|| black_box(optive::compile(black_box(SOURCE)).expect("source must compile")));
     });
 
-    c.bench_function("lifecycle/fresh_vm_compile_run", |b| {
+    group.bench_function("fresh_vm_compile_run", |b| {
         b.iter(|| {
             let mut vm = Vm::with_workers(1);
             vm.source_file = "<lifecycle>".into();
@@ -196,6 +208,7 @@ len(values)
             black_box(vm.run().expect("program must run"))
         });
     });
+    group.finish();
 }
 
 criterion_group! {
@@ -203,7 +216,7 @@ criterion_group! {
     config = Criterion::default()
         .sample_size(20)
         .warm_up_time(Duration::from_secs(1))
-        .measurement_time(Duration::from_secs(3));
+        .measurement_time(Duration::from_secs(6));
     targets = language_compare, lifecycle
 }
 criterion_main!(benches);
