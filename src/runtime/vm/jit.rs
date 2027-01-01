@@ -1058,9 +1058,7 @@ impl Vm {
         {
             return None;
         }
-        let Some(args) = self.jit_collect_arg_vals_from_stack(argc) else {
-            return None;
-        };
+        let args = self.jit_collect_arg_vals_from_stack(argc)?;
         let base = self.lw_depth.max(self.user_call_frames.len());
         let max_frames = self.cached_max_depth - base;
         if !self.jit_prepare_scratch(compiled, argc, max_frames) {
@@ -1144,9 +1142,7 @@ impl Vm {
         if argc != compiled.param_count || self.lw_depth >= self.cached_max_depth {
             return None;
         }
-        let Some(args) = self.jit_collect_arg_vals_from_stack(argc) else {
-            return None;
-        };
+        let args = self.jit_collect_arg_vals_from_stack(argc)?;
         let max_frames = self.cached_max_depth - self.lw_depth;
         if !self.jit_prepare_scratch(compiled, argc, max_frames) {
             return None;

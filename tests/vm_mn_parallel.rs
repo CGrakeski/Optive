@@ -486,3 +486,167 @@ wg.wait()
         "2 workers should overlap CPU tasks (2w < 0.75× 1w): 1w={best1:?} 2w={best2:?}"
     );
 }
+
+fn assert_bool_workers(workers: usize, source: &str) {
+    match run_workers(workers, source) {
+        Value::Bool(true) => {}
+        other => panic!("expected true, got {}; source: {source}", other.display_string()),
+    }
+}
+
+#[test]
+fn mn_select_recv_await_sleep_else_and_send() {
+    // sleep 超时分支：无发送者时短的 sleep 分支胜出。
+    assert_num_workers(
+        4,
+        r#"
+let ch = Channel()
+select {
+  case ch.recv() as _ { 1 }
+  case std.time.sleep(0.03) as _ { 2 }
+}
+"#,
+        "2",
+    );
+    // recv 分支：后台任务稍后发送。
+    assert_num_workers(
+        4,
+        r#"
+let ch = Channel()
+go do {
+  std.time.sleep(0.02)
+  ch.send(11)
+}
+select {
+  case ch.recv() as v { v }
+  case std.time.sleep(2.0) as _ { -1 }
+}
+"#,
+        "11",
+    );
+    // await 分支。
+    assert_num_workers(
+        4,
+        r#"
+let t = go do {
+  std.time.sleep(0.02)
+  return 7
+}
+select {
+  case await t as r { r }
+  case std.time.sleep(2.0) as _ { -1 }
+}
+"#,
+        "7",
+    );
+    // 没有就绪事件走 else。
+    assert_num_workers(
+        4,
+        r#"
+let ch = Channel()
+select {
+  case ch.recv() as _ { 1 }
+  else { 9 }
+}
+"#,
+        "9",
+    );
+    // send 分支：接收方已阻塞在 recv 上。
+    assert_num_workers(
+        4,
+        r#"
+let ch = Channel()
+let ready = Channel(1)
+let out = Channel(1)
+go do {
+  ready.send(1)
+  let v = ch.recv()
+  out.send(v)
+}
+ready.recv()
+select {
+  case ch.send(23) as _ { 0 }
+  case std.time.sleep(2.0) as _ { -1 }
+}
+out.recv()
+"#,
+        "23",
+    );
+}
+
+#[test]
+fn mn_select_multi_ready_fairness() {
+    assert_bool_workers(
+        4,
+        r#"
+let a = Channel(1)
+let b = Channel(1)
+a.send(1)
+b.send(1)
+var ca = 0
+var cb = 0
+loop (200) {
+  select {
+    case a.recv() as _ {
+      ca = ca + 1
+      a.send(1)
+    }
+    case b.recv() as _ {
+      cb = cb + 1
+      b.send(1)
+    }
+  }
+}
+ca + cb == 200 and ca >= 40 and cb >= 40
+"#,
+    );
+}
+
+#[test]
+fn mn_channel_recv_send_timeout() {
+    assert_num_workers(
+        4,
+        r#"
+let ch = Channel(1)
+ch.send(1)
+var timed = false
+try {
+  ch.send_timeout(2, 0.03)
+} catch (e: TimeoutError) {
+  timed = true
+}
+let first = ch.recv()
+go do {
+  std.time.sleep(0.02)
+  ch.send(5)
+}
+let second = ch.recv_timeout(2.0)
+if (timed and first == 1 and second == 5) { 1 } else { 0 }
+"#,
+        "1",
+    );
+}
+
+#[test]
+fn mn_with_timeout_cancels_children() {
+    assert_num_workers(
+        4,
+        r#"
+var child = none
+var owner_kind = "none"
+try {
+  with (std.async.with_timeout(0.05)) {
+    child = go do {
+      std.time.sleep(5.0)
+      return 1
+    }
+    await child
+  }
+} catch (e) {
+  owner_kind = type(e)
+}
+if (owner_kind == "TimeoutError" and child.cancelled()) { 1 } else { 0 }
+"#,
+        "1",
+    );
+}

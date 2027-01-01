@@ -1345,7 +1345,8 @@ impl Vm {
                 self.tick_budget();
                 if self.pending_timeout {
                     self.pending_timeout = false;
-                    self.set_hot_error(RuntimeError::cancelled("timeout"));
+                    let e = self.timeout_failure();
+                    self.set_hot_error(e);
                     return HotFlow::Fail;
                 }
                 if self.jit.script_jit_hot && !self.jit.script_jit_attempted {
@@ -1830,10 +1831,11 @@ impl Vm {
         if idx < self.script_globals.len() {
             self.script_globals[idx] = num.clone();
         }
-        self.sync_local_fn_hot(idx, &num);
+        // 先写 SharedMap 再递增 `global_write_seq`（见 `store_script_global_top`）。
         if !self.globals.set_inplace(name.as_str(), num.clone()) {
-            self.globals.insert(name, num);
+            self.globals.insert(name, num.clone());
         }
+        self.sync_local_fn_hot(idx, &num);
         HotFlow::Cont
     }
 

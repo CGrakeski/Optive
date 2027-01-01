@@ -81,7 +81,7 @@ impl Vm {
                         self.tick_budget();
                         if self.pending_timeout {
                             self.pending_timeout = false;
-                            let e = RuntimeError::cancelled("timeout");
+                            let e = self.timeout_failure();
                             if self.handle_or_promote_error(&e)? {
                                 continue 'outer;
                             }
@@ -129,7 +129,7 @@ impl Vm {
                         self.tick_budget();
                         if self.pending_timeout {
                             self.pending_timeout = false;
-                            let e = RuntimeError::cancelled("timeout");
+                            let e = self.timeout_failure();
                             if self.handle_or_promote_error(&e)? {
                                 continue 'outer;
                             }
@@ -1687,10 +1687,13 @@ impl Vm {
                 let outcome = inner.borrow_mut().try_recv();
                 match outcome {
                     Some(Some(v)) => {
+                        // M:N 下阻塞的发送方挂在 sync_parked，需广播状态变化唤醒。
+                        self.mn.notify_all();
                         self.push_value(v);
                         self.push_value(Value::Bool(true));
                     }
                     Some(None) => {
+                        self.mn.notify_all();
                         self.push_value(Value::None);
                         self.push_value(Value::Bool(true));
                     }
@@ -1708,6 +1711,7 @@ impl Vm {
                 let outcome = inner.borrow_mut().try_send(val);
                 match outcome {
                     Some(Ok(())) => {
+                        self.mn.notify_all();
                         self.push_value(Value::None);
                         self.push_value(Value::Bool(true));
                     }

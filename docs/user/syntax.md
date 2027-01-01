@@ -90,6 +90,8 @@ print(p.x + p.y)  // 7
 - 不同数值表示仍按精确值相等：`1 == 1/1`、`1/2 == 2/4`、`0x10u64 == 16u64` 都为 `true`；`bool` 不与数值互相转换（`true == 1`、`false == 0` 都为 `false`）；
 - 排序 `<`、`<=`、`>`、`>=` 仍要求可比较类型：数值之间或文本之间可比较，跨类型（如 `1 < "1"`、`1 <= true`、`none < 1`）抛 `TypeError`；
 - `in`、`unique` 以及集合、字典键按值比较并区分类型，可处理混合类型容器：`"a" in [1, "a"]` 为 `true`、`1 in [true, "1"]` 为 `false`、`unique([1, "1", true, 1, none, none])` 得到 `[1, "1", true, none]`、`{1, "1", true}` 有 3 个元素；
+- `dict` 保证插入顺序：`keys()`/`values()`/`items()` 与 `for` 遍历严格按插入序；覆盖已有键不改变位置，删除后重新插入排到末尾。`set` 不保证遍历顺序；
+- `set` 的集合代数：方法 `union`/`intersection`/`difference`/`symmetric_difference`、`issubset`/`issuperset`、`update`/`intersection_update`/`difference_update`/`symmetric_difference_update`/`clear`、`discard` 接受任意可迭代对象；运算符 `|`（并）、`&`（交）、`-`（差）、`^`（对称差）要求两侧都是 `set`，否则抛 `TypeError`；`dict` 方法 `remove(k)`（缺失抛 `KeyError`）、`discard(k)`、`update(other)`、`clear()`、`copy()`；
 - `is` 与 `is not` 仍是身份/同一性比较（`let a = [1]; a is a` 为 `true`，两个内容相同的不同列表 `is` 为 `false`）；
 - `struct` 默认按身份相等，可通过 `__eq__` 自定义相等；`variant` 按结构与 payload 相等，payload 都是可哈希值时可作为集合元素或字典键。普通 `struct` 实例不可哈希，`variant` 的 payload 含可变容器或函数等不可哈希值时也不能作为集合元素/字典键。
 
@@ -187,8 +189,9 @@ print(6 | 3)                      // 7：`|` 是位或
 ## 速查与常见误区
 
 - 没有 `+=`、`-=` 等复合赋值：写 `count = count + 1`；语句以换行或块分隔，**没有分号**（`;` 会报词法错误）。
+- 迭代器组合子主入口是 `std.iter.*`（如 `std.iter.zip` / `flat_map` / `accumulate` / `pairwise` / `zip_longest`）；`std.functional.zip` 保留为兼容别名，新代码请用 `std.iter.zip`。`deque` / `heap` / 集合代数 / `T.(x)` 转换速查见[容器类型对照表](containers.md)，并发与超时写法见[并发模式与超时选型](concurrency-patterns.md)。
 - `^` 是整数的按位异或，不是乘方；乘方用 `**`（`2 ** 10` 为 `1024`）。`//` 与 `/* ... */` 是注释，不是整除。
-- `len(x)` 与 `std.text.trim` 等 `std.text.*` 是函数；列表常用方法 `.append()` / `.extend()` / `.pop()`，字典常用 `.get()` / `.set()` / `.keys()` / `.values()` / `.items()`。
+- `len(x)` 与 `std.text.trim` 等 `std.text.*` 是函数；列表常用方法 `.append()` / `.extend()` / `.pop()`，字典常用 `.get()` / `.set()` / `.keys()` / `.values()` / `.items()` / `.remove()` / `.discard()` / `.update()` / `.copy()`，集合常用 `.add()` / `.remove()` / `.discard()` / `.union()` / `.intersection()` / `.difference()` / `.symmetric_difference()`。
 - `std.os.args()` 的前两项是解释器/可执行文件路径与入口标识（脚本路径、`-c` 的 `<string>` 或 `bundle:<包>:<模块>`），脚本参数从下标 `2` 开始，常用 `let args = std.os.args()[2:]`。
 - `--sandbox=DIR` 不改变进程工作目录：脚本里的相对路径仍按 cwd 解析，只有落在沙箱目录内的路径才被允许。例如 `Optive --sandbox=./work app.tive` 中写文件应使用 `work/out.txt`（或沙箱内绝对路径），写 `out.txt` 会因落到 cwd 而被拒绝。
 

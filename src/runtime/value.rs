@@ -130,6 +130,32 @@ pub enum IteratorKind {
         sources: Vec<Shared<IteratorState>>,
         current: usize,
     },
+    /// `std.iter.accumulate`：逐步累积；`func` 为 `None` 时使用加法。
+    Accumulate {
+        func: Option<Arc<FunctionObject>>,
+        source: Shared<IteratorState>,
+        /// 尚未产出过的 `initial`；产出一次后清空。
+        initial: Option<Value>,
+        /// 最近一次累积值；首个元素到来前为 `None`。
+        acc: Option<Value>,
+    },
+    /// `std.iter.pairwise`：相邻元素二元组。
+    Pairwise {
+        source: Shared<IteratorState>,
+        prev: Option<Value>,
+    },
+    /// `std.iter.zip_longest`：最短序列耗尽后以 `fill` 补齐，全部耗尽即结束。
+    ZipLongest {
+        children: Vec<Shared<IteratorState>>,
+        fill: Value,
+        done: Vec<bool>,
+    },
+    /// `std.iter.flat_map`：映射后展平一层。
+    FlatMap {
+        func: Arc<FunctionObject>,
+        source: Shared<IteratorState>,
+        inner: Option<Shared<IteratorState>>,
+    },
     /// 用户类型迭代器协议：对 `obj` 反复调用 `__next__`；耗尽时抛 `StopIteration`。
     User {
         obj: Value,
@@ -187,6 +213,62 @@ pub struct SetMap {
     order: Vec<ValueKey>,
 }
 
+/// `deque`：双端队列（可选 `maxlen`，满时从另一端自动弹出）。
+#[derive(Clone, Default)]
+pub struct DequeInner {
+    pub items: VecDeque<Value>,
+    pub maxlen: Option<usize>,
+}
+
+/// 缓存的优先级键：数值按精确有理数比较，其余按显示串比较（与 `sorted(key=)` 同义）。
+#[derive(Clone)]
+pub struct HeapPriority {
+    numeric: Option<num_rational::BigRational>,
+    text: String,
+}
+
+impl HeapPriority {
+    #[must_use]
+    pub fn of(value: &Value) -> Self {
+        match value {
+            Value::Num(n) => Self {
+                numeric: Some(n.to_rational()),
+                text: n.to_string(),
+            },
+            other => Self {
+                numeric: None,
+                text: other.print_string(),
+            },
+        }
+    }
+
+    #[must_use]
+    pub fn cmp_priority(&self, other: &Self) -> std::cmp::Ordering {
+        match (&self.numeric, &other.numeric) {
+            (Some(a), Some(b)) => a.cmp(b),
+            _ => self.text.cmp(&other.text),
+        }
+    }
+}
+
+/// `heap` 条目：优先级 key 在 push/构造时求值一次并随元素缓存。
+#[derive(Clone)]
+pub struct HeapEntry {
+    pub priority: HeapPriority,
+    /// 插入序号：key 相等时按 FIFO 稳定弹出。
+    pub seq: u64,
+    pub value: Value,
+}
+
+/// `heap`：带缓存优先级的最小堆（`reverse` 时最大堆）。
+#[derive(Clone, Default)]
+pub struct HeapInner {
+    pub entries: Vec<HeapEntry>,
+    pub key: Option<Value>,
+    pub reverse: bool,
+    pub next_seq: u64,
+}
+
 #[derive(Clone)]
 pub enum TaskState {
     Pending {
@@ -207,8 +289,6 @@ pub struct TaskInner {
     pub task_group: Option<Shared<SyncInner>>,
     /// 从调用方继承的 `with_timeout` 作用域（若有）；随任务迁移。
     pub timeouts: Vec<Arc<TimeoutScope>>,
-    /// 已向本任务投递过超时取消的作用域 id（每纤程只投递一次，清理代码可继续）。
-    pub delivered_timeouts: Vec<u64>,
     /// 协作式取消请求；在 await / sleep / 调度入口等检查点生效。
     pub cancelled: bool,
     /// Shared with flag values; no GC-managed references.
@@ -223,13 +303,19 @@ pub struct TaskInner {
 
 /// 一次 `with (std.async.with_timeout(sec))` 进入所创建的作用域。
 ///
-/// 作用域由当前纤程（主纤程或任务）的栈持有；`fired` 保证一次进入只投递
-/// 一次 `Cancelled("timeout")`，之后同一作用域内的清理代码仍可继续执行。
+/// 作用域由进入它的纤程（主纤程或任务）的栈持有；`owner` 记录进入者键
+/// （主纤程为 0，任务为 `TaskInner` 地址）。到期后：
+/// - 拥有者纤程在作用域内的每个可取消/阻塞点都立即抛 `TimeoutError`；
+/// - 作用域内创建并继承该作用域的子任务被取消，收到 `Cancelled`；
+/// - `fired` 保证子任务只被级联取消一次。
+///
 /// `active` 在 `__exit__` 时清零，子任务不再受已退出作用域的截止时间约束。
 pub struct TimeoutScope {
-    /// 进程内唯一 id，用于记录「当前纤程已投递」。
+    /// 进程内唯一 id。
     pub id: u64,
     pub deadline: std::time::Instant,
+    /// 进入该作用域的纤程键（主纤程为 0）。
+    pub owner: usize,
     fired: std::sync::atomic::AtomicBool,
     active: std::sync::atomic::AtomicBool,
     /// 作用域内创建的子任务（弱引用，避免任务与作用域形成引用环）。
@@ -353,6 +439,10 @@ pub enum Value {
     Dict(Shared<DictMap>),
     /// 可哈希值的有序集合。空集展示为 `{,}`（`{}` 仍是空字典）。
     Set(Shared<SetMap>),
+    /// 双端队列（可选 maxlen）。
+    Deque(Shared<DequeInner>),
+    /// 优先队列（默认最小堆）。
+    Heap(Shared<HeapInner>),
     Frozen(Arc<FrozenValue>),
     /// 不可变定长序列。空元组为 `()`。
     Tuple(Arc<[Self]>),

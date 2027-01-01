@@ -322,7 +322,6 @@ impl Vm {
             sync_wait_resume: None,
             native_wait_deadline: None,
             main_timeouts: Vec::new(),
-            main_delivered_timeouts: Vec::new(),
             pending_timeout: false,
             task_ctx: None,
             in_ffi_callback: false,
@@ -415,7 +414,15 @@ impl Vm {
             return Ok(());
         }
         // A parked timer is future work, not deadlock. Do not repeatedly run sleeping fibers.
-        if let Some(until) = self.mn.next_sleep_deadline() {
+        // 纤程自己的等待截止时间（*_timeout 等待）同样需要定时唤醒，不能当作死锁。
+        let own_until = self.sync_wait_deadline();
+        let next_timer = match (self.mn.next_sleep_deadline(), own_until) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        if let Some(until) = next_timer {
             self.fail_if_host_cancelled()?;
             self.poll_gc_safepoint();
             let wake = self
@@ -938,7 +945,18 @@ impl Vm {
         let key = Self::task_ptr_key(&ctx.task);
         let fiber = self.capture_fiber(&ctx);
         let mut sleep_until = match fiber.sync_wait_resume {
-            Some(SyncWaitResume::Sleep { until }) => Some(until),
+            Some(
+                SyncWaitResume::Sleep { until }
+                | SyncWaitResume::ChannelRecvTimeout { until }
+                | SyncWaitResume::ChannelSendTimeout { until, .. }
+                | SyncWaitResume::SemaphoreTimeout { until }
+                | SyncWaitResume::Cond {
+                    until: Some(until), ..
+                }
+                | SyncWaitResume::Barrier {
+                    until: Some(until), ..
+                },
+            ) => Some(until),
             _ => None,
         };
         // 任务 sleep 的定时器也须在最近的超时截止点唤醒，才能及时投递取消。
@@ -974,6 +992,11 @@ impl Vm {
                 self.enqueue_task(task);
             }
             return Ok(InterpreterResult::Suspended);
+        }
+        if !self.mn_parallel && sync_epoch != u64::MAX {
+            // M:1 任务同步等待：走协作重入队轮询（与无限等待一致），
+            // 否则只挂定时器会被 notify_all 漏唤醒且直到截止才重查条件。
+            sleep_until = None;
         }
         {
             let mut inner = task.borrow_mut();
@@ -1527,6 +1550,23 @@ impl Vm {
         }
     }
 
+    /// 把超时秒参数（num，浮点/整数）转成绝对截止时刻；负数视作 0，超大值钳到安全上界。
+    fn deadline_from_secs_arg(v: &Value) -> Result<std::time::Instant> {
+        let secs = match v {
+            Value::Num(n) => n.to_f64_checked()?,
+            _ => return Err(RuntimeError::type_err("timeout expects num seconds")),
+        };
+        if !secs.is_finite() {
+            return Err(RuntimeError::type_err(
+                "timeout expects a finite number of seconds",
+            ));
+        }
+        let secs = secs.clamp(0.0, crate::concurrency::MAX_TIMEOUT_SECS);
+        let dur = std::time::Duration::from_secs_f64(secs);
+        let now = std::time::Instant::now();
+        Ok(now.checked_add(dur).unwrap_or(now))
+    }
+
     pub(crate) fn channel_recv(&mut self, ch: &Shared<ChannelInner>) -> Result<Value> {
         loop {
             let epoch = self.mn.state_epoch();
@@ -1546,6 +1586,120 @@ impl Vm {
                     if self.block_suspend {
                         return Ok(Value::None);
                     }
+                }
+            }
+        }
+    }
+
+    /// `Channel.recv_timeout(secs)`：有数据立即返回；关闭返回 none；超时抛 `TimeoutError`。
+    pub(crate) fn channel_recv_timeout(
+        &mut self,
+        ch: &Shared<ChannelInner>,
+        secs: &Value,
+    ) -> Result<Value> {
+        let until = match self.sync_wait_resume {
+            Some(SyncWaitResume::ChannelRecvTimeout { until }) => until,
+            _ => Self::deadline_from_secs_arg(secs)?,
+        };
+        loop {
+            let epoch = self.mn.state_epoch();
+            let outcome = ch.borrow_mut().try_recv();
+            match outcome {
+                Some(Some(v)) => {
+                    self.sync_wait_resume = None;
+                    self.mn.notify_all();
+                    return Ok(v);
+                }
+                Some(None) => {
+                    self.sync_wait_resume = None;
+                    return Ok(Value::None);
+                }
+                None => {
+                    if std::time::Instant::now() >= until {
+                        self.sync_wait_resume = None;
+                        return Err(RuntimeError::timeout("timeout"));
+                    }
+                    self.sync_wait_epoch = epoch;
+                    self.sync_wait_resume = Some(SyncWaitResume::ChannelRecvTimeout { until });
+                    self.wait_or_deadlock("channel recv blocked")?;
+                    if self.block_suspend {
+                        return Ok(Value::None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `Channel.send_timeout(value, secs)`：发送成功返回；关闭通道报错；超时抛 `TimeoutError`。
+    pub(crate) fn channel_send_timeout(
+        &mut self,
+        ch: &Shared<ChannelInner>,
+        value: Value,
+        secs: &Value,
+    ) -> Result<()> {
+        let (until, sent) = match self.sync_wait_resume {
+            Some(SyncWaitResume::ChannelSendTimeout { until, sent }) => (until, sent),
+            _ => (Self::deadline_from_secs_arg(secs)?, false),
+        };
+        loop {
+            if !sent {
+                let epoch = self.mn.state_epoch();
+                let outcome = {
+                    let mut inner = ch.borrow_mut();
+                    inner.try_send(value.clone())
+                };
+                match outcome {
+                    Some(Ok(())) => {
+                        self.mn.notify_all();
+                        if ch.borrow().capacity != Some(0) {
+                            self.sync_wait_resume = None;
+                            return Ok(());
+                        }
+                        // rendezvous：值已入队，等接收方取走（进入下方等待循环）。
+                    }
+                    Some(Err(())) => {
+                        self.sync_wait_resume = None;
+                        return Err(RuntimeError::msg(
+                            "ChannelClosed: cannot send on closed channel",
+                        ));
+                    }
+                    None => {
+                        if std::time::Instant::now() >= until {
+                            self.sync_wait_resume = None;
+                            return Err(RuntimeError::timeout("timeout"));
+                        }
+                        self.sync_wait_epoch = epoch;
+                        self.sync_wait_resume = Some(SyncWaitResume::ChannelSendTimeout {
+                            until,
+                            sent: false,
+                        });
+                        self.wait_or_deadlock("channel send blocked")?;
+                        if self.block_suspend {
+                            return Ok(());
+                        }
+                        continue;
+                    }
+                }
+            }
+            // rendezvous 已入队：等接收方取走（队列变空）。
+            loop {
+                if ch.borrow().queue.is_empty() {
+                    self.sync_wait_resume = None;
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= until {
+                    self.sync_wait_resume = None;
+                    return Err(RuntimeError::timeout("timeout"));
+                }
+                let epoch = self.mn.state_epoch();
+                self.sync_wait_epoch = epoch;
+                self.sync_wait_resume = Some(SyncWaitResume::ChannelSendTimeout {
+                    until,
+                    sent: true,
+                });
+                self.wait_or_deadlock("channel send blocked")?;
+                if self.block_suspend {
+                    return Ok(());
                 }
             }
         }
@@ -1657,39 +1811,32 @@ impl Vm {
         }
     }
 
-    /// 当前纤程是否已投递过该作用域的超时取消（每纤程只投递一次）。
-    pub(super) fn timeout_delivered(&self, id: u64) -> bool {
-        if let Some(ctx) = &self.task_ctx {
-            ctx.task.borrow().delivered_timeouts.contains(&id)
-        } else {
-            self.main_delivered_timeouts.contains(&id)
+    /// 当前等待令牌携带的截止时刻（`*_timeout` / sleep / 带超时的 Cond/Barrier）。
+    pub(super) fn sync_wait_deadline(&self) -> Option<std::time::Instant> {
+        match &self.sync_wait_resume {
+            Some(
+                SyncWaitResume::Sleep { until }
+                | SyncWaitResume::ChannelRecvTimeout { until }
+                | SyncWaitResume::ChannelSendTimeout { until, .. }
+                | SyncWaitResume::SemaphoreTimeout { until },
+            ) => Some(*until),
+            Some(
+                SyncWaitResume::Cond {
+                    until: Some(until), ..
+                }
+                | SyncWaitResume::Barrier {
+                    until: Some(until), ..
+                },
+            ) => Some(*until),
+            _ => None,
         }
     }
 
-    pub(super) fn mark_timeout_delivered(&mut self, id: u64) {
-        if let Some(ctx) = &self.task_ctx {
-            ctx.task.borrow_mut().delivered_timeouts.push(id);
-        } else {
-            self.main_delivered_timeouts.push(id);
-        }
-    }
-
-    pub(super) fn forget_timeout_delivered(&mut self, id: u64) {
-        if let Some(ctx) = &self.task_ctx {
-            ctx.task
-                .borrow_mut()
-                .delivered_timeouts
-                .retain(|x| *x != id);
-        } else {
-            self.main_delivered_timeouts.retain(|x| *x != id);
-        }
-    }
-
-    /// 当前纤程最近的、尚未投递取消的超时截止时刻。
+    /// 当前纤程最近一个活跃超时作用域的截止时刻。
     pub(super) fn nearest_timeout_deadline(&self) -> Option<std::time::Instant> {
         let mut nearest: Option<std::time::Instant> = None;
         for scope in self.current_timeout_scopes() {
-            if scope.is_active() && !self.timeout_delivered(scope.id) {
+            if scope.is_active() {
                 nearest = Some(nearest.map_or(scope.deadline, |n| n.min(scope.deadline)));
             }
         }
@@ -1721,33 +1868,66 @@ impl Vm {
         }
     }
 
-    /// 向当前纤程投递已到期的超时作用域；首次投递时取消作用域内子任务。
+    /// 检查当前纤程的超时作用域：
+    /// - 首次到期时级联取消作用域内子任务（`fired` 只触发一次）；
+    /// - 返回 `true` 表示**当前纤程拥有**的作用域已到期（应抛 `TimeoutError`）；
+    ///   若当前纤程只是继承作用域的子任务，则取消自身任务并返回 `false`
+    ///   （由任务取消路径统一抛 `Cancelled`）。
     pub(super) fn fire_expired_timeout(&mut self) -> bool {
         let now = std::time::Instant::now();
+        let current = self.current_task_key();
         let mut expired = Vec::new();
         for scope in self.current_timeout_scopes() {
-            if scope.is_active() && !self.timeout_delivered(scope.id) && now >= scope.deadline {
-                self.mark_timeout_delivered(scope.id);
+            if scope.is_active() && now >= scope.deadline {
                 expired.push(scope);
             }
         }
         if expired.is_empty() {
             return false;
         }
+        let owner_expired = expired.iter().any(|scope| scope.owner == current);
         for scope in expired {
             if scope.mark_fired() {
                 let children = scope.take_children();
                 self.cancel_timeout_children(children);
             }
         }
-        true
+        if !owner_expired
+            && let Some(task) = self.task_ctx.as_ref().map(|ctx| ctx.task.clone())
+        {
+            // 继承作用域的子任务：到期表现等同于任务被取消（`Cancelled`），
+            // 但 `cancel_timeout_children` 会跳过当前任务，这里补上。
+            self.cancel_task(&task);
+        }
+        owner_expired
     }
 
     pub(super) fn check_timeout(&mut self) -> Result<()> {
-        if self.fire_expired_timeout() {
-            return Err(RuntimeError::cancelled("timeout"));
+        let expired = self.fire_expired_timeout();
+        if self
+            .task_ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.task.borrow().should_abort_on_cancel())
+        {
+            return Err(RuntimeError::cancelled("task cancelled"));
+        }
+        if expired {
+            return Err(RuntimeError::timeout("timeout"));
         }
         Ok(())
+    }
+
+    /// 安全点超时触发后的错误：子任务取消为 `Cancelled`，作用域拥有者为 `TimeoutError`。
+    pub(crate) fn timeout_failure(&self) -> RuntimeError {
+        if self
+            .task_ctx
+            .as_ref()
+            .is_some_and(|ctx| ctx.task.borrow().should_abort_on_cancel())
+        {
+            RuntimeError::cancelled("task cancelled")
+        } else {
+            RuntimeError::timeout("timeout")
+        }
     }
 
     pub(crate) fn timeout_enter(&mut self, s: &Shared<crate::value::SyncInner>) -> Result<Value> {
@@ -1756,11 +1936,12 @@ impl Vm {
             SyncInner::TimeoutCtx { deadline, .. } => *deadline,
             _ => return Err(RuntimeError::type_err("expected TimeoutCtx")),
         };
-        // 进入时已过期（如 0/负数秒或构造后拖延）：直接取消，不执行块体。
+        // 进入时已过期（如 0/负数秒或构造后拖延）：直接超时，不执行块体。
         if std::time::Instant::now() >= deadline {
-            return Err(RuntimeError::cancelled("timeout"));
+            return Err(RuntimeError::timeout("timeout"));
         }
-        let scope = Arc::new(TimeoutScope::new(deadline));
+        let owner = self.current_task_key();
+        let scope = Arc::new(TimeoutScope::new(deadline, owner));
         {
             let mut inner = s.borrow_mut();
             let SyncInner::TimeoutCtx { scopes, .. } = &mut *inner else {
@@ -1806,16 +1987,15 @@ impl Vm {
         {
             self.main_timeouts.remove(pos);
         }
-        let delivered = self.timeout_delivered(scope.id);
-        self.forget_timeout_delivered(scope.id);
-        // 块内没有任何可取消检查点、但退出时已过截止时间：在 __exit__ 补投递一次。
+        // 块内没有任何可取消检查点、但退出时已过截止时间：在 __exit__ 补抛一次。
         let now = std::time::Instant::now();
-        if !had_exception && !delivered && now >= scope.deadline {
+        if !had_exception && now >= scope.deadline {
             if scope.mark_fired() {
                 let children = scope.take_children();
                 self.cancel_timeout_children(children);
             }
-            return Err(RuntimeError::cancelled("timeout"));
+            scope.clear_children();
+            return Err(RuntimeError::timeout("timeout"));
         }
         // 无论正常退出还是异常退出，作用域都不再持有子任务引用。
         scope.clear_children();
@@ -2297,6 +2477,44 @@ impl Vm {
         }
     }
 
+    /// `Semaphore.acquire_timeout(secs) -> bool`：true 取得许可，false 超时。
+    pub(crate) fn semaphore_acquire_timeout(
+        &mut self,
+        s: &Shared<crate::value::SyncInner>,
+        secs: &Value,
+    ) -> Result<Value> {
+        use crate::value::SyncInner;
+        let until = match self.sync_wait_resume {
+            Some(SyncWaitResume::SemaphoreTimeout { until }) => until,
+            _ => Self::deadline_from_secs_arg(secs)?,
+        };
+        loop {
+            let epoch = self.mn.state_epoch();
+            {
+                let mut inner = s.borrow_mut();
+                if let SyncInner::Semaphore { permits } = &mut *inner {
+                    if *permits > 0 {
+                        *permits -= 1;
+                        self.sync_wait_resume = None;
+                        return Ok(Value::Bool(true));
+                    }
+                } else {
+                    return Err(RuntimeError::type_err("expected Semaphore"));
+                }
+            }
+            if std::time::Instant::now() >= until {
+                self.sync_wait_resume = None;
+                return Ok(Value::Bool(false));
+            }
+            self.sync_wait_epoch = epoch;
+            self.sync_wait_resume = Some(SyncWaitResume::SemaphoreTimeout { until });
+            self.wait_or_deadlock("Semaphore.acquire blocked")?;
+            if self.block_suspend {
+                return Ok(Value::None);
+            }
+        }
+    }
+
     pub(crate) fn once_do(
         &mut self,
         s: &Shared<crate::value::SyncInner>,
@@ -2408,6 +2626,7 @@ impl Vm {
         let my_gen = if let Some(SyncWaitResume::Barrier {
             id: rid,
             generation,
+            ..
         }) = self.sync_wait_resume
         {
             if rid == id {
@@ -2478,7 +2697,94 @@ impl Vm {
                 self.sync_wait_resume = Some(SyncWaitResume::Barrier {
                     id,
                     generation: my_gen,
+                    until: None,
                 });
+                return Ok(Value::None);
+            }
+        }
+    }
+
+    /// `Barrier.wait_timeout(secs) -> bool`：true 通过（成为最后一方或代次推进），false 超时。
+    /// 超时撤销本次登记、不推进 generation；其它方仍可继续等待/推进。
+    pub(crate) fn barrier_wait_timeout(
+        &mut self,
+        s: &Shared<crate::value::SyncInner>,
+        secs: &Value,
+    ) -> Result<Value> {
+        use crate::value::SyncInner;
+        let id = s.as_ptr() as usize;
+        let mut until = Self::deadline_from_secs_arg(secs)?;
+        let mut registered = false;
+        let mut my_gen = 0u64;
+        if let Some(SyncWaitResume::Barrier {
+            id: rid,
+            generation,
+            until: r_until,
+        }) = self.sync_wait_resume
+        {
+            if rid == id {
+                registered = true;
+                my_gen = generation;
+                if let Some(u) = r_until {
+                    until = u;
+                }
+            } else {
+                self.sync_wait_resume = None;
+            }
+        }
+        if !registered {
+            let mut inner = s.borrow_mut();
+            let SyncInner::Barrier {
+                n,
+                waiting,
+                generation,
+            } = &mut *inner
+            else {
+                return Err(RuntimeError::type_err("expected Barrier"));
+            };
+            *waiting += 1;
+            if *waiting as i64 >= *n {
+                *waiting = 0;
+                *generation = generation.wrapping_add(1);
+                drop(inner);
+                self.sync_wait_resume = None;
+                self.mn.notify_all();
+                self.yield_after_barrier_release()?;
+                return Ok(Value::Bool(true));
+            }
+            my_gen = *generation;
+        }
+        loop {
+            let epoch = self.mn.state_epoch();
+            {
+                let inner = s.borrow();
+                if let SyncInner::Barrier { generation, .. } = &*inner {
+                    if *generation != my_gen {
+                        self.sync_wait_resume = None;
+                        return Ok(Value::Bool(true));
+                    }
+                } else {
+                    return Err(RuntimeError::type_err("expected Barrier"));
+                }
+            }
+            if std::time::Instant::now() >= until {
+                {
+                    let mut inner = s.borrow_mut();
+                    if let SyncInner::Barrier { waiting, .. } = &mut *inner {
+                        *waiting = (*waiting).saturating_sub(1);
+                    }
+                }
+                self.sync_wait_resume = None;
+                return Ok(Value::Bool(false));
+            }
+            self.sync_wait_epoch = epoch;
+            self.sync_wait_resume = Some(SyncWaitResume::Barrier {
+                id,
+                generation: my_gen,
+                until: Some(until),
+            });
+            self.wait_or_deadlock("Barrier.wait blocked")?;
+            if self.block_suspend {
                 return Ok(Value::None);
             }
         }
@@ -2493,11 +2799,11 @@ impl Vm {
         let id = cond.as_ptr() as usize;
         let resume_wait = matches!(
             self.sync_wait_resume,
-            Some(SyncWaitResume::Cond { id: rid }) if rid == id
+            Some(SyncWaitResume::Cond { id: rid, .. }) if rid == id
         );
         let resume_relock = matches!(
             self.sync_wait_resume,
-            Some(SyncWaitResume::CondRelock { id: rid }) if rid == id
+            Some(SyncWaitResume::CondRelock { id: rid, .. }) if rid == id
         );
         if resume_wait || resume_relock {
             self.sync_wait_resume = None;
@@ -2542,13 +2848,13 @@ impl Vm {
                     Ok(()) => {
                         if self.block_suspend {
                             // 保持 waiter 登记；恢复后跳过再次 +1 / unlock。
-                            self.sync_wait_resume = Some(SyncWaitResume::Cond { id });
+                            self.sync_wait_resume = Some(SyncWaitResume::Cond { id, until: None });
                             return Ok(Value::None);
                         }
                     }
                     Err(e) => {
                         if let SyncInner::Cond { waiters, .. } = &mut *cond.borrow_mut() {
-                            *waiters = (*waiters - 1).max(0);
+                            *waiters = (*waiters).saturating_sub(1);
                         }
                         self.sync_wait_resume = None;
                         return Err(e);
@@ -2574,10 +2880,125 @@ impl Vm {
             self.sync_wait_epoch = epoch;
             self.wait_or_deadlock("mutex lock blocked")?;
             if self.block_suspend {
-                self.sync_wait_resume = Some(SyncWaitResume::CondRelock { id });
+                self.sync_wait_resume = Some(SyncWaitResume::CondRelock { id, woken: true });
                 return Ok(Value::None);
             }
         }
         Ok(Value::None)
+    }
+
+    /// `Cond.wait_timeout(guard, secs) -> bool`：true = 被 signal/broadcast 唤醒，
+    /// false = 超时；两种返回都已在返回前重新持有锁。
+    pub(crate) fn cond_wait_timeout(
+        &mut self,
+        cond: &Shared<crate::value::SyncInner>,
+        guard: &Shared<crate::value::MutexGuardInner>,
+        secs: &Value,
+    ) -> Result<Value> {
+        use crate::value::SyncInner;
+        let id = cond.as_ptr() as usize;
+        let mut until = Self::deadline_from_secs_arg(secs)?;
+        let mut resume_wait = false;
+        let mut resume_relock = false;
+        let mut woken = false;
+        match &self.sync_wait_resume {
+            Some(SyncWaitResume::Cond { id: rid, until: Some(u) }) if *rid == id => {
+                until = *u;
+                resume_wait = true;
+            }
+            Some(SyncWaitResume::CondRelock { id: rid, woken: w }) if *rid == id => {
+                resume_relock = true;
+                woken = *w;
+            }
+            _ => {}
+        }
+        if resume_wait || resume_relock {
+            self.sync_wait_resume = None;
+        }
+        if !resume_wait && !resume_relock {
+            // 登记 waiter，释放锁
+            {
+                let mut inner = cond.borrow_mut();
+                let SyncInner::Cond { waiters, .. } = &mut *inner else {
+                    return Err(RuntimeError::type_err("expected Cond"));
+                };
+                *waiters += 1;
+            }
+            guard.borrow().release();
+            self.mn.notify_all();
+        }
+
+        // CondRelock：信号已消耗或已超时，直接重新加锁。
+        if !resume_relock {
+            loop {
+                let epoch = self.mn.state_epoch();
+                let got = {
+                    let mut inner = cond.borrow_mut();
+                    let SyncInner::Cond { signals, waiters } = &mut *inner else {
+                        return Err(RuntimeError::type_err("expected Cond"));
+                    };
+                    if *signals > 0 {
+                        *signals -= 1;
+                        *waiters -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if got {
+                    woken = true;
+                    break;
+                }
+                if std::time::Instant::now() >= until {
+                    if let SyncInner::Cond { waiters, .. } = &mut *cond.borrow_mut() {
+                        *waiters = (*waiters).saturating_sub(1);
+                    }
+                    woken = false;
+                    break;
+                }
+                self.sync_wait_epoch = epoch;
+                self.sync_wait_resume = Some(SyncWaitResume::Cond { id, until: Some(until) });
+                match self.wait_or_deadlock("Cond.wait blocked") {
+                    Ok(()) => {
+                        if self.block_suspend {
+                            // 保持 waiter 登记与等待令牌；恢复后跳过再次 +1 / unlock。
+                            return Ok(Value::None);
+                        }
+                    }
+                    Err(e) => {
+                        if let SyncInner::Cond { waiters, .. } = &mut *cond.borrow_mut() {
+                            *waiters = (*waiters).saturating_sub(1);
+                        }
+                        self.sync_wait_resume = None;
+                        return Err(e);
+                    }
+                }
+            }
+            // 进入重新加锁阶段：不再携带等待截止时刻。
+            self.sync_wait_resume = None;
+        }
+
+        // 重新加锁并复活当前守卫（勿新建 Guard 再立刻 Drop，否则会再次 unlock）。
+        loop {
+            let epoch = self.mn.state_epoch();
+            {
+                let mutex = guard.borrow().mutex();
+                let mut inner = mutex.borrow_mut();
+                if !inner.locked {
+                    inner.locked = true;
+                    drop(inner);
+                    guard.borrow().clear_released();
+                    self.sync_wait_resume = None;
+                    break;
+                }
+            }
+            self.sync_wait_epoch = epoch;
+            self.wait_or_deadlock("mutex lock blocked")?;
+            if self.block_suspend {
+                self.sync_wait_resume = Some(SyncWaitResume::CondRelock { id, woken });
+                return Ok(Value::None);
+            }
+        }
+        Ok(Value::Bool(woken))
     }
 }

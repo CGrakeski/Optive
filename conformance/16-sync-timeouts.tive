@@ -1,0 +1,32 @@
+import std.test.{ assert_eq, assert_true }
+
+// Semaphore.acquire_timeout：true 取得许可，false 超时
+let sem = Semaphore(1)
+assert_true(sem.acquire_timeout(0.05))
+assert_true((not sem.acquire_timeout(0.03)))
+sem.release()
+assert_true(sem.acquire_timeout(0.05))
+
+// Barrier.wait_timeout：超时 false 且撤销登记；到齐 true
+let b = Barrier(2)
+assert_true((not b.wait_timeout(0.03)))
+assert_true((not b.wait_timeout(0.03)))
+let t = go do { return b.wait_timeout(2.0) }
+std.time.sleep(0.02)
+assert_true(b.wait_timeout(2.0))
+let child_ok = await t
+assert_true(child_ok)
+
+// Cond.wait_timeout：超时 false 且返回前已重新持锁
+let m = Mutex(7)
+let cv = Cond()
+let g = m.lock()
+assert_true((not cv.wait_timeout(g, 0.03)))
+assert_eq(g.get(), 7)
+g.unlock()
+
+// Atomic.compare_exchange：返回旧值；与 expect 相等才写入 new
+let a = std.sync.Atomic.num(5)
+assert_eq(a.compare_exchange(5, 9), 5)
+assert_eq(a.compare_exchange(5, 11), 9)
+assert_eq(a.get(), 9)

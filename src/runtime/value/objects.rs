@@ -229,6 +229,36 @@ impl DictMap {
     }
 }
 
+impl HeapInner {
+    /// 全序比较：先按 (优先级, 反向)，并列时按插入序号 FIFO。
+    #[must_use]
+    pub fn before(&self, a: &HeapEntry, b: &HeapEntry) -> bool {
+        let ord = a.priority.cmp_priority(&b.priority);
+        let ord = if self.reverse { ord.reverse() } else { ord };
+        match ord {
+            std::cmp::Ordering::Less => true,
+            std::cmp::Ordering::Greater => false,
+            std::cmp::Ordering::Equal => a.seq < b.seq,
+        }
+    }
+
+    /// 按优先级顺序返回非破坏性快照（默认升序，`reverse` 时降序）。
+    #[must_use]
+    pub fn sorted_values(&self) -> Vec<Value> {
+        let mut entries = self.entries.clone();
+        entries.sort_by(|a, b| {
+            if self.before(a, b) {
+                std::cmp::Ordering::Less
+            } else if self.before(b, a) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        });
+        entries.into_iter().map(|entry| entry.value).collect()
+    }
+}
+
 impl TaskInner {
     #[must_use]
     pub fn pending(callable: Value, args: Vec<Value>) -> Self {
@@ -252,7 +282,6 @@ impl TaskInner {
             },
             task_group: None,
             timeouts: Vec::new(),
-            delivered_timeouts: Vec::new(),
             cancelled: false,
             cancel_signal: None,
             cooperative_cancel,
@@ -268,7 +297,6 @@ impl TaskInner {
             state: TaskState::Done(value),
             task_group: None,
             timeouts: Vec::new(),
-            delivered_timeouts: Vec::new(),
             cancelled: false,
             cancel_signal: None,
             cooperative_cancel: false,
@@ -298,11 +326,12 @@ impl TaskInner {
 
 impl TimeoutScope {
     #[must_use]
-    pub fn new(deadline: std::time::Instant) -> Self {
+    pub fn new(deadline: std::time::Instant, owner: usize) -> Self {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             deadline,
+            owner,
             fired: std::sync::atomic::AtomicBool::new(false),
             active: std::sync::atomic::AtomicBool::new(true),
             children: parking_lot::Mutex::new(Vec::new()),

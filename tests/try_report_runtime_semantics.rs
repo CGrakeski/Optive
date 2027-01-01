@@ -297,23 +297,32 @@ caught
 }
 
 #[test]
-fn timeout_cancelled_skips_exception_catch() {
+fn timeout_error_catchable_but_persists_inside_scope() {
     assert_bool(
         r#"
 var by_exception = false
-var by_cancelled = false
+var second = false
+var exit_threw = false
 try {
-    try {
-        with (std.async.with_timeout(0.05)) {
+    with (std.async.with_timeout(0.05)) {
+        try {
             std.time.sleep(5.0)
+        } catch (e: Exception) {
+            by_exception = isinstance(e, TimeoutError) and e.message == "timeout"
         }
-    } catch (e: Exception) {
-        by_exception = true
+        // 块内 catch 后仍在超时作用域内：后续阻塞点立即再抛 TimeoutError
+        try {
+            std.time.sleep(1.0)
+        } catch (e: TimeoutError) {
+            second = true
+        }
     }
-} catch (e: Cancelled) {
-    by_cancelled = e.message == "timeout"
+} catch (e: TimeoutError) {
+    exit_threw = true
 }
-(not by_exception) and by_cancelled
+// 离开作用域后恢复：普通等待不再受已结束作用域影响
+std.time.sleep(0.01)
+by_exception and second and exit_threw
 "#,
         true,
     );

@@ -46,6 +46,8 @@ pub(super) fn primitive_len_of(v: &Value) -> Result<Value> {
         Value::Set(s) => s.borrow().len(),
         Value::Tuple(t) => t.len(),
         Value::Bytes(b) => b.len(),
+        Value::Deque(d) => d.borrow().items.len(),
+        Value::Heap(h) => h.borrow().entries.len(),
         other => {
             return Err(RuntimeError::type_err(format!(
                 "object of type '{}' has no __len__",

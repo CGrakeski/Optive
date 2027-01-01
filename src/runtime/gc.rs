@@ -21,7 +21,9 @@ use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::shared::{Shared, WeakShared};
-use crate::value::{DictMap, IteratorKind, IteratorState, SetMap, StructInstance, Value};
+use crate::value::{
+    DequeInner, DictMap, HeapInner, IteratorKind, IteratorState, SetMap, StructInstance, Value,
+};
 use crate::vm::Vm;
 
 /// 指向某一跟踪堆对象的弱引用，按种类标记以便清扫时清空内部。
@@ -30,6 +32,8 @@ pub(crate) enum TrackedWeak {
     List(WeakShared<Vec<Value>>),
     Dict(WeakShared<DictMap>),
     Set(WeakShared<SetMap>),
+    Deque(WeakShared<DequeInner>),
+    Heap(WeakShared<HeapInner>),
     Iter(WeakShared<IteratorState>),
     Cell(WeakShared<Value>),
     Struct(ArcWeak<StructInstance>),
@@ -261,6 +265,22 @@ impl SharedGc {
         self.shade_new_alloc(Value::Set(rc.clone()));
     }
 
+    pub fn track_deque(&self, rc: &Shared<DequeInner>) {
+        let addr = rc.as_ptr() as usize;
+        let mut data = self.data.lock();
+        Self::track_new(&mut data, addr, TrackedWeak::Deque(rc.downgrade()), None);
+        drop(data);
+        self.shade_new_alloc(Value::Deque(rc.clone()));
+    }
+
+    pub fn track_heap(&self, rc: &Shared<HeapInner>) {
+        let addr = rc.as_ptr() as usize;
+        let mut data = self.data.lock();
+        Self::track_new(&mut data, addr, TrackedWeak::Heap(rc.downgrade()), None);
+        drop(data);
+        self.shade_new_alloc(Value::Heap(rc.clone()));
+    }
+
     pub fn track_iter(&self, rc: &Shared<IteratorState>) {
         let addr = rc.as_ptr() as usize;
         let mut data = self.data.lock();
@@ -372,6 +392,8 @@ impl SharedGc {
             TrackedWeak::List(weak) => weak.upgrade().is_some(),
             TrackedWeak::Dict(weak) => weak.upgrade().is_some(),
             TrackedWeak::Set(weak) => weak.upgrade().is_some(),
+            TrackedWeak::Deque(weak) => weak.upgrade().is_some(),
+            TrackedWeak::Heap(weak) => weak.upgrade().is_some(),
             TrackedWeak::Iter(weak) => weak.upgrade().is_some(),
             TrackedWeak::Cell(weak) => weak.upgrade().is_some(),
             TrackedWeak::Struct(weak) => weak.strong_count() > 0,
@@ -601,6 +623,30 @@ impl SharedGc {
                 cleared += 1;
                 false
             }
+            TrackedWeak::Deque(weak) => {
+                let Some(rc) = weak.upgrade() else {
+                    return false;
+                };
+                let addr = rc.as_ptr() as usize;
+                if marked.contains(&addr) {
+                    return true;
+                }
+                rc.borrow_mut().items.clear();
+                cleared += 1;
+                false
+            }
+            TrackedWeak::Heap(weak) => {
+                let Some(rc) = weak.upgrade() else {
+                    return false;
+                };
+                let addr = rc.as_ptr() as usize;
+                if marked.contains(&addr) {
+                    return true;
+                }
+                rc.borrow_mut().entries.clear();
+                cleared += 1;
+                false
+            }
             TrackedWeak::Iter(weak) => {
                 let Some(rc) = weak.upgrade() else {
                     return false;
@@ -668,6 +714,18 @@ fn reindex_by_addr(data: &mut TrackerData) {
                 };
                 (rc.as_ptr() as usize, None)
             }
+            TrackedWeak::Deque(weak) => {
+                let Some(rc) = weak.upgrade() else {
+                    continue;
+                };
+                (rc.as_ptr() as usize, None)
+            }
+            TrackedWeak::Heap(weak) => {
+                let Some(rc) = weak.upgrade() else {
+                    continue;
+                };
+                (rc.as_ptr() as usize, None)
+            }
             TrackedWeak::Iter(weak) => {
                 let Some(rc) = weak.upgrade() else {
                     continue;
@@ -701,6 +759,8 @@ fn tracked_value_at(data: &TrackerData, addr: usize) -> Option<Value> {
         TrackedWeak::List(weak) => weak.upgrade().map(Value::List),
         TrackedWeak::Dict(weak) => weak.upgrade().map(Value::Dict),
         TrackedWeak::Set(weak) => weak.upgrade().map(Value::Set),
+        TrackedWeak::Deque(weak) => weak.upgrade().map(Value::Deque),
+        TrackedWeak::Heap(weak) => weak.upgrade().map(Value::Heap),
         TrackedWeak::Iter(weak) => weak.upgrade().map(Value::Iterator),
         TrackedWeak::Cell(weak) => weak.upgrade().map(Value::Cell),
         TrackedWeak::Struct(weak) => weak.upgrade().map(Value::Struct),
@@ -775,6 +835,8 @@ fn value_needs_mark(v: &Value) -> bool {
         Value::List(_)
             | Value::Dict(_)
             | Value::Set(_)
+            | Value::Deque(_)
+            | Value::Heap(_)
             | Value::Iterator(_)
             | Value::Cell(_)
             | Value::Struct(_)
@@ -858,6 +920,26 @@ pub fn mark_value(val: &Value, marked: &mut FxHashSet<usize>, worklist: &mut Vec
         Value::Set(rc) => {
             let addr = rc.as_ptr() as usize;
             marked.insert(addr);
+        }
+        Value::Deque(rc) => {
+            let addr = rc.as_ptr() as usize;
+            if marked.insert(addr) {
+                for v in rc.borrow().items.iter() {
+                    worklist.push(v.clone());
+                }
+            }
+        }
+        Value::Heap(rc) => {
+            let addr = rc.as_ptr() as usize;
+            if marked.insert(addr) {
+                let h = rc.borrow();
+                if let Some(key) = &h.key {
+                    worklist.push(key.clone());
+                }
+                for entry in &h.entries {
+                    worklist.push(entry.value.clone());
+                }
+            }
         }
         Value::Iterator(rc) => {
             let addr = rc.as_ptr() as usize;
@@ -1048,6 +1130,40 @@ fn mark_iterator_children(state: &IteratorState, worklist: &mut Vec<Value>) {
         IteratorKind::Chain { sources, .. } => {
             for s in sources {
                 worklist.push(Value::Iterator(s.clone()));
+            }
+        }
+        IteratorKind::Accumulate {
+            source,
+            initial,
+            acc,
+            ..
+        } => {
+            worklist.push(Value::Iterator(source.clone()));
+            if let Some(v) = initial {
+                worklist.push(v.clone());
+            }
+            if let Some(v) = acc {
+                worklist.push(v.clone());
+            }
+        }
+        IteratorKind::Pairwise { source, prev } => {
+            worklist.push(Value::Iterator(source.clone()));
+            if let Some(v) = prev {
+                worklist.push(v.clone());
+            }
+        }
+        IteratorKind::ZipLongest {
+            children, fill, ..
+        } => {
+            for c in children {
+                worklist.push(Value::Iterator(c.clone()));
+            }
+            worklist.push(fill.clone());
+        }
+        IteratorKind::FlatMap { source, inner, .. } => {
+            worklist.push(Value::Iterator(source.clone()));
+            if let Some(it) = inner {
+                worklist.push(Value::Iterator(it.clone()));
             }
         }
         IteratorKind::User { obj } => {

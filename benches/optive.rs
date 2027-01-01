@@ -615,6 +615,84 @@ fn bench_primes_speedup(c: &mut Criterion) {
     group.finish();
 }
 
+fn bench_containers(c: &mut Criterion) {
+    let mut group = c.benchmark_group("containers");
+    group.sampling_mode(SamplingMode::Flat);
+    group.sample_size(20);
+    group.warm_up_time(Duration::from_secs(1));
+    group.measurement_time(Duration::from_secs(3));
+    let decks = [
+        (
+            "deque(20k append/appendleft/pop/popleft)",
+            r#"
+let d = deque()
+for (i in std.math.range(20000)) {
+    d.append(i)
+}
+var s = 0
+for (i in std.math.range(20000)) {
+    d.appendleft(i)
+    s = s + d.pop()
+}
+while (len(d) > 0) {
+    s = s + d.popleft()
+}
+s
+"#,
+        ),
+        (
+            "heap(20k push/pop)",
+            r#"
+let h = heap()
+for (i in std.math.range(20000)) {
+    h.push((i * 7919) % 20001)
+}
+var s = 0
+while (len(h) > 0) {
+    s = s + h.pop()
+}
+s
+"#,
+        ),
+        (
+            "set(20k add/contains/union)",
+            r#"
+let a = set()
+for (i in std.math.range(20000)) {
+    a.add((i * 7919) % 20001)
+}
+let b = set()
+for (i in std.math.range(10000)) {
+    b.add(i)
+}
+let c = a.union(b)
+var s = 0
+for (x in a) {
+    if (x in b) { s = s + 1 }
+}
+s + len(c)
+"#,
+        ),
+    ];
+    for (name, src) in decks {
+        let compiled = optive::compile(src).expect("compile container bench");
+        let mut vm = Vm::with_workers(1);
+        vm.source_file = "<bench>".into();
+        vm.current_source = Some(Arc::from(src));
+        vm.load_program(compiled).expect("load container bench");
+        let warm = vm.run().expect("container bench warmup");
+        black_box(warm);
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                vm.reset_script_bindings();
+                let v = vm.run().unwrap();
+                black_box(v);
+            });
+        });
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     config = Criterion::default()
@@ -638,6 +716,7 @@ criterion_group! {
     bench_channel_ping,
     bench_parallel_primes,
     bench_parallel_primes_50001,
-    bench_primes_speedup
+    bench_primes_speedup,
+    bench_containers
 }
 criterion_main!(benches);

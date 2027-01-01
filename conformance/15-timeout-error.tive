@@ -1,0 +1,46 @@
+import std.test.{ assert_eq, assert_true }
+
+// with_timeout：到期抛 TimeoutError（继承 Exception）
+var kind = ""
+var is_exc = false
+let start = std.time.monotonic()
+try {
+  with (std.async.with_timeout(0.05)) {
+    std.time.sleep(5.0)
+  }
+} catch (e) {
+  kind = type(e)
+  is_exc = isinstance(e, Exception)
+}
+assert_eq(kind, "TimeoutError")
+assert_true(is_exc)
+assert_true(std.time.monotonic() - start < 2.0)
+
+// Channel.recv_timeout：超时抛 TimeoutError；关闭通道立即返回 none
+let ch = Channel()
+var timed = false
+try {
+  ch.recv_timeout(0.03)
+} catch (e: TimeoutError) {
+  timed = e.message == "timeout"
+}
+assert_true(timed)
+let buffered = Channel(1)
+buffered.send(7)
+assert_eq(buffered.recv_timeout(1.0), 7)
+buffered.close()
+assert_eq(buffered.recv_timeout(5.0), none)
+
+// Channel.send_timeout：缓冲满超时；有空间后成功
+let full = Channel(1)
+full.send(1)
+var send_timed = false
+try {
+  full.send_timeout(2, 0.03)
+} catch (e: TimeoutError) {
+  send_timed = true
+}
+assert_true(send_timed)
+assert_eq(full.recv(), 1)
+full.send_timeout(3, 1.0)
+assert_eq(full.recv(), 3)

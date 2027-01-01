@@ -162,6 +162,18 @@ print(sum)
   print(n)      // 5
   ```
 - **阻塞即挂起**：`recv()` 在无数据时会让出执行，不会忙等；如果所有任务都在等待且没有可运行任务，调度器会报 `DeadlockError`。
+- **带超时的通道等待**：`ch.recv_timeout(secs)` 与 `ch.send_timeout(value, secs)` 以秒为单位（整数/浮点均可）；到时仍未完成会抛 `TimeoutError`。`recv_timeout` 在通道已关闭时立即返回 `none`（与 `recv` 一致，不等到超时）；`send_timeout` 向已关闭通道发送仍报 `ChannelClosed` 错误。示例：
+
+  ```tive
+  let ch = Channel(1)
+  ch.send(1)
+  try {
+      ch.send_timeout(2, 0.05)
+  } catch (e: TimeoutError) {
+      print("send timed out:", e.message)   // send timed out: timeout
+  }
+  let a = ch.recv_timeout(1.0)              // 1
+  ```
 
 ### 第 4 步：`select`——同时等待多个事件
 
@@ -234,7 +246,7 @@ print(n)
 50
 ```
 
-**原子量**：`std.sync.Atomic.num(0)` 创建数值原子量，支持 `add`、`get`、`set`、`swap`；另有 `std.sync.Atomic.bool(false)`。适合简单计数器与标志位：
+**原子量**：`std.sync.Atomic.num(0)` 创建数值原子量，支持 `add`、`get`、`set`、`swap`、`compare_exchange(expect, new)`；另有 `std.sync.Atomic.bool(false)`。`compare_exchange` **返回旧值**：旧值 `== expect` 时写入 `new`，否则不修改并返回当前值，可直接用于下一轮 CAS 重试。适合简单计数器与标志位：
 
 ```tive
 let counter = std.sync.Atomic.num(0)
@@ -247,24 +259,34 @@ loop (20) {
 }
 wg.wait()
 print(counter.get())
+
+let lock = std.sync.Atomic.bool(false)
+var old = lock.compare_exchange(false, true)  // 成功返回 false（拿到“锁”）
+var busy = lock.compare_exchange(false, true) // 失败返回 true（当前值）
+print(old, busy)
 ```
 
 预期输出：
 
 ```text
 20
+false true
 ```
+
+`Atomic` 的原子性保证的是 **VM 内任务之间**（含 M:N 多 worker）的读改写不被交织，不是跨进程共享内存。
 
 **其他同步工具**（来自 `std.sync`，需要时再查[API 签名表](../../dev/api-signatures.md)）：
 
 | 工具 | 构造与常用方法 | 用途 |
 | --- | --- | --- |
 | 读写锁 | `RWMutex(v)`（别名 `RwLock`），`read()` / `write()` 返回守卫，支持 `with` | 读多写少 |
-| 信号量 | `Semaphore(n)`，`acquire()` / `release()` | 限制并发数 |
+| 信号量 | `Semaphore(n)`，`acquire()` / `release()`；`acquire_timeout(secs) -> bool` | 限制并发数 |
 | 一次性初始化 | `Once()`，`run(fn)`（别名 `do`） | 只执行一次 |
-| 屏障 | `Barrier(n)`，`wait()` | 等齐 n 个参与者 |
-| 条件变量 | `Cond()`，`wait(guard)` / `signal()` / `broadcast()` | 在锁保护下等待条件 |
+| 屏障 | `Barrier(n)`，`wait()`；`wait_timeout(secs) -> bool` | 等齐 n 个参与者 |
+| 条件变量 | `Cond()`，`wait(guard)` / `signal()` / `broadcast()`；`wait_timeout(guard, secs) -> bool` | 在锁保护下等待条件 |
 | 任务组 | `std.async.taskgroup()`，`run(fn)` / `wait()` / `cancel()`，支持 `with` | 结构化并发，退出时汇合 |
+
+`acquire_timeout` / `wait_timeout` 是**探查型等待**：分别返回是否取得许可、是否通过屏障、是否被 signal/broadcast 唤醒（超时返回 `false`），不抛 `TimeoutError`；`Cond.wait_timeout` 两种返回都已在返回前重新持有锁，超时也会撤销 waiter 登记，可直接用返回的布尔值决定是否消费条件。
 
 ### 第 6 步：`WaitGroup`、任务组与并行辅助函数
 
@@ -382,7 +404,7 @@ monitor stopped normally
 - 取消**不会打断** `std.time.sleep`：带 `cancel_flag` 的函数里，`t.cancel()` 之后 `sleep` 仍会睡完，函数若返回 `42`，`await t` 就得到 `42`（`tests/cancel_flag.rs` 的 `cancellation_does_not_interrupt_cooperative_sleep`）；
 - 没有声明 `cancel_flag` 的任务被取消后，可能在其挂起点或结束时收到 `Cancelled` 异常，`await t` 会把它抛给调用方；声明了标志的函数可以轮询后自行决定抛 `Cancelled` 还是正常返回。需要“停止计算”时，在长循环里定期检查 `flag.requested()` 并 `throw Cancelled(...)` 或 `return`，必要时加 `suspend` 让其他任务运行（参考 [`examples/prime-spinner.tive`](../../../examples/prime-spinner.tive)）；
 - `Cancelled` 直接继承 `BaseException`，不是 `Exception`：`catch (e: Exception)` 不会捕获取消，避免普通业务错误处理意外吞掉任务取消；需要捕获时写 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`；
-- `std.async.with_timeout(seconds)` 是真正生效的截止时间上下文：块内超时会在可取消点/安全点抛出 `Cancelled("timeout")` 并取消作用域内的子任务；0 或负数秒会在进入块时立即取消。`ctx.expired()`/`ctx.cancelled()`/`ctx.check()` 仍可用于手动查询；`race` 与 `taskgroup` 也会取消失败者/兄弟任务。
+- `std.async.with_timeout(seconds)` 是真正生效的截止时间上下文：块内超时会在可取消点/安全点抛出 `TimeoutError`（继承 `Exception`，`e.message == "timeout"`）并取消作用域内的子任务（子任务收到的是 `Cancelled`）；0 或负数秒会在进入块时立即抛出 `TimeoutError`。块内即使 `catch (e: TimeoutError)` 处理了错误，只要还在该作用域内，后续可取消点/阻塞点仍立即抛 `TimeoutError`；离开 `with` 作用域（或异常传播出块外）后恢复正常。`ctx.expired()`/`ctx.cancelled()`/`ctx.check()` 仍可用于手动查询（`check()` 到期抛 `TimeoutError`）；`race` 与 `taskgroup` 也会取消失败者/兄弟任务。
 
 ```tive
 try {
@@ -390,12 +412,14 @@ try {
         std.time.sleep(1.0)
         print("not reached")
     }
-} catch (e: Cancelled) {
-    print("timed out", e.message)
+} catch (e: TimeoutError) {
+    print("timed out", e.message)   // timed out timeout
 }
 ```
 
-把上面的 `catch (e: Cancelled)` 换成 `catch (e: Exception)` 时，超时产生的取消不会被捕获；需要兜住所有取消来源时用 `catch (e: BaseException)` 或不带类型的 `catch (e)`。
+超时与取消要区分开：`TimeoutError` 属于 `Exception` 体系，`catch (e: Exception)` 可以捕获；`Cancelled` 直接继承 `BaseException`，`catch (e: Exception)` 捕不到，需要 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`。常见写法选型：探查型等待（`Semaphore.acquire_timeout` / `Barrier.wait_timeout` / `Cond.wait_timeout`）看返回的 `bool`；需要携带返回值的等待用 `Channel.recv_timeout` / `Channel.send_timeout` 并捕获 `TimeoutError`；整块限时用 `with_timeout` 并捕获 `TimeoutError`；多路等待加超时优先用 `select` 的 `sleep` 分支。
+
+注意：`with_timeout` 已过期的作用域内，块内 `defer` 清理由同样处于作用域内，不能在其中做阻塞等待（会立刻再抛 `TimeoutError`）；清理应保持非阻塞，或放在 `with` 之外执行。
 
 ### 第 8 步：常见死锁、竞态与排查清单
 

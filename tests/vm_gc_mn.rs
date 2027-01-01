@@ -318,3 +318,41 @@ gc()
 fn gc_smoke_default() {
     let _ = run_source("gc()").expect("gc");
 }
+
+#[test]
+fn gc_mn_channel_select_timeout_with_cycles() {
+    // M:N + select/recv_timeout + 每轮 gc()：任务里的自环 list 在完成前不得被误收，
+    // 主循环收到的总和仍应为 6。并发 GC 与挂起纤程/通道唤醒同时发生。
+    let mut vm = Vm::with_workers(4);
+    let src = r#"
+func worker(v, ch, wg) {
+    let a = []
+    a.append(a)
+    ch.send(v)
+    wg.done()
+}
+let ch = Channel(2)
+let wg = WaitGroup(4)
+for (i in std.math.range(4)) {
+    go worker(i, ch, wg)
+}
+var sum = 0
+loop (4) {
+    var got = -1
+    select {
+        case ch.recv() as v { got = v }
+        case std.time.sleep(2.0) as _ { got = -1 }
+    }
+    if (got < 0) { break }
+    sum = sum + got
+    gc()
+}
+wg.wait()
+sum
+"#;
+    let v = optive::run_source_in_vm(&mut vm, src, "<gc-mn-select>").expect("run");
+    match v {
+        Value::Num(n) => assert_eq!(n.to_i64().unwrap_or(0), 6, "sum must be 6"),
+        other => panic!("expected num, got {}", other.display_string()),
+    }
+}

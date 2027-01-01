@@ -469,14 +469,16 @@ impl Vm {
         if idx < self.script_globals.len() {
             self.script_globals[idx] = val.clone();
         }
-        self.sync_local_fn_hot(idx, &val);
+        // 先写跨线程权威源 SharedMap，再在 `sync_local_fn_hot` 中递增 `global_write_seq`；
+        // 否则主线程可能先看到序号变化并 overlay 到旧值，丢失 helper 的这次写入。
         if !self
             .globals
             .set_inplace(self.script_global_names[idx].as_str(), val.clone())
         {
             self.globals
-                .insert(self.script_global_names[idx].clone(), val);
+                .insert(self.script_global_names[idx].clone(), val.clone());
         }
+        self.sync_local_fn_hot(idx, &val);
         let name = self.script_global_names[idx].clone();
         self.finalize_const_init(&name);
         Ok(())
@@ -883,6 +885,11 @@ impl Vm {
         fallback(a, b)
     }
 
+    /// `a + b` 的完整分派（含 `__add__` / `__radd__` magic 与内建加法）。
+    pub(crate) fn add_values(&mut self, a: &Value, b: &Value) -> Result<Value> {
+        self.dispatch_binary_arith(a, b, "__add__", "__radd__", |x, y| x.add(y))
+    }
+
     pub(super) fn dispatch_neg(&mut self, a: &Value) -> Result<Value> {
         if let Some(r) = self.try_call_magic(a, "__neg__", vec![]) {
             return r;
@@ -898,7 +905,7 @@ impl Vm {
     }
 
     #[inline(never)]
-    pub(super) fn dispatch_eq(&mut self, a: &Value, b: &Value) -> Result<bool> {
+    pub(crate) fn dispatch_eq(&mut self, a: &Value, b: &Value) -> Result<bool> {
         #[cfg(feature = "python")]
         if matches!(b, Value::Python(_))
             && !matches!(a, Value::Python(_))
@@ -1215,7 +1222,8 @@ impl Vm {
         self.user_call_deferred = false;
         let supports_keywords = matches!(&callee, Value::Function(_) | Value::GenericFunction(_))
             || matches!(&callee, Value::Builtin(b) if b.keyword_func.is_some())
-            || matches!(&callee, Value::TypeRef(name) if self.struct_defs.contains_key(name))
+            || matches!(&callee, Value::TypeRef(name) if self.struct_defs.contains_key(name)
+                || type_registry::primitive_ctor_accepts_keywords(name))
             || matches!(&callee, Value::TypeSpec(spec) if self.struct_defs.contains_key(&spec.name));
         let supports_keywords = supports_keywords
             || matches!(&callee, Value::Dispatch(_))
@@ -1319,7 +1327,7 @@ impl Vm {
             }
             Value::TypeRef(ref type_name) => {
                 let n_args = args.len();
-                if let Some(result) = type_registry::call_primitive_ctor(self, type_name, args) {
+                if let Some(result) = type_registry::call_primitive_ctor(self, type_name, args, kwargs) {
                     return result;
                 }
                 Err(RuntimeError::type_err(format!(
@@ -1529,6 +1537,24 @@ impl Vm {
                 }
                 Ok(false)
             }
+            Value::Deque(d) => {
+                let items: Vec<Value> = d.borrow().items.iter().cloned().collect();
+                for elem in &items {
+                    if self.dispatch_eq(elem, item)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            Value::Heap(h) => {
+                let items = h.borrow().sorted_values();
+                for elem in &items {
+                    if self.dispatch_eq(elem, item)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
             Value::Bytes(b) => match item {
                 Value::Num(n) => {
                     let Some(v) = n.to_i64() else {
@@ -1613,6 +1639,8 @@ impl Vm {
             Value::List(_)
             | Value::Tuple(_)
             | Value::Set(_)
+            | Value::Deque(_)
+            | Value::Heap(_)
             | Value::Bytes(_)
             | Value::Text(_)
             | Value::Dict(_)
@@ -1783,6 +1811,8 @@ impl Vm {
             Value::List(v) => !v.borrow().is_empty(),
             Value::Dict(d) => !d.borrow().is_empty(),
             Value::Set(s) => !s.borrow().is_empty(),
+            Value::Deque(d) => !d.borrow().items.is_empty(),
+            Value::Heap(h) => !h.borrow().entries.is_empty(),
             Value::Tuple(t) => !t.is_empty(),
             Value::Bytes(b) => !b.is_empty(),
             _ => return self.value_is_truthy(val),

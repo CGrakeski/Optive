@@ -298,16 +298,34 @@ enum SyncWaitResume {
     Barrier {
         id: usize,
         generation: u64,
+        /// 带超时等待的原始截止时刻（`None` = 无限等待）。
+        until: Option<std::time::Instant>,
     },
     Cond {
         id: usize,
+        until: Option<std::time::Instant>,
     },
-    /// Cond 已收到信号，正在重新获取 mutex；挂起后勿再次登记 waiter / unlock。
+    /// Cond 已收到信号或超时，正在重新获取 mutex；挂起后勿再次登记 waiter / unlock。
     CondRelock {
         id: usize,
+        /// `true` = 被 signal/broadcast 唤醒，`false` = 超时。
+        woken: bool,
     },
     /// `std.time.sleep` 协作切片：截止时刻，随纤程迁移。
     Sleep {
+        until: std::time::Instant,
+    },
+    /// `Channel.recv_timeout`：原始截止时刻，随纤程迁移。
+    ChannelRecvTimeout {
+        until: std::time::Instant,
+    },
+    /// `Channel.send_timeout`：原始截止时刻；`sent` 记录 rendezvous 是否已入队。
+    ChannelSendTimeout {
+        until: std::time::Instant,
+        sent: bool,
+    },
+    /// `Semaphore.acquire_timeout`：原始截止时刻，随纤程迁移。
+    SemaphoreTimeout {
         until: std::time::Instant,
     },
 }
@@ -666,9 +684,7 @@ pub struct Vm {
     native_wait_deadline: Option<std::time::Instant>,
     /// 主纤程当前已进入的 `with_timeout` 作用域栈（任务的作用域在 `TaskInner` 上）。
     main_timeouts: Vec<Arc<crate::value::TimeoutScope>>,
-    /// 主纤程已投递过超时取消的作用域 id。
-    main_delivered_timeouts: Vec<u64>,
-    /// 热循环安全点已投递超时取消，待解释循环转为 `Cancelled("timeout")`。
+    /// 热循环安全点检测到超时，待解释循环转为 `TimeoutError`（或子任务 `Cancelled`）。
     pending_timeout: bool,
     /// 当前调度任务上下文；`None` 表示主纤程。
     task_ctx: Option<TaskRunCtx>,
@@ -1156,7 +1172,6 @@ impl Vm {
             sync_wait_resume: None,
             native_wait_deadline: None,
             main_timeouts: Vec::new(),
-            main_delivered_timeouts: Vec::new(),
             pending_timeout: false,
             task_ctx: None,
             in_ffi_callback: false,
@@ -1277,6 +1292,8 @@ impl Vm {
             Value::List(rc) => self.gc.track_list(rc),
             Value::Dict(rc) => self.gc.track_dict(rc),
             Value::Set(rc) => self.gc.track_set(rc),
+            Value::Deque(rc) => self.gc.track_deque(rc),
+            Value::Heap(rc) => self.gc.track_heap(rc),
             Value::Iterator(rc) => self.gc.track_iter(rc),
             Value::Cell(rc) => self.gc.track_cell(rc),
             Value::Struct(rc) => self.gc.track_struct(rc),
@@ -2124,7 +2141,9 @@ mod python_layout_guards {
         // 3128 → 3176：`with_timeout` 作用域栈 `main_timeouts` 与热循环超时标记
         // `pending_timeout`（R05 方案 A），有意为之。
         // 3176 → 3192：函数内循环 OSR 的 `func_osr_pending` 与 scratch 保留槽表，有意为之。
-        assert_eq!(std::mem::size_of::<Vm>(), 3208);
+        // 3208 → 3192：删除 `main_delivered_timeouts`（超时投递改为作用域归属，不再按
+        // 纤程记录已投递超时），有意为之。
+        assert_eq!(std::mem::size_of::<Vm>(), 3192);
     }
 }
 

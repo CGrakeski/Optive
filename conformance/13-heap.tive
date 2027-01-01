@@ -1,0 +1,72 @@
+import std.test.{ assert_eq, assert_raises }
+
+// 默认最小堆与基础协议
+let h = heap([3, 1, 2])
+assert_eq(len(h), 3)
+assert_eq(h.peek(), 1)
+assert_eq(list.(h), [1, 2, 3])
+assert_eq(isinstance(h, heap), true)
+assert_eq(h.pop(), 1)
+assert_eq(h.pop(), 2)
+h.push(0)
+assert_eq(h.peek(), 0)
+assert_eq(h.pop(), 0)
+assert_eq(h.pop(), 3)
+
+// 遍历快照与反复 pop 一致
+h.push(5)
+h.push(7)
+h.push(6)
+let out = []
+for (x in h) {
+  out.append(x)
+}
+assert_eq(out, [5, 6, 7])
+assert_eq(list.(heap([3, 1, 2])), [1, 2, 3])
+
+// 相等按多重集
+assert_eq(heap([3, 1, 2]) == heap([1, 2, 3]), true)
+assert_eq(heap([1, 1, 2]) == heap([1, 2]), false)
+assert_eq(heap([1, 1, 2]) == heap([1, 2, 1]), true)
+assert_eq(heap([1, 2]) == [1, 2], false)
+assert_eq(2 in heap([1, 2, 3]), true)
+assert_eq(9 in heap([1, 2, 3]), false)
+
+// reverse 最大堆
+let mx = heap([3, 1, 2], reverse = true)
+assert_eq(list.(mx), [3, 2, 1])
+assert_eq(mx.pop(), 3)
+assert_eq(mx.peek(), 2)
+
+// key 与稳定并列：key 相等按插入序号 FIFO
+let d1 = {"p": 1, "n": "a"}
+let d2 = {"p": 1, "n": "b"}
+let d3 = {"p": 0, "n": "c"}
+func prio(d) { return d["p"] }
+let pq = heap([d1, d2, d3], key = prio)
+assert_eq(pq.pop()["n"], "c")
+assert_eq(pq.pop()["n"], "a")
+assert_eq(pq.pop()["n"], "b")
+
+// key 缓存：外部修改在 reheap 前不生效
+let e1 = {"p": 1, "n": "x"}
+let e2 = {"p": 2, "n": "y"}
+let dq = heap([e1, e2], key = prio)
+e1["p"] = 5
+assert_eq(dq.peek()["n"], "x")
+dq.reheap()
+assert_eq(dq.peek()["n"], "y")
+
+// copy / 转换
+let cp = dq.copy()
+cp.push({"p": 0, "n": "z"})
+assert_eq(len(dq), 2)
+assert_eq(cp.peek()["n"], "z")
+let conv = heap.([3, 1, 2])
+assert_eq(list.(conv), [1, 2, 3])
+let from_max = heap.(heap([1, 2, 3], reverse = true))
+assert_eq(list.(from_max), [1, 2, 3])
+
+// 空堆错误
+assert_raises(do() { return heap().pop() }, IndexError)
+assert_raises(do() { return heap().peek() }, IndexError)

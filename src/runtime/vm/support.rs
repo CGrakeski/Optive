@@ -168,6 +168,16 @@ pub(super) fn index_value(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<Value
                 .cloned()
                 .ok_or_else(|| RuntimeError::key_err("key not found"))
         }
+        (Value::Deque(d), Value::Num(n)) => {
+            let i = num_to_isize(n)?;
+            let borrowed = d.borrow();
+            let len = borrowed.items.len() as isize;
+            let idx = if i < 0 { len + i } else { i };
+            if idx < 0 || idx >= len {
+                return Err(RuntimeError::index_err("deque index out of range"));
+            }
+            Ok(borrowed.items[idx as usize].clone())
+        }
         (Value::Frozen(frozen), key) => match frozen.as_ref() {
             FrozenValue::Dict(items) => {
                 let key = ValueKey::from_value(key)?;
@@ -219,6 +229,17 @@ pub(super) fn index_set(vm: &mut Vm, obj: &Value, idx: &Value, val: Value) -> Re
             vm.check_dict_write(d, key, &val)?;
             let k = ValueKey::from_value(key)?;
             d.borrow_mut().insert(k, val);
+            Ok(())
+        }
+        (Value::Deque(d), Value::Num(n)) => {
+            let i = num_to_isize(n)?;
+            let mut inner = d.borrow_mut();
+            let len = inner.items.len() as isize;
+            let idx = if i < 0 { len + i } else { i };
+            if idx < 0 || idx >= len {
+                return Err(RuntimeError::index_err("deque index out of range"));
+            }
+            inner.items[idx as usize] = val;
             Ok(())
         }
         (Value::Struct(_), _) => {
@@ -278,6 +299,9 @@ pub(super) fn slice_get(
             let out: String = indices.into_iter().map(|i| chars[i]).collect();
             Ok(Value::Text(out))
         }
+        Value::Deque(_) => Err(RuntimeError::type_err(
+            "deque does not support slicing; convert with list.(d) first",
+        )),
         Value::Struct(_) => vm.call_struct_method(
             obj,
             "__getitem__",
@@ -361,6 +385,17 @@ pub(super) fn del_index(vm: &mut Vm, obj: &Value, idx: &Value) -> Result<()> {
             if d.borrow_mut().remove(&k).is_none() {
                 return Err(RuntimeError::key_err("key not found"));
             }
+            Ok(())
+        }
+        (Value::Deque(d), Value::Num(n)) => {
+            let i = num_to_isize(n)?;
+            let mut inner = d.borrow_mut();
+            let len = inner.items.len() as isize;
+            let idx = if i < 0 { len + i } else { i };
+            if idx < 0 || idx >= len {
+                return Err(RuntimeError::index_err("deque index out of range"));
+            }
+            inner.items.remove(idx as usize);
             Ok(())
         }
         (Value::Struct(_), _) => {
@@ -666,6 +701,8 @@ pub(super) fn get_attr(vm: &mut Vm, obj: &Value, field: &str) -> Result<Value> {
         Value::List(list) => type_registry::get_list_method(list, field),
         Value::Dict(dict) => type_registry::get_dict_method(dict, field),
         Value::Set(set) => type_registry::get_set_method(set, field),
+        Value::Deque(deque) => type_registry::get_deque_method(deque, field),
+        Value::Heap(heap) => type_registry::get_heap_method(heap, field),
         Value::Tuple(tuple) => type_registry::get_tuple_method(tuple, field),
         Value::Bytes(bytes) => type_registry::get_bytes_method(bytes, field),
         Value::Task(t) => crate::concurrency::get_task_method(t, field),
@@ -824,6 +861,11 @@ pub(super) fn set_field(vm: &mut Vm, obj: &Value, field: &str, val: Value) -> Re
             vm.struct_constructions[state].1[idx] = true;
         }
         Ok(())
+    } else if matches!(obj, Value::Deque(_) | Value::Heap(_)) {
+        Err(RuntimeError::attr_err(format!(
+            "{} has no writable field {field}",
+            obj.type_name()
+        )))
     } else {
         Err(RuntimeError::msg("set_field on non-struct"))
     }

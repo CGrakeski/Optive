@@ -1,0 +1,44 @@
+import std.test.{ assert_eq, assert_raises }
+import std.iter.{ accumulate, pairwise, zip_longest, flat_map, to_list, take, repeat }
+
+// accumulate：默认加法、自定义 callable、initial（位置与关键字）
+assert_eq(to_list(accumulate([1, 2, 3])), [1, 3, 6])
+assert_eq(to_list(accumulate([1, 2, 3], do(a, b) { return a * b })), [1, 2, 6])
+assert_eq(to_list(accumulate([1, 2, 3], initial = 0)), [0, 1, 3, 6])
+assert_eq(
+  to_list(accumulate([1, 2, 3], do(a, b) { return a + b }, 10)),
+  [10, 11, 13, 16]
+)
+assert_eq(to_list(accumulate([], initial = 5)), [5])
+assert_eq(to_list(accumulate([])), [])
+
+// pairwise：相邻二元组，元素不足 2 个为空
+assert_eq(to_list(pairwise([1, 2, 3, 4])), [[1, 2], [2, 3], [3, 4]])
+assert_eq(to_list(pairwise([1])), [])
+assert_eq(to_list(pairwise([])), [])
+
+// zip_longest：以 fillvalue 补齐，全部耗尽即结束
+assert_eq(to_list(zip_longest([1, 2], ["a"])), [[1, "a"], [2, none]])
+assert_eq(
+  to_list(zip_longest([1], ["a", "b"], fillvalue = 0)),
+  [[1, "a"], [0, "b"]]
+)
+assert_eq(to_list(zip_longest([], [])), [])
+assert_eq(to_list(zip_longest([1, 2])), [[1], [2]])
+
+// flat_map：映射后展平一层
+assert_eq(
+  to_list(flat_map([1, 2, 3], do(x) { return [x, x * 10] })),
+  [1, 10, 2, 20, 3, 30]
+)
+assert_eq(to_list(flat_map([[1, 2], [], [3]], do(xs) { return xs })), [1, 2, 3])
+assert_eq(to_list(flat_map(["ab", "c"], do(s) { return s })), ["a", "b", "c"])
+
+// 惰性：可与无限迭代器组合
+assert_eq(to_list(take(accumulate(repeat(1)), 4)), [1, 2, 3, 4])
+assert_eq(to_list(take(flat_map(repeat(1), do(x) { return [x, x] }), 4)), [1, 1, 1, 1])
+
+// 参数错误
+assert_raises(do() { accumulate([1], 5) }, TypeError)
+assert_raises(do() { zip_longest([1], bogus = 0) }, TypeError)
+assert_raises(do() { zip_longest() }, TypeError)

@@ -174,6 +174,103 @@ impl Vm {
                     }
                     return Ok(None);
                 }
+                IteratorKind::Accumulate {
+                    func,
+                    source,
+                    initial,
+                    acc,
+                } => {
+                    if let Some(init) = initial.take() {
+                        *acc = Some(init.clone());
+                        return Ok(Some(init));
+                    }
+                    let source = source.clone();
+                    let func = func.clone();
+                    match self.advance_iterator(&source)? {
+                        Some(item) => match acc.clone() {
+                            Some(prev) => {
+                                let next_acc = match &func {
+                                    Some(f) => {
+                                        self.call_user_function(f.clone(), vec![prev, item])?
+                                    }
+                                    None => self.add_values(&prev, &item)?,
+                                };
+                                *acc = Some(next_acc.clone());
+                                return Ok(Some(next_acc));
+                            }
+                            None => {
+                                *acc = Some(item.clone());
+                                return Ok(Some(item));
+                            }
+                        },
+                        None => return Ok(None),
+                    }
+                }
+                IteratorKind::Pairwise { source, prev } => {
+                    let source = source.clone();
+                    loop {
+                        let Some(item) = self.advance_iterator(&source)? else {
+                            return Ok(None);
+                        };
+                        if let Some(p) = prev.take() {
+                            *prev = Some(item.clone());
+                            return Ok(Some(Value::List(Shared::new(vec![p, item]))));
+                        }
+                        *prev = Some(item);
+                    }
+                }
+                IteratorKind::ZipLongest {
+                    children,
+                    fill,
+                    done,
+                } => {
+                    let children = children.clone();
+                    let fill = fill.clone();
+                    let mut out = Vec::with_capacity(children.len());
+                    let mut any = false;
+                    for (i, child) in children.iter().enumerate() {
+                        if done[i] {
+                            out.push(fill.clone());
+                            continue;
+                        }
+                        match self.advance_iterator(child)? {
+                            Some(v) => {
+                                any = true;
+                                out.push(v);
+                            }
+                            None => {
+                                done[i] = true;
+                                out.push(fill.clone());
+                            }
+                        }
+                    }
+                    if !any {
+                        return Ok(None);
+                    }
+                    return Ok(Some(Value::List(Shared::new(out))));
+                }
+                IteratorKind::FlatMap {
+                    func,
+                    source,
+                    inner,
+                } => {
+                    let source = source.clone();
+                    let func = func.clone();
+                    loop {
+                        if let Some(inner_it) = inner.clone() {
+                            match self.advance_iterator(&inner_it)? {
+                                Some(v) => return Ok(Some(v)),
+                                None => *inner = None,
+                            }
+                        }
+                        let Some(item) = self.advance_iterator(&source)? else {
+                            return Ok(None);
+                        };
+                        let mapped = self.call_user_function(func.clone(), vec![item])?;
+                        let mapped_it = self.to_iterator_shared(&mapped)?;
+                        *inner = Some(mapped_it);
+                    }
+                }
                 IteratorKind::User { obj } => {
                     let obj = obj.clone();
                     drop(borrowed);

@@ -13,6 +13,8 @@
   - [04 并发](user/tutorials/04-concurrency.md)
   - [05 Python 互操作](user/tutorials/05-python-interop.md)
 - [语言速览](user/syntax.md)
+- [容器类型对照表](user/containers.md)
+- [并发模式与超时选型](user/concurrency-patterns.md)
 - [命令行手册](user/cli.md)
 - [Python 双向互操作](user/python.md)
 - [安全与能力边界](user/security.md)

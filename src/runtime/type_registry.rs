@@ -10,6 +10,7 @@ use crate::value::{BuiltinFn, DictMap, Num, TypeSpecData, Value};
 use crate::vm::Vm;
 
 mod coercion;
+mod containers;
 mod forms;
 mod magic;
 mod primitive;
@@ -22,6 +23,7 @@ pub use forms::{
     is_type_form, type_form_accepts, type_form_implies, type_form_infer, type_form_match_distance,
 };
 pub use magic::{bind_primitive_method, try_call_primitive_magic};
+pub use containers::{get_deque_method, get_heap_method};
 pub use primitive::{
     CORE_GLOBAL_TYPE_NAMES, get_bytes_method, get_dict_method, get_list_method, get_set_method,
     get_text_method, get_tuple_method, global_type_names, is_builtin_base, is_registered_primitive,
@@ -37,6 +39,11 @@ pub fn supports_convert(vm: &Vm, type_name: &str) -> bool {
         || vm.variant_defs.contains_key(type_name)
 }
 
+/// 该原始类型的构造器是否接受关键字参数（`deque(maxlen=)` / `heap(key=, reverse=)`）。
+pub fn primitive_ctor_accepts_keywords(type_name: &str) -> bool {
+    matches!(type_name, names::DEQUE | names::HEAP)
+}
+
 /// `name` 是否为已登记原始类型且 `val` 是其实例。
 pub fn check_primitive_instance(vm: &Vm, val: &Value, type_name: &str) -> Option<bool> {
     Some(match type_name {
@@ -47,6 +54,8 @@ pub fn check_primitive_instance(vm: &Vm, val: &Value, type_name: &str) -> Option
         n if n == names::LIST => matches!(val, Value::List(_)),
         n if n == names::DICT => matches!(val, Value::Dict(_)),
         n if n == names::SET => matches!(val, Value::Set(_)),
+        n if n == names::DEQUE => matches!(val, Value::Deque(_)),
+        n if n == names::HEAP => matches!(val, Value::Heap(_)),
         n if n == names::TUPLE => matches!(val, Value::Tuple(_)),
         n if n == names::BYTES => matches!(val, Value::Bytes(_)),
         n if n == names::ITERATOR => matches!(val, Value::Iterator(_)),
@@ -141,6 +150,8 @@ pub fn sample_value_for_type_name(name: &str) -> Value {
         names::LIST => Value::List(Shared::new(Vec::new())),
         names::DICT => Value::Dict(Shared::new(DictMap::new())),
         names::SET => Value::Set(Shared::new(crate::value::SetMap::new())),
+        names::DEQUE => Value::Deque(Shared::new(crate::value::DequeInner::default())),
+        names::HEAP => Value::Heap(Shared::new(crate::value::HeapInner::default())),
         names::TUPLE => Value::Tuple(Arc::from([])),
         names::BYTES => Value::Bytes(Arc::new(Vec::new())),
         names::ITERATOR => Value::Iterator(Shared::new(crate::value::IteratorState::from_list(
@@ -235,6 +246,8 @@ pub fn primitive_value_to_type_value(val: &Value) -> Option<Value> {
         }
         Value::Dict(_) => Some(Value::TypeRef(names::DICT.to_string())),
         Value::Set(_) => Some(Value::TypeRef(names::SET.to_string())),
+        Value::Deque(_) => Some(Value::TypeRef(names::DEQUE.to_string())),
+        Value::Heap(_) => Some(Value::TypeRef(names::HEAP.to_string())),
         Value::Tuple(t) => {
             if t.is_empty() {
                 Some(Value::TypeRef(names::TUPLE.to_string()))
@@ -312,7 +325,7 @@ fn dynamic_convert_handler(type_name: String) -> BuiltinFn {
 
 fn install_primitive_convert_handlers(vm: &mut Vm) {
     let static_prims: &[&'static str] = &[
-        "text", "num", "bool", "list", "iterator", "set", "tuple", "bytes", "ptr",
+        "text", "num", "bool", "list", "iterator", "set", "tuple", "bytes", "ptr", "deque", "heap",
     ];
     let mut types: Vec<String> = static_prims
         .iter()

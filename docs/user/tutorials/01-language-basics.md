@@ -289,8 +289,8 @@ AB
 
 - **列表**：`append(x)` 追加、`extend(xs)` 扩展、`pop()` 弹出；`len(xs)` 是内建函数，**不是** `xs.len()`；
 - **切片**：`xs[start:stop:step]`，省略起点/终点表示到边界，负数下标从末尾算，例如 `xs[-2:]`；字符串切片按 Unicode 字符计；
-- **字典**：`d[k]` 在键不存在时抛 `KeyError`；`d.get(k, default)` 更安全；`set(k, v)` 写入，`keys()`/`values()`/`items()` 返回列表；字典/集合的遍历顺序不应作为程序逻辑依赖；
-- **集合**：`{1, 2, 2}` 去重；空集合必须写 `set()`，因为 `{}` 是空字典；`add`/`remove` 增删，`in` 判断成员；
+- **字典**：`d[k]` 在键不存在时抛 `KeyError`；`d.get(k, default)` 更安全；`set(k, v)` 写入，`keys()`/`values()`/`items()` 返回列表；**字典保证插入顺序**：`keys()`/`values()`/`items()` 与 `for` 遍历严格按插入序，覆盖已有键不改变位置，删除后重新插入排到末尾；`remove(k)`（缺失抛 `KeyError`）/ `discard(k)`（缺失不报错）/ `update(other)` / `clear()` / `copy()` 与集合的方法词汇一致；
+- **集合**：`{1, 2, 2}` 去重；空集合必须写 `set()`，因为 `{}` 是空字典；`add`/`remove`/`discard` 增删，`in` 判断成员；集合代数方法 `union`/`intersection`/`difference`/`symmetric_difference` 与 `issubset`/`issuperset` 接受任意可迭代对象（以及就地版本 `update`/`intersection_update`/`difference_update`/`symmetric_difference_update`/`clear`）；运算符 `|`、`&`、`-`、`^` 只接受两个 `set`，`{1, 2} | [3]` 抛 `TypeError`（不做隐式转换）；集合不保证顺序；
 - **元组**：`(3, 4)` 不可变；单元素元组写 `(42,)`；`tuple.([1, 2])`、`list.({1, 2})`、`bytes.([65, 66])` 做类型转换；
 - **推导式**：列表 `[expr for (x in xs) if (cond)]`、集合 `{expr for (...)}`、字典 `{k: v for (...)}`；生成器表达式 `(expr for (...))` 是惰性的，常配合 `std.iter.to_list` 物化；
 - **混合类型容器**：`in`、`unique` 以及集合、字典键按值比较并区分类型，可处理混合类型；`{1, "1", true}` 有 3 个元素，`unique([1, "1", true, 1, none, none])` 得到 `[1, "1", true, none]`；
@@ -412,7 +412,7 @@ none
 - `throw` 只接受异常对象；`throw 1` 会得到 `TypeError: can only throw exception`；
 - `try { ... } catch (e) { ... }` 捕获任意异常（等价于捕获 `BaseException`）；`catch (e: ValueError)` 只捕获指定类型及其子类；`else` 在 `try` 块**没有抛异常**时执行；
 - 异常对象有 `e.message`（文本）和 `e.traceback`；未捕获的异常会终止程序并打印调用栈；
-- 常用内建异常：`BaseException`（所有异常的根）、`Exception`（多数业务异常的基类）、`RuntimeError`、`ValueError`、`TypeError`、`NameError`、`AttributeError`、`ArithmeticError`、`ZeroDivisionError`、`LookupError`、`KeyError`、`IndexError`、`IOError`、`AssertionError`、`NotImplementedError`、`RecursionError`、`DeadlockError`、`Cancelled`、`PythonError`；继承关系来自 `src/frontend/error.rs`（例如 `KeyError`/`IndexError` 属于 `LookupError`，`ZeroDivisionError` 属于 `ArithmeticError`，`RecursionError`/`DeadlockError` 属于 `RuntimeError`）；`Cancelled` 直接继承 `BaseException` 而不是 `Exception`，因此 `catch (e: Exception)` 不会捕获取消，需要 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`；
+- 常用内建异常：`BaseException`（所有异常的根）、`Exception`（多数业务异常的基类）、`RuntimeError`、`ValueError`、`TypeError`、`NameError`、`AttributeError`、`ArithmeticError`、`ZeroDivisionError`、`LookupError`、`KeyError`、`IndexError`、`IOError`、`AssertionError`、`NotImplementedError`、`RecursionError`、`DeadlockError`、`TimeoutError`、`Cancelled`、`PythonError`；继承关系来自 `src/frontend/error.rs`（例如 `KeyError`/`IndexError` 属于 `LookupError`，`ZeroDivisionError` 属于 `ArithmeticError`，`RecursionError`/`DeadlockError` 属于 `RuntimeError`，`TimeoutError` 直接继承 `Exception`，可被 `catch (e: Exception)` 捕获）；`Cancelled` 直接继承 `BaseException` 而不是 `Exception`，因此 `catch (e: Exception)` 不会捕获取消，需要 `catch (e: Cancelled)`、`catch (e: BaseException)` 或不带类型的 `catch (e)`；
 - `expr?` 用于 `Result` / `Option`：成功时解包取值，失败时从当前函数提前返回失败值（只能在非生成器函数内使用）；
 - 宿主内建错误可以直接捕获：未定义名称是 `NameError`（消息 `undefined name: ...`），`[1][99]` 是 `IndexError`（`index out of range`），`{"a": 1}["b"]` 是 `KeyError`（`key not found`），`1 / 0` 是 `ZeroDivisionError`（`division by zero`）。
 

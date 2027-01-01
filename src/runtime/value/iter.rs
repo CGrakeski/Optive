@@ -200,6 +200,102 @@ impl IteratorState {
                     None => *current += 1,
                 }
             },
+            IteratorKind::Accumulate {
+                func,
+                source,
+                initial,
+                acc,
+            } => {
+                if let Some(init) = initial.take() {
+                    *acc = Some(init.clone());
+                    return Ok(Some(init));
+                }
+                let source = source.clone();
+                let func = func.clone();
+                let next = source.borrow_mut().next_value(vm)?;
+                match next {
+                    Some(item) => match acc.clone() {
+                        Some(prev) => {
+                            let next_acc = match &func {
+                                Some(f) => vm.call_user_function(f.clone(), vec![prev, item])?,
+                                None => vm.add_values(&prev, &item)?,
+                            };
+                            *acc = Some(next_acc.clone());
+                            Ok(Some(next_acc))
+                        }
+                        None => {
+                            *acc = Some(item.clone());
+                            Ok(Some(item))
+                        }
+                    },
+                    None => Ok(None),
+                }
+            }
+            IteratorKind::Pairwise { source, prev } => {
+                let source = source.clone();
+                loop {
+                    let Some(item) = source.borrow_mut().next_value(vm)? else {
+                        return Ok(None);
+                    };
+                    if let Some(p) = prev.take() {
+                        *prev = Some(item.clone());
+                        return Ok(Some(Value::List(Shared::new(vec![p, item]))));
+                    }
+                    *prev = Some(item);
+                }
+            }
+            IteratorKind::ZipLongest {
+                children,
+                fill,
+                done,
+            } => {
+                let children = children.clone();
+                let fill = fill.clone();
+                let mut out = Vec::with_capacity(children.len());
+                let mut any = false;
+                for (i, child) in children.iter().enumerate() {
+                    if done[i] {
+                        out.push(fill.clone());
+                        continue;
+                    }
+                    match child.borrow_mut().next_value(vm)? {
+                        Some(v) => {
+                            any = true;
+                            out.push(v);
+                        }
+                        None => {
+                            done[i] = true;
+                            out.push(fill.clone());
+                        }
+                    }
+                }
+                if !any {
+                    return Ok(None);
+                }
+                Ok(Some(Value::List(Shared::new(out))))
+            }
+            IteratorKind::FlatMap {
+                func,
+                source,
+                inner,
+            } => {
+                let source = source.clone();
+                let func = func.clone();
+                loop {
+                    if let Some(inner_it) = inner.clone() {
+                        match inner_it.borrow_mut().next_value(vm)? {
+                            Some(v) => return Ok(Some(v)),
+                            None => *inner = None,
+                        }
+                    }
+                    let Some(item) = source.borrow_mut().next_value(vm)? else {
+                        return Ok(None);
+                    };
+                    let mapped = vm.call_user_function(func.clone(), vec![item])?;
+                    let mapped_it = vm.to_iterator_shared(&mapped)?;
+                    *inner = Some(mapped_it);
+                }
+            }
             IteratorKind::User { obj } => {
                 let obj = obj.clone();
                 match vm.try_call_magic(&obj, "__next__", vec![]) {
@@ -322,6 +418,11 @@ pub fn value_to_iterable(v: &Value) -> crate::Result<IteratorState> {
                 .collect();
             Ok(IteratorState::from_list(items))
         }
+        Value::Deque(d) => {
+            let items: Vec<Value> = d.borrow().items.iter().cloned().collect();
+            Ok(IteratorState::from_list(items))
+        }
+        Value::Heap(h) => Ok(IteratorState::from_list(h.borrow().sorted_values())),
         _ => Err(crate::error::RuntimeError::type_err(
             "object is not iterable",
         )),

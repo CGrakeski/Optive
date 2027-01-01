@@ -125,6 +125,8 @@ impl Value {
             Self::List(_) => "list",
             Self::Dict(_) => "dict",
             Self::Set(_) => "set",
+            Self::Deque(_) => "deque",
+            Self::Heap(_) => "heap",
             Self::Frozen(v) => v.type_name(),
             Self::Tuple(_) => "tuple",
             Self::Bytes(_) => "bytes",
@@ -187,6 +189,8 @@ impl Value {
             Self::List(v) => !v.borrow().is_empty(),
             Self::Dict(d) => !d.borrow().is_empty(),
             Self::Set(s) => !s.borrow().is_empty(),
+            Self::Deque(d) => !d.borrow().items.is_empty(),
+            Self::Heap(h) => !h.borrow().entries.is_empty(),
             Self::Frozen(v) => !v.is_empty(),
             Self::Tuple(t) => !t.is_empty(),
             Self::Bytes(b) => !b.is_empty(),
@@ -230,6 +234,24 @@ impl Value {
                     let parts: Vec<_> = borrowed.iter().map(key_display).collect();
                     format!("{{{}}}", parts.join(", "))
                 }
+            }
+            Self::Deque(d) => {
+                let parts: Vec<_> = d
+                    .borrow()
+                    .items
+                    .iter()
+                    .map(Self::display_string)
+                    .collect();
+                format!("deque([{}])", parts.join(", "))
+            }
+            Self::Heap(h) => {
+                let parts: Vec<_> = h
+                    .borrow()
+                    .sorted_values()
+                    .iter()
+                    .map(Self::display_string)
+                    .collect();
+                format!("heap([{}])", parts.join(", "))
             }
             Self::Frozen(v) => v.display_string(),
             Self::Tuple(t) => {
@@ -366,7 +388,56 @@ impl Value {
     pub fn sub(&self, other: &Self) -> Result<Self> {
         match (self, other) {
             (Self::Num(a), Self::Num(b)) => Ok(Self::Num(sub_num(a, b))),
+            (Self::Set(a), Self::Set(b)) => Ok(Self::Set(Shared::new(set_difference(
+                &a.borrow(),
+                &b.borrow(),
+            )))),
+            (Self::Set(_), _) | (_, Self::Set(_)) => {
+                Err(set_operand_type_err("-", self, other))
+            }
             _ => Err(RuntimeError::unsupported("unsupported - operation")),
+        }
+    }
+
+    pub fn bitand(&self, other: &Self) -> Result<Self> {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => Ok(Self::Num(bitand_num(a, b)?)),
+            (Self::Set(a), Self::Set(b)) => Ok(Self::Set(Shared::new(set_intersection(
+                &a.borrow(),
+                &b.borrow(),
+            )))),
+            (Self::Set(_), _) | (_, Self::Set(_)) => {
+                Err(set_operand_type_err("&", self, other))
+            }
+            _ => Err(RuntimeError::unsupported("unsupported & operation")),
+        }
+    }
+
+    pub fn bitor(&self, other: &Self) -> Result<Self> {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => Ok(Self::Num(bitor_num(a, b)?)),
+            (Self::Set(a), Self::Set(b)) => Ok(Self::Set(Shared::new(set_union(
+                &a.borrow(),
+                &b.borrow(),
+            )))),
+            (Self::Set(_), _) | (_, Self::Set(_)) => {
+                Err(set_operand_type_err("|", self, other))
+            }
+            _ => Err(RuntimeError::unsupported("unsupported | operation")),
+        }
+    }
+
+    pub fn bitxor(&self, other: &Self) -> Result<Self> {
+        match (self, other) {
+            (Self::Num(a), Self::Num(b)) => Ok(Self::Num(bitxor_num(a, b)?)),
+            (Self::Set(a), Self::Set(b)) => Ok(Self::Set(Shared::new(set_symmetric_difference(
+                &a.borrow(),
+                &b.borrow(),
+            )))),
+            (Self::Set(_), _) | (_, Self::Set(_)) => {
+                Err(set_operand_type_err("^", self, other))
+            }
+            _ => Err(RuntimeError::unsupported("unsupported ^ operation")),
         }
     }
 
@@ -394,9 +465,6 @@ impl Value {
     value_num_binop! {
         pow, pow_num, "**",
         rem, rem_num, "%",
-        bitand, bitand_num, "&",
-        bitor, bitor_num, "|",
-        bitxor, bitxor_num, "^",
         lshift, lshift_num, "<<",
         rshift, rshift_num, ">>",
     }
@@ -490,6 +558,48 @@ impl Value {
                 }
                 let ok = aa.iter().all(|k| bb.contains(k));
                 Ok(ok)
+            }
+            (Self::Deque(a), Self::Deque(b)) => {
+                if Shared::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                let aa = a.borrow();
+                let bb = b.borrow();
+                if aa.items.len() != bb.items.len() {
+                    return Ok(false);
+                }
+                for (x, y) in aa.items.iter().zip(bb.items.iter()) {
+                    if !x.eq_depth(y, depth + 1)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Self::Heap(a), Self::Heap(b)) => {
+                if Shared::ptr_eq(a, b) {
+                    return Ok(true);
+                }
+                let aa = a.borrow();
+                let bb = b.borrow();
+                if aa.entries.len() != bb.entries.len() {
+                    return Ok(false);
+                }
+                // 多重集相等：忽略 key / reverse / 插入历史，重复元素计次数。
+                let mut used = vec![false; bb.entries.len()];
+                for ea in &aa.entries {
+                    let mut matched = false;
+                    for (j, eb) in bb.entries.iter().enumerate() {
+                        if !used[j] && ea.value.eq_depth(&eb.value, depth + 1)? {
+                            used[j] = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if !matched {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
             }
             (Self::Tuple(a), Self::Tuple(b)) => {
                 if Arc::ptr_eq(a, b) {
@@ -628,6 +738,8 @@ pub fn values_identical(a: &Value, b: &Value) -> bool {
         (Value::List(x), Value::List(y)) => Shared::ptr_eq(x, y),
         (Value::Dict(x), Value::Dict(y)) => Shared::ptr_eq(x, y),
         (Value::Set(x), Value::Set(y)) => Shared::ptr_eq(x, y),
+        (Value::Deque(x), Value::Deque(y)) => Shared::ptr_eq(x, y),
+        (Value::Heap(x), Value::Heap(y)) => Shared::ptr_eq(x, y),
         (Value::Tuple(x), Value::Tuple(y)) => Arc::ptr_eq(x, y),
         (Value::Frozen(x), Value::Frozen(y)) => Arc::ptr_eq(x, y),
         (Value::Bytes(x), Value::Bytes(y)) => Arc::ptr_eq(x, y),
@@ -691,4 +803,56 @@ fn frozen_values_equal(a: &FrozenValue, b: &FrozenValue, depth: usize) -> Result
         }
         _ => Ok(false),
     }
+}
+
+/// `set` 与非 `set` 值做集合运算符时的统一类型错误（不做隐式转换）。
+fn set_operand_type_err(op: &str, a: &Value, b: &Value) -> RuntimeError {
+    RuntimeError::type_err(format!(
+        "unsupported operand type(s) for {op}: '{}' and '{}'",
+        a.type_name(),
+        b.type_name()
+    ))
+}
+
+fn set_union(a: &SetMap, b: &SetMap) -> SetMap {
+    let mut out = a.clone();
+    for key in b.iter() {
+        out.insert(key.clone());
+    }
+    out
+}
+
+fn set_intersection(a: &SetMap, b: &SetMap) -> SetMap {
+    let mut out = SetMap::new();
+    for key in a.iter() {
+        if b.contains(key) {
+            out.insert(key.clone());
+        }
+    }
+    out
+}
+
+fn set_difference(a: &SetMap, b: &SetMap) -> SetMap {
+    let mut out = SetMap::new();
+    for key in a.iter() {
+        if !b.contains(key) {
+            out.insert(key.clone());
+        }
+    }
+    out
+}
+
+fn set_symmetric_difference(a: &SetMap, b: &SetMap) -> SetMap {
+    let mut out = SetMap::new();
+    for key in a.iter() {
+        if !b.contains(key) {
+            out.insert(key.clone());
+        }
+    }
+    for key in b.iter() {
+        if !a.contains(key) {
+            out.insert(key.clone());
+        }
+    }
+    out
 }

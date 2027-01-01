@@ -31,6 +31,24 @@ pub(super) fn build_iter_module() -> Shared<ModuleObject> {
             ("all", builtin(iter_all)),
             ("repeat", builtin(iter_repeat)),
             ("cycle", builtin(iter_cycle)),
+            (
+                "accumulate",
+                Value::builtin_with_keywords(
+                    "accumulate",
+                    iter_accumulate,
+                    iter_accumulate_keywords,
+                ),
+            ),
+            ("pairwise", builtin(iter_pairwise)),
+            (
+                "zip_longest",
+                Value::builtin_with_keywords(
+                    "zip_longest",
+                    iter_zip_longest,
+                    iter_zip_longest_keywords,
+                ),
+            ),
+            ("flat_map", builtin(iter_flat_map)),
         ],
     )
 }
@@ -330,4 +348,154 @@ pub(super) fn func_zip(vm: &mut Vm, args: &[Value]) -> Result<Value> {
         ));
     }
     vm.zip_iterables(args.to_vec())
+}
+
+pub(super) fn iter_accumulate(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    iter_accumulate_keywords(vm, args, &crate::value::DictMap::new())
+}
+
+fn iter_accumulate_keywords(
+    vm: &mut Vm,
+    args: &[Value],
+    kwargs: &crate::value::DictMap,
+) -> Result<Value> {
+    if args.is_empty() || args.len() > 3 {
+        return Err(crate::error::RuntimeError::type_err(
+            "accumulate requires 1 to 3 arguments (iterable, callable?, initial?)",
+        ));
+    }
+    let mut func = match args.get(1) {
+        Some(Value::Function(f)) => Some(f.clone()),
+        Some(_) => {
+            return Err(crate::error::RuntimeError::type_err(
+                "accumulate: callable must be a function",
+            ));
+        }
+        None => None,
+    };
+    let mut initial = args.get(2).cloned();
+    for (key, value) in kwargs.iter() {
+        let ValueKey::Text(name) = key else {
+            return Err(crate::error::RuntimeError::type_err(
+                "accumulate: keywords must be text names",
+            ));
+        };
+        match name.as_str() {
+            "callable" => {
+                if func.is_some() {
+                    return Err(crate::error::RuntimeError::type_err(
+                        "accumulate: callable specified both positionally and by keyword",
+                    ));
+                }
+                let Value::Function(f) = value else {
+                    return Err(crate::error::RuntimeError::type_err(
+                        "accumulate: callable must be a function",
+                    ));
+                };
+                func = Some(f.clone());
+            }
+            "initial" => {
+                if initial.is_some() {
+                    return Err(crate::error::RuntimeError::type_err(
+                        "accumulate: initial specified both positionally and by keyword",
+                    ));
+                }
+                initial = Some(value.clone());
+            }
+            other => {
+                return Err(crate::error::RuntimeError::type_err(format!(
+                    "accumulate: unexpected keyword argument `{other}`"
+                )));
+            }
+        }
+    }
+    let source = value_to_iterator_rc(vm, &args[0])?;
+    vm.gc.track_iter(&source);
+    let it = Shared::new(IteratorState {
+        kind: IteratorKind::Accumulate {
+            func,
+            source,
+            initial,
+            acc: None,
+        },
+    });
+    vm.gc.track_iter(&it);
+    Ok(Value::Iterator(it))
+}
+
+pub(super) fn iter_pairwise(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    super::expect_arity("pairwise", args, 1)?;
+    let source = value_to_iterator_rc(vm, &args[0])?;
+    vm.gc.track_iter(&source);
+    let it = Shared::new(IteratorState {
+        kind: IteratorKind::Pairwise { source, prev: None },
+    });
+    vm.gc.track_iter(&it);
+    Ok(Value::Iterator(it))
+}
+
+pub(super) fn iter_zip_longest(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    iter_zip_longest_keywords(vm, args, &crate::value::DictMap::new())
+}
+
+fn iter_zip_longest_keywords(
+    vm: &mut Vm,
+    args: &[Value],
+    kwargs: &crate::value::DictMap,
+) -> Result<Value> {
+    if args.is_empty() {
+        return Err(crate::error::RuntimeError::type_err(
+            "zip_longest requires at least 1 iterable",
+        ));
+    }
+    let mut fill = Value::None;
+    for (key, value) in kwargs.iter() {
+        match key {
+            ValueKey::Text(name) if name == "fillvalue" => fill = value.clone(),
+            _ => {
+                return Err(crate::error::RuntimeError::type_err(
+                    "zip_longest only accepts the keyword argument `fillvalue`",
+                ));
+            }
+        }
+    }
+    let mut children = Vec::with_capacity(args.len());
+    for arg in args {
+        let child = value_to_iterator_rc(vm, arg)?;
+        vm.gc.track_iter(&child);
+        children.push(child);
+    }
+    let done = vec![false; children.len()];
+    let it = Shared::new(IteratorState {
+        kind: IteratorKind::ZipLongest {
+            children,
+            fill,
+            done,
+        },
+    });
+    vm.gc.track_iter(&it);
+    Ok(Value::Iterator(it))
+}
+
+pub(super) fn iter_flat_map(vm: &mut Vm, args: &[Value]) -> Result<Value> {
+    super::expect_arity("flat_map", args, 2)?;
+    let func = expect_callback_last(
+        "flat_map",
+        args,
+        1,
+        0,
+        "flat_map(iterable, callable)",
+        "flat_map(callable, iterable)",
+    )?;
+    let source = value_to_iterator_rc(vm, &args[0])?;
+    vm.gc.track_iter(&source);
+    let it = Shared::new(IteratorState {
+        kind: IteratorKind::FlatMap {
+            func,
+            source,
+            inner: None,
+        },
+    });
+    vm.gc.track_iter(&it);
+    Ok(Value::Iterator(it))
 }

@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::Result;
 use crate::error::RuntimeError;
@@ -29,6 +29,8 @@ pub mod names {
     pub const SET: &str = "set";
     pub const TUPLE: &str = "tuple";
     pub const BYTES: &str = "bytes";
+    pub const DEQUE: &str = "deque";
+    pub const HEAP: &str = "heap";
     pub const ITERATOR: &str = "iterator";
     pub const TYPE: &str = "type";
     pub const I8: &str = "i8";
@@ -46,8 +48,8 @@ pub mod names {
     pub const PTR: &str = "ptr";
 
     pub const ALL_PRIMITIVES: &[&str] = &[
-        NUM, TEXT, BOOL, NONE, LIST, DICT, SET, TUPLE, BYTES, ITERATOR, I8, U8, I16, U16, I32, U32,
-        I64, U64, ISIZE, USIZE, F32, F64, PTR,
+        NUM, TEXT, BOOL, NONE, LIST, DICT, SET, TUPLE, BYTES, DEQUE, HEAP, ITERATOR, I8, U8, I16,
+        U16, I32, U32, I64, U64, ISIZE, USIZE, F32, F64, PTR,
     ];
 }
 
@@ -61,6 +63,8 @@ pub const CORE_GLOBAL_TYPE_NAMES: &[&str] = &[
     names::SET,
     names::TUPLE,
     names::BYTES,
+    names::DEQUE,
+    names::HEAP,
     names::ITERATOR,
     names::NONE,
     names::TYPE,
@@ -127,6 +131,8 @@ pub const fn value_primitive_type(val: &Value) -> Option<&'static str> {
         Value::Set(_) => Some(names::SET),
         Value::Tuple(_) => Some(names::TUPLE),
         Value::Bytes(_) => Some(names::BYTES),
+        Value::Deque(_) => Some(names::DEQUE),
+        Value::Heap(_) => Some(names::HEAP),
         Value::Iterator(_) => Some(names::ITERATOR),
         _ => None,
     }
@@ -310,7 +316,11 @@ fn build_primitive_methods() -> PrimitiveMethodTable {
     let mut tuple_methods = FxHashMap::default();
     tuple_methods.insert("__len__".into(), len_magic.clone());
     let mut bytes_methods = FxHashMap::default();
-    bytes_methods.insert("__len__".into(), len_magic);
+    bytes_methods.insert("__len__".into(), len_magic.clone());
+    let mut deque_methods = FxHashMap::default();
+    deque_methods.insert("__len__".into(), len_magic.clone());
+    let mut heap_methods = FxHashMap::default();
+    heap_methods.insert("__len__".into(), len_magic);
 
     methods.insert(names::NUM.into(), num_methods);
     methods.insert(names::TEXT.into(), text_methods);
@@ -319,6 +329,8 @@ fn build_primitive_methods() -> PrimitiveMethodTable {
     methods.insert(names::SET.into(), set_methods);
     methods.insert(names::TUPLE.into(), tuple_methods);
     methods.insert(names::BYTES.into(), bytes_methods);
+    methods.insert(names::DEQUE.into(), deque_methods);
+    methods.insert(names::HEAP.into(), heap_methods);
     methods
 }
 
@@ -501,12 +513,100 @@ pub fn get_dict_method(dict: &Shared<DictMap>, field: &str) -> Result<Value> {
                 Ok(Value::List(Shared::new(pairs)))
             }))
         }
+        "remove" => {
+            let d = dict.clone();
+            Ok(Value::builtin(field, move |_vm, args| {
+                if args.len() != 1 {
+                    return Err(RuntimeError::type_err("remove requires 1 argument"));
+                }
+                let key = ValueKey::from_value(&args[0])?;
+                d.borrow_mut()
+                    .remove(&key)
+                    .ok_or_else(|| RuntimeError::key_err("key not found"))
+            }))
+        }
+        "discard" => {
+            let d = dict.clone();
+            Ok(Value::builtin(field, move |_vm, args| {
+                if args.len() != 1 {
+                    return Err(RuntimeError::type_err("discard requires 1 argument"));
+                }
+                let key = ValueKey::from_value(&args[0])?;
+                d.borrow_mut().remove(&key);
+                Ok(Value::None)
+            }))
+        }
+        "update" => {
+            let d = dict.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "update requires at least 1 argument",
+                    ));
+                }
+                for arg in args {
+                    let entries: Vec<(Value, Value)> = match arg {
+                        Value::Dict(other) => other
+                            .borrow()
+                            .iter()
+                            .map(|(k, v)| (crate::value::value_key_to_value(k), v.clone()))
+                            .collect(),
+                        other => {
+                            let it = vm.to_iterator_shared(other)?;
+                            let mut pairs = Vec::new();
+                            while let Some(item) = vm.advance_iterator(&it)? {
+                                let pair = match &item {
+                                    Value::List(pair) => pair.borrow().clone(),
+                                    Value::Tuple(t) => t.to_vec(),
+                                    _ => {
+                                        return Err(RuntimeError::type_err(
+                                            "dict.update expects [key, value] pairs",
+                                        ));
+                                    }
+                                };
+                                if pair.len() != 2 {
+                                    return Err(RuntimeError::type_err(
+                                        "dict.update expects [key, value] pairs",
+                                    ));
+                                }
+                                pairs.push((pair[0].clone(), pair[1].clone()));
+                            }
+                            pairs
+                        }
+                    };
+                    let mut keys = Vec::with_capacity(entries.len());
+                    for (k, v) in &entries {
+                        vm.check_dict_write(&d, k, v)?;
+                        keys.push(ValueKey::from_value(k)?);
+                    }
+                    let mut guard = d.borrow_mut();
+                    for (key, (_, v)) in keys.into_iter().zip(entries) {
+                        guard.insert(key, v);
+                    }
+                }
+                Ok(Value::None)
+            }))
+        }
+        "clear" => {
+            let d = dict.clone();
+            Ok(Value::builtin(field, move |_vm, _args| {
+                d.borrow_mut().clear();
+                Ok(Value::None)
+            }))
+        }
+        "copy" => {
+            let d = dict.clone();
+            Ok(Value::builtin(field, move |_vm, _args| {
+                Ok(Value::Dict(Shared::new(d.borrow().clone())))
+            }))
+        }
         _ => Err(RuntimeError::attr_err(format!(
             "dict has no method {field}"
         ))),
     }
 }
 
+#[allow(clippy::mutable_key_type)]
 pub fn get_set_method(set: &Shared<crate::value::SetMap>, field: &str) -> Result<Value> {
     match field {
         "add" => {
@@ -543,8 +643,245 @@ pub fn get_set_method(set: &Shared<crate::value::SetMap>, field: &str) -> Result
                 Ok(Value::Bool(s.borrow().contains(&key)))
             }))
         }
+        "discard" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |_vm, args| {
+                if args.len() != 1 {
+                    return Err(RuntimeError::type_err("discard requires 1 argument"));
+                }
+                let key = ValueKey::from_value(&args[0])?;
+                s.borrow_mut().remove(&key);
+                Ok(Value::None)
+            }))
+        }
+        "union" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "union requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    for key in collect_iterable_keys(vm, arg)? {
+                        out.insert(key);
+                    }
+                }
+                Ok(Value::Set(Shared::new(out)))
+            }))
+        }
+        "intersection" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "intersection requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    let keys: FxHashSet<ValueKey> =
+                        collect_iterable_keys(vm, arg)?.into_iter().collect();
+                    let mut next = crate::value::SetMap::new();
+                    for key in out.iter() {
+                        if keys.contains(key) {
+                            next.insert(key.clone());
+                        }
+                    }
+                    out = next;
+                }
+                Ok(Value::Set(Shared::new(out)))
+            }))
+        }
+        "difference" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "difference requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    for key in collect_iterable_keys(vm, arg)? {
+                        out.remove(&key);
+                    }
+                }
+                Ok(Value::Set(Shared::new(out)))
+            }))
+        }
+        "symmetric_difference" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "symmetric_difference requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    let keys = collect_iterable_keys(vm, arg)?;
+                    let rhs: FxHashSet<ValueKey> = keys.iter().cloned().collect();
+                    let mut next = crate::value::SetMap::new();
+                    for key in out.iter() {
+                        if !rhs.contains(key) {
+                            next.insert(key.clone());
+                        }
+                    }
+                    for key in keys {
+                        if !out.contains(&key) {
+                            next.insert(key);
+                        }
+                    }
+                    out = next;
+                }
+                Ok(Value::Set(Shared::new(out)))
+            }))
+        }
+        "issubset" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.len() != 1 {
+                    return Err(RuntimeError::type_err("issubset requires 1 argument"));
+                }
+                let keys: FxHashSet<ValueKey> =
+                    collect_iterable_keys(vm, &args[0])?.into_iter().collect();
+                let borrowed = s.borrow();
+                Ok(Value::Bool(borrowed.iter().all(|k| keys.contains(k))))
+            }))
+        }
+        "issuperset" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.len() != 1 {
+                    return Err(RuntimeError::type_err("issuperset requires 1 argument"));
+                }
+                let keys = collect_iterable_keys(vm, &args[0])?;
+                let borrowed = s.borrow();
+                Ok(Value::Bool(keys.iter().all(|k| borrowed.contains(k))))
+            }))
+        }
+        "update" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "update requires at least 1 argument",
+                    ));
+                }
+                let mut pending = Vec::new();
+                for arg in args {
+                    let items = collect_iterable_values(vm, arg)?;
+                    for item in &items {
+                        vm.check_set_element_write(&s, item)?;
+                        pending.push(ValueKey::from_value(item)?);
+                    }
+                }
+                let mut guard = s.borrow_mut();
+                for key in pending {
+                    guard.insert(key);
+                }
+                Ok(Value::None)
+            }))
+        }
+        "intersection_update" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "intersection_update requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    let keys: FxHashSet<ValueKey> =
+                        collect_iterable_keys(vm, arg)?.into_iter().collect();
+                    let mut next = crate::value::SetMap::new();
+                    for key in out.iter() {
+                        if keys.contains(key) {
+                            next.insert(key.clone());
+                        }
+                    }
+                    out = next;
+                }
+                *s.borrow_mut() = out;
+                Ok(Value::None)
+            }))
+        }
+        "difference_update" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "difference_update requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    for key in collect_iterable_keys(vm, arg)? {
+                        out.remove(&key);
+                    }
+                }
+                *s.borrow_mut() = out;
+                Ok(Value::None)
+            }))
+        }
+        "symmetric_difference_update" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |vm, args| {
+                if args.is_empty() {
+                    return Err(RuntimeError::type_err(
+                        "symmetric_difference_update requires at least 1 argument",
+                    ));
+                }
+                let mut out = s.borrow().clone();
+                for arg in args {
+                    let keys = collect_iterable_keys(vm, arg)?;
+                    let rhs: FxHashSet<ValueKey> = keys.iter().cloned().collect();
+                    let mut next = crate::value::SetMap::new();
+                    for key in out.iter() {
+                        if !rhs.contains(key) {
+                            next.insert(key.clone());
+                        }
+                    }
+                    for key in keys {
+                        if !out.contains(&key) {
+                            next.insert(key);
+                        }
+                    }
+                    out = next;
+                }
+                *s.borrow_mut() = out;
+                Ok(Value::None)
+            }))
+        }
+        "clear" => {
+            let s = set.clone();
+            Ok(Value::builtin(field, move |_vm, _args| {
+                s.borrow_mut().clear();
+                Ok(Value::None)
+            }))
+        }
         _ => Err(RuntimeError::attr_err(format!("set has no method {field}"))),
     }
+}
+
+/// 把任意可迭代对象展开为值列表（失败时保持原始错误）。
+fn collect_iterable_values(vm: &mut Vm, value: &Value) -> Result<Vec<Value>> {
+    let it = vm.to_iterator_shared(value)?;
+    let mut out = Vec::new();
+    while let Some(item) = vm.advance_iterator(&it)? {
+        out.push(item);
+    }
+    Ok(out)
+}
+
+fn collect_iterable_keys(vm: &mut Vm, value: &Value) -> Result<Vec<ValueKey>> {
+    collect_iterable_values(vm, value)?
+        .iter()
+        .map(ValueKey::from_value)
+        .collect()
 }
 
 pub fn get_tuple_method(_tuple: &Arc<[Value]>, field: &str) -> Result<Value> {

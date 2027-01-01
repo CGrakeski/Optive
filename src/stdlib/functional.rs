@@ -14,6 +14,7 @@ pub(super) fn build_functional_module() -> Shared<ModuleObject> {
         &[
             ("map", builtin(func_map)),
             ("filter", builtin(func_filter)),
+            // 规范入口是 `std.iter.zip`；此处保留为兼容别名（docs/user/syntax.md 有说明）。
             ("zip", builtin(func_zip)),
             ("reduce", builtin(func_reduce)),
             ("compose", builtin(func_compose)),

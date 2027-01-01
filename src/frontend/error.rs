@@ -22,6 +22,8 @@ pub enum ExceptionKind {
     IndexError,
     NameError,
     IOError,
+    /// 超时（`with_timeout` 作用域、`Channel.*_timeout` 等）。
+    TimeoutError,
     AssertionError,
     NotImplemented,
     RecursionError,
@@ -50,6 +52,7 @@ impl ExceptionKind {
         Self::IndexError,
         Self::NameError,
         Self::IOError,
+        Self::TimeoutError,
         Self::AssertionError,
         Self::NotImplemented,
         Self::RecursionError,
@@ -77,6 +80,7 @@ impl ExceptionKind {
             Self::IndexError => "IndexError",
             Self::NameError => "NameError",
             Self::IOError => "IOError",
+            Self::TimeoutError => "TimeoutError",
             Self::AssertionError => "AssertionError",
             Self::NotImplemented => "NotImplementedError",
             Self::RecursionError => "RecursionError",
@@ -105,6 +109,7 @@ impl ExceptionKind {
             | Self::AttributeError
             | Self::NameError
             | Self::IOError
+            | Self::TimeoutError
             | Self::AssertionError
             | Self::NotImplemented => Some(Self::Exception),
             Self::UnsupportedOp => Some(Self::TypeError),
@@ -257,6 +262,10 @@ impl RuntimeError {
 
     pub fn cancelled(message: impl Into<String>) -> Self {
         Self::typed(ExceptionKind::Cancelled, message)
+    }
+
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self::typed(ExceptionKind::TimeoutError, message)
     }
 
     #[must_use]

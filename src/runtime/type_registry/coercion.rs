@@ -47,11 +47,14 @@ fn ctor_same(type_name: &str, arg: &Value) -> Result<Value> {
 
 /// 构造原始类型值：`type(args)` — 非类型转换。
 pub fn call_primitive_ctor(
-    _vm: &mut Vm,
+    vm: &mut Vm,
     type_name: &str,
     args: Vec<Value>,
+    kwargs: DictMap,
 ) -> Option<Result<Value>> {
     match type_name {
+        names::DEQUE => Some(super::containers::construct_deque_value(vm, args, kwargs)),
+        names::HEAP => Some(super::containers::construct_heap_value(vm, args, kwargs)),
         names::TEXT if args.len() == 1 => Some(ctor_same(names::TEXT, &args[0])),
         names::NUM if args.len() == 1 => Some(ctor_same(names::NUM, &args[0])),
         names::BOOL if args.len() == 1 => Some(ctor_same(names::BOOL, &args[0])),
@@ -113,7 +116,9 @@ pub fn call_primitive_convert(
         names::SET => Some(convert_to_set(vm, value)),
         names::TUPLE => Some(convert_to_tuple(vm, value)),
         names::BYTES => Some(convert_to_bytes(value)),
-        names::ITERATOR => Some(convert_to_iterator(value)),
+        names::DEQUE => Some(super::containers::new_deque_from_iterable(vm, value)),
+        names::HEAP => Some(super::containers::new_heap_from_iterable(vm, value)),
+        names::ITERATOR => Some(convert_to_iterator(vm, value)),
         names::PTR => Some(convert_to_ptr(value)),
         n if crate::sized::SizedNum::ALL_NAMES.contains(&n) => Some(convert_to_sized(n, value)),
         n if crate::c_types::lookup_c_type(n).is_some() => Some(convert_to_c_type(n, value)),
@@ -349,6 +354,10 @@ fn convert_to_list(vm: &mut Vm, arg: &Value) -> Result<Value> {
                 .collect();
             Ok(Value::List(Shared::new(items)))
         }
+        Value::Deque(d) => Ok(Value::List(Shared::new(
+            super::containers::deque_to_vec(d),
+        ))),
+        Value::Heap(h) => Ok(Value::List(Shared::new(h.borrow().sorted_values()))),
         other => Err(type_convert_error(names::LIST, other)),
     }
 }
@@ -377,6 +386,13 @@ fn convert_to_set(vm: &mut Vm, arg: &Value) -> Result<Value> {
             }
             Ok(Value::Set(Shared::new(set)))
         }
+        Value::Deque(_) | Value::Heap(_) => {
+            let mut set = crate::value::SetMap::new();
+            for item in iterable_items(vm, arg)? {
+                set.insert(ValueKey::from_value(&item)?);
+            }
+            Ok(Value::Set(Shared::new(set)))
+        }
         other => Err(type_convert_error(names::SET, other)),
     }
 }
@@ -400,6 +416,9 @@ fn convert_to_tuple(vm: &mut Vm, arg: &Value) -> Result<Value> {
             }
             Ok(Value::Tuple(out.into()))
         }
+        Value::Deque(_) | Value::Heap(_) => {
+            Ok(Value::Tuple(iterable_items(vm, arg)?.into()))
+        }
         other => Err(type_convert_error(names::TUPLE, other)),
     }
 }
@@ -413,7 +432,7 @@ fn convert_to_bytes(arg: &Value) -> Result<Value> {
     }
 }
 
-fn convert_to_iterator(arg: &Value) -> Result<Value> {
+fn convert_to_iterator(vm: &mut Vm, arg: &Value) -> Result<Value> {
     match arg {
         Value::List(lst) => Ok(IteratorState::from_list(lst.borrow().clone()).into_value()),
         Value::Tuple(t) => Ok(IteratorState::from_list(t.to_vec()).into_value()),
@@ -426,7 +445,25 @@ fn convert_to_iterator(arg: &Value) -> Result<Value> {
             Ok(IteratorState::from_list(items).into_value())
         }
         Value::Iterator(it) => Ok(Value::Iterator(it.clone())),
+        Value::Deque(_) | Value::Heap(_) => {
+            Ok(IteratorState::from_list(iterable_items(vm, arg)?).into_value())
+        }
         other => Err(type_convert_error(names::ITERATOR, other)),
+    }
+}
+
+fn iterable_items(vm: &mut Vm, value: &Value) -> Result<Vec<Value>> {
+    match value {
+        Value::Deque(d) => Ok(super::containers::deque_to_vec(d)),
+        Value::Heap(h) => Ok(h.borrow().sorted_values()),
+        other => {
+            let it = vm.to_iterator_shared(other)?;
+            let mut out = Vec::new();
+            while let Some(item) = vm.advance_iterator(&it)? {
+                out.push(item);
+            }
+            Ok(out)
+        }
     }
 }
 

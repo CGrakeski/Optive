@@ -1209,7 +1209,7 @@ try {
     std.time.sleep(5.0)
     reached = true
   }
-} catch (e: Cancelled) {
+} catch (e: TimeoutError) {
   caught = e.message
 }
 let elapsed = std.time.monotonic() - start
@@ -1233,7 +1233,7 @@ try {
       x = x + 1
     }
   }
-} catch (e: Cancelled) {
+} catch (e: TimeoutError) {
   caught = e.message
 }
 let elapsed = std.time.monotonic() - start
@@ -1254,7 +1254,7 @@ let t = go do {
       std.time.sleep(5.0)
       msg = "reached"
     }
-  } catch (e: Cancelled) {
+  } catch (e: TimeoutError) {
     msg = e.message
   }
   return msg
@@ -1280,7 +1280,7 @@ try {
     }
     await child
   }
-} catch (e: Cancelled) {
+} catch (e: TimeoutError) {
   caught = e.message
 }
 std.time.sleep(0.1)
@@ -1313,12 +1313,12 @@ var z = 0
 var n = 0
 try {
   with (std.async.with_timeout(0)) { z = 1 }
-} catch (e: Cancelled) {
+} catch (e: TimeoutError) {
   if (e.message == "timeout") { z = 2 }
 }
 try {
   with (std.async.with_timeout(-1.0)) { n = 1 }
-} catch (e: Cancelled) {
+} catch (e: TimeoutError) {
   if (e.message == "timeout") { n = 2 }
 }
 z == 2 and n == 2
@@ -1335,7 +1335,7 @@ let ctx = std.async.with_timeout(0.01)
 std.time.sleep(0.05)
 let expired_ok = ctx.expired() and ctx.cancelled()
 var check_ok = false
-try { ctx.check() } catch (e: Cancelled) { check_ok = e.message == "timeout" }
+try { ctx.check() } catch (e: TimeoutError) { check_ok = e.message == "timeout" }
 expired_ok and check_ok
 "#,
         true,
@@ -1344,7 +1344,8 @@ expired_ok and check_ok
 
 #[test]
 fn with_timeout_runs_defer_cleanup_once() {
-    // 超时只投递一次取消：块内 defer 清理（含 sleep）不得被二次取消打断。
+    // 超时后 defer 清理只执行一次；已过期的超时作用域内不可再阻塞，
+    // 清理代码应保持非阻塞（阻塞等待会立刻再抛 TimeoutError）。
     assert_bool(
         r#"
 var cleaned = false
@@ -1352,15 +1353,363 @@ var caught = ""
 try {
   with (std.async.with_timeout(0.03)) {
     defer {
-      std.time.sleep(0.01)
       cleaned = true
     }
     std.time.sleep(5.0)
   }
-} catch (e: Cancelled) {
+} catch (e: TimeoutError) {
   caught = e.message
 }
 cleaned and caught == "timeout"
+"#,
+        true,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 4：超时错误、带超时等待与 CAS
+// ---------------------------------------------------------------------------
+
+#[test]
+fn channel_recv_timeout_receives_and_closed_returns_none() {
+    assert_bool(
+        r#"
+let ch = Channel(1)
+ch.send(9)
+let got = ch.recv_timeout(0.5)
+ch.close()
+let start = std.time.monotonic()
+let closed = ch.recv_timeout(5.0)
+let fast = std.time.monotonic() - start < 1.0
+got == 9 and closed == none and fast
+"#,
+        true,
+    );
+}
+
+#[test]
+fn channel_recv_timeout_times_out_with_timeout_error() {
+    assert_bool(
+        r#"
+let ch = Channel()
+var kind = ""
+var is_exc = false
+let start = std.time.monotonic()
+try {
+  ch.recv_timeout(0.05)
+} catch (e) {
+  kind = type(e)
+  is_exc = isinstance(e, Exception) and e.message == "timeout"
+}
+let elapsed = std.time.monotonic() - start
+elapsed >= 0.03 and elapsed < 2.0 and kind == "TimeoutError" and is_exc
+"#,
+        true,
+    );
+}
+
+#[test]
+fn channel_recv_timeout_wakes_on_later_send() {
+    assert_num(
+        r#"
+let ch = Channel()
+go do {
+  std.time.sleep(0.02)
+  ch.send(42)
+}
+ch.recv_timeout(1.0)
+"#,
+        "42",
+    );
+}
+
+#[test]
+fn channel_send_timeout_times_out_then_succeeds() {
+    assert_bool(
+        r#"
+let ch = Channel(1)
+ch.send(1)
+var timed_out = false
+let start = std.time.monotonic()
+try {
+  ch.send_timeout(2, 0.05)
+} catch (e: TimeoutError) {
+  timed_out = e.message == "timeout"
+}
+let elapsed = std.time.monotonic() - start
+let first = ch.recv()
+ch.send_timeout(3, 0.5)
+let second = ch.recv()
+timed_out and elapsed >= 0.03 and elapsed < 2.0 and first == 1 and second == 3
+"#,
+        true,
+    );
+}
+
+#[test]
+fn channel_send_timeout_closed_channel_errors() {
+    assert_bool(
+        r#"
+let ch = Channel(1)
+ch.close()
+var ok = false
+try {
+  ch.send_timeout(1, 0.5)
+} catch (e: RuntimeError) {
+  ok = e.message == "ChannelClosed: cannot send on closed channel"
+}
+ok
+"#,
+        true,
+    );
+}
+
+#[test]
+fn channel_send_timeout_rendezvous_completes_with_receiver() {
+    assert_num(
+        r#"
+let ch = Channel()
+let out = Channel(1)
+go do {
+  let v = ch.recv()
+  out.send(v)
+}
+ch.send_timeout(17, 1.0)
+out.recv()
+"#,
+        "17",
+    );
+}
+
+#[test]
+fn cond_wait_timeout_returns_false_and_relocks() {
+    assert_bool(
+        r#"
+let m = Mutex(7)
+let cv = Cond()
+let g = m.lock()
+let timed = cv.wait_timeout(g, 0.03)
+let value_after = g.get()
+g.unlock()
+let g2 = m.lock()
+let value2 = g2.get()
+g2.unlock()
+timed == false and value_after == 7 and value2 == 7
+"#,
+        true,
+    );
+}
+
+#[test]
+fn cond_wait_timeout_wakes_and_returns_true() {
+    assert_bool(
+        r#"
+let m = Mutex(0)
+let cv = Cond()
+let t = go do {
+  std.time.sleep(0.02)
+  let g = m.lock()
+  g.set(42)
+  cv.signal()
+  g.unlock()
+}
+let g = m.lock()
+var saw_timeout = false
+loop {
+  if (g.get() == 42) {
+    break
+  }
+  let woken = cv.wait_timeout(g, 1.0)
+  if (not woken) {
+    saw_timeout = true
+    break
+  }
+}
+let v = g.get()
+g.unlock()
+await t
+v == 42 and (not saw_timeout)
+"#,
+        true,
+    );
+}
+
+#[test]
+fn barrier_wait_timeout_times_out_and_cleans_up() {
+    assert_bool(
+        r#"
+let b = Barrier(2)
+let first = b.wait_timeout(0.03)
+let second = b.wait_timeout(0.03)
+first == false and second == false
+"#,
+        true,
+    );
+}
+
+#[test]
+fn barrier_wait_timeout_parties_pass() {
+    assert_bool(
+        r#"
+let b = Barrier(2)
+let t = go do {
+  return b.wait_timeout(2.0)
+}
+std.time.sleep(0.02)
+let main_ok = b.wait_timeout(2.0)
+let child_ok = await t
+main_ok == true and child_ok == true
+"#,
+        true,
+    );
+}
+
+#[test]
+fn semaphore_acquire_timeout_bool_semantics() {
+    assert_bool(
+        r#"
+let sem = Semaphore(1)
+let first = sem.acquire_timeout(0.05)
+let blocked = sem.acquire_timeout(0.03)
+sem.release()
+let third = sem.acquire_timeout(0.05)
+first and (not blocked) and third
+"#,
+        true,
+    );
+}
+
+#[test]
+fn semaphore_acquire_timeout_wakes_on_release() {
+    assert_bool(
+        r#"
+let sem = Semaphore(0)
+let t = go do {
+  std.time.sleep(0.02)
+  sem.release()
+}
+let got = sem.acquire_timeout(2.0)
+await t
+got == true
+"#,
+        true,
+    );
+}
+
+#[test]
+fn atomic_compare_exchange_returns_old_value() {
+    assert_bool(
+        r#"
+let a = std.sync.Atomic.num(5)
+let old1 = a.compare_exchange(5, 9)
+let old2 = a.compare_exchange(5, 11)
+let old3 = a.compare_exchange(9, 11)
+let b = std.sync.Atomic.bool(false)
+let old4 = b.compare_exchange(false, true)
+let old5 = b.compare_exchange(false, false)
+old1 == 5 and old2 == 9 and old3 == 9 and a.get() == 11 and old4 == false and old5 == true and b.get() == true
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_child_receives_cancelled_not_timeout_error() {
+    assert_bool(
+        r#"
+var child = none
+var owner_kind = "none"
+var child_kind = "none"
+try {
+  with (std.async.with_timeout(0.05)) {
+    child = go do {
+      std.time.sleep(5.0)
+      return "finished"
+    }
+    await child
+  }
+} catch (e) {
+  owner_kind = type(e)
+}
+try {
+  await child
+} catch (e) {
+  child_kind = type(e)
+}
+owner_kind == "TimeoutError" and child_kind == "Cancelled" and child.cancelled()
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_cancels_gather_children() {
+    assert_bool(
+        r#"
+var a = none
+var b = none
+var caught = "none"
+try {
+  with (std.async.with_timeout(0.05)) {
+    a = go do {
+      let c = Channel()
+      c.recv()
+    }
+    b = go do { std.time.sleep(5.0) }
+    std.async.gather([a, b])
+  }
+} catch (e) {
+  caught = type(e)
+}
+std.time.sleep(0.05)
+caught == "TimeoutError" and a.cancelled() and b.cancelled()
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_cancels_race_wait() {
+    assert_bool(
+        r#"
+var slow = none
+var caught = "none"
+try {
+  with (std.async.with_timeout(0.05)) {
+    slow = go do { std.time.sleep(5.0)
+      return 1
+    }
+    std.async.race([slow])
+  }
+} catch (e) {
+  caught = type(e)
+}
+std.time.sleep(0.05)
+caught == "TimeoutError" and slow.cancelled()
+"#,
+        true,
+    );
+}
+
+#[test]
+fn with_timeout_interrupts_par_map() {
+    assert_bool(
+        r#"
+func slow(x) {
+  std.time.sleep(5.0)
+  return x
+}
+var caught = "none"
+let start = std.time.monotonic()
+try {
+  with (std.async.with_timeout(0.05)) {
+    std.async.par_map([1, 2], slow)
+  }
+} catch (e) {
+  caught = type(e)
+}
+let elapsed = std.time.monotonic() - start
+caught == "TimeoutError" and elapsed < 2.0
 "#,
         true,
     );

@@ -39,6 +39,23 @@ pub fn get_channel_method(ch: &Shared<ChannelInner>, field: &str) -> Result<Valu
             }
             vm.channel_recv(&ch)
         }),
+        "recv_timeout" => method!("recv_timeout", ch, vm, |args| {
+            if args.len() != 1 {
+                return Err(RuntimeError::type_err(
+                    "Channel.recv_timeout requires 1 numeric seconds argument",
+                ));
+            }
+            vm.channel_recv_timeout(&ch, &args[0])
+        }),
+        "send_timeout" => method!("send_timeout", ch, vm, |args| {
+            if args.len() != 2 {
+                return Err(RuntimeError::type_err(
+                    "Channel.send_timeout requires (value, seconds) arguments",
+                ));
+            }
+            vm.channel_send_timeout(&ch, args[0].clone(), &args[1])?;
+            Ok(Value::None)
+        }),
         "close" => method!("close", ch, vm, |args| {
             if !args.is_empty() {
                 return Err(RuntimeError::type_err("Channel.close takes no arguments"));
@@ -90,6 +107,23 @@ fn close_stream_iterator(it: &Shared<IteratorState>, vm: &mut crate::vm::Vm) {
             IteratorKind::Chain { sources, current } => {
                 *current = sources.len();
                 nested.extend(sources.iter().cloned());
+            }
+            IteratorKind::Accumulate { source, .. } | IteratorKind::Pairwise { source, .. } => {
+                nested.push(source.clone());
+            }
+            IteratorKind::ZipLongest {
+                children, done, ..
+            } => {
+                for d in done.iter_mut() {
+                    *d = true;
+                }
+                nested.extend(children.iter().cloned());
+            }
+            IteratorKind::FlatMap { source, inner, .. } => {
+                nested.push(source.clone());
+                if let Some(it) = inner.take() {
+                    nested.push(it);
+                }
             }
             IteratorKind::User { .. } => {}
             IteratorKind::List { items, index } => {
@@ -316,6 +350,14 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
             }
             vm.semaphore_acquire(&s)
         }),
+        ("Semaphore", "acquire_timeout") => method!(field, s, vm, |args| {
+            if args.len() != 1 {
+                return Err(RuntimeError::type_err(
+                    "Semaphore.acquire_timeout requires 1 numeric seconds argument",
+                ));
+            }
+            vm.semaphore_acquire_timeout(&s, &args[0])
+        }),
         ("Semaphore", "release") => method!(field, s, vm, |args| {
             if !args.is_empty() {
                 return Err(RuntimeError::type_err(
@@ -345,6 +387,14 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
             }
             vm.barrier_wait(&s)
         }),
+        ("Barrier", "wait_timeout") => method!(field, s, vm, |args| {
+            if args.len() != 1 {
+                return Err(RuntimeError::type_err(
+                    "Barrier.wait_timeout requires 1 numeric seconds argument",
+                ));
+            }
+            vm.barrier_wait_timeout(&s, &args[0])
+        }),
         // --- Cond ---
         ("Cond", "wait") => method!(field, s, vm, |args| {
             // Cond.wait(mutex_guard) — 释放 Mutex 再等待，唤醒后重新加锁
@@ -357,6 +407,18 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
                 return Err(RuntimeError::type_err("Cond.wait expects a MutexGuard"));
             };
             vm.cond_wait(&s, guard)
+        }),
+        ("Cond", "wait_timeout") => method!(field, s, vm, |args| {
+            // Cond.wait_timeout(mutex_guard, secs) -> bool；两种返回都已重新持锁。
+            if args.len() != 2 {
+                return Err(RuntimeError::type_err(
+                    "Cond.wait_timeout requires (MutexGuard, seconds) arguments",
+                ));
+            }
+            let Value::MutexGuard(guard) = &args[0] else {
+                return Err(RuntimeError::type_err("Cond.wait_timeout expects a MutexGuard"));
+            };
+            vm.cond_wait_timeout(&s, guard, &args[1])
         }),
         ("Cond", "signal") => method!(field, s, vm, |args| {
             if !args.is_empty() {
@@ -458,7 +520,7 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
                 _ => unreachable!(),
             };
             if expired {
-                let exc = crate::exceptions::make_exception(vm, "Cancelled", "timeout")?;
+                let exc = crate::exceptions::make_exception(vm, "TimeoutError", "timeout")?;
                 vm.throw_value(exc)?;
             }
             Ok(Value::None)
@@ -511,6 +573,27 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
             let sum = value.add(&delta)?;
             *value = sum.clone();
             Ok(sum)
+        }),
+        ("Atomic", "compare_exchange") => method!(field, s, vm, |args| {
+            if args.len() != 2 {
+                return Err(RuntimeError::type_err(
+                    "Atomic.compare_exchange requires 2 arguments",
+                ));
+            }
+            let current = match &*s.borrow() {
+                SyncInner::Atomic { value } => value.clone(),
+                _ => unreachable!(),
+            };
+            // 先释放 SyncInner 借用再比较：用户 __eq__ 可能回调访问同一 Atomic。
+            if vm.dispatch_eq(&current, &args[0])? {
+                let mut inner = s.borrow_mut();
+                let SyncInner::Atomic { value } = &mut *inner else {
+                    unreachable!()
+                };
+                Ok(std::mem::replace(value, args[1].clone()))
+            } else {
+                Ok(current)
+            }
         }),
         _ => Err(RuntimeError::attr_err(format!(
             "{kind} has no method {field}"

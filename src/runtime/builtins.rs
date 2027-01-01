@@ -537,6 +537,8 @@ fn builtin_copy(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         Value::List(l) => Value::List(Shared::new(l.borrow().clone())),
         Value::Dict(d) => Value::Dict(Shared::new(d.borrow().clone())),
         Value::Set(s) => Value::Set(Shared::new(s.borrow().clone())),
+        Value::Deque(d) => Value::Deque(Shared::new(d.borrow().clone())),
+        Value::Heap(h) => Value::Heap(Shared::new(h.borrow().clone())),
         other => other.clone(),
     })
 }
@@ -586,6 +588,49 @@ fn deep_copy_value(v: &Value, memo: &mut HashMap<usize, Value>) -> Result<Value>
             let out = Shared::new(s.borrow().clone());
             memo.insert(key, Value::Set(out.clone()));
             Value::Set(out)
+        }
+        Value::Deque(d) => {
+            let key = d.as_ptr() as usize;
+            let out = Shared::new(crate::value::DequeInner {
+                items: std::collections::VecDeque::new(),
+                maxlen: d.borrow().maxlen,
+            });
+            memo.insert(key, Value::Deque(out.clone()));
+            let items = d
+                .borrow()
+                .items
+                .iter()
+                .map(|item| deep_copy_value(item, memo))
+                .collect::<Result<Vec<_>>>()?;
+            {
+                let mut guard = out.borrow_mut();
+                guard.items = items.into();
+            }
+            Value::Deque(out)
+        }
+        Value::Heap(h) => {
+            let key = h.as_ptr() as usize;
+            let out = Shared::new(crate::value::HeapInner {
+                entries: Vec::new(),
+                key: h.borrow().key.clone(),
+                reverse: h.borrow().reverse,
+                next_seq: h.borrow().next_seq,
+            });
+            memo.insert(key, Value::Heap(out.clone()));
+            let entries = h
+                .borrow()
+                .entries
+                .iter()
+                .map(|entry| {
+                    Ok(crate::value::HeapEntry {
+                        priority: entry.priority.clone(),
+                        seq: entry.seq,
+                        value: deep_copy_value(&entry.value, memo)?,
+                    })
+                })
+                .collect::<Result<Vec<_>>>()?;
+            out.borrow_mut().entries = entries;
+            Value::Heap(out)
         }
         Value::Tuple(t) => {
             let items = t
@@ -644,6 +689,8 @@ fn cycle_key(v: &Value) -> Option<usize> {
         Value::List(r) => Some(r.as_ptr() as usize),
         Value::Dict(r) => Some(r.as_ptr() as usize),
         Value::Set(r) => Some(r.as_ptr() as usize),
+        Value::Deque(r) => Some(r.as_ptr() as usize),
+        Value::Heap(r) => Some(r.as_ptr() as usize),
         Value::Struct(r) => Some(Arc::as_ptr(r) as usize),
         Value::Variant(r) => Some(Arc::as_ptr(r) as usize),
         Value::Cell(r) => Some(r.as_ptr() as usize),
@@ -661,6 +708,8 @@ fn builtin_id(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         Value::List(r) => r.as_ptr() as usize,
         Value::Dict(r) => r.as_ptr() as usize,
         Value::Set(r) => r.as_ptr() as usize,
+        Value::Deque(r) => r.as_ptr() as usize,
+        Value::Heap(r) => r.as_ptr() as usize,
         Value::Function(r) => Arc::as_ptr(r) as usize,
         Value::Struct(r) => Arc::as_ptr(r) as usize,
         Value::Iterator(r) => r.as_ptr() as usize,
