@@ -19,11 +19,11 @@ pub use coercion::{
     call_primitive_convert, call_primitive_ctor, type_convert_error, type_ctor_arity_error,
     type_ctor_error,
 };
+pub use containers::{get_deque_method, get_heap_method};
 pub use forms::{
     is_type_form, type_form_accepts, type_form_implies, type_form_infer, type_form_match_distance,
 };
 pub use magic::{bind_primitive_method, try_call_primitive_magic};
-pub use containers::{get_deque_method, get_heap_method};
 pub use primitive::{
     CORE_GLOBAL_TYPE_NAMES, get_bytes_method, get_dict_method, get_list_method, get_set_method,
     get_text_method, get_tuple_method, global_type_names, is_builtin_base, is_registered_primitive,

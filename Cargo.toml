@@ -65,7 +65,7 @@ toml = "0.8"
 toml_edit = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = { version = "0.32", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 rustyline = { version = "15", features = ["derive"] }
 base64 = "0.22"
 flate2 = "1"
@@ -80,7 +80,7 @@ cap-std = "4.0.3"
 unicode-width = "0.2"
 unicode_names2 = "4"
 ring = "0.17"
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 tar = { version = "0.4", default-features = false }
 cranelift-codegen = "0.138"
 cranelift-frontend = "0.138"

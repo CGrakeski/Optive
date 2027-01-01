@@ -312,22 +312,16 @@ enum SyncWaitResume {
         woken: bool,
     },
     /// `std.time.sleep` 协作切片：截止时刻，随纤程迁移。
-    Sleep {
-        until: std::time::Instant,
-    },
+    Sleep { until: std::time::Instant },
     /// `Channel.recv_timeout`：原始截止时刻，随纤程迁移。
-    ChannelRecvTimeout {
-        until: std::time::Instant,
-    },
+    ChannelRecvTimeout { until: std::time::Instant },
     /// `Channel.send_timeout`：原始截止时刻；`sent` 记录 rendezvous 是否已入队。
     ChannelSendTimeout {
         until: std::time::Instant,
         sent: bool,
     },
     /// `Semaphore.acquire_timeout`：原始截止时刻，随纤程迁移。
-    SemaphoreTimeout {
-        until: std::time::Instant,
-    },
+    SemaphoreTimeout { until: std::time::Instant },
 }
 
 /// 辅助宏：从环境变量读取正的 usize，带缓存或不带缓存。

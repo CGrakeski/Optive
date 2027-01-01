@@ -236,12 +236,7 @@ impl Value {
                 }
             }
             Self::Deque(d) => {
-                let parts: Vec<_> = d
-                    .borrow()
-                    .items
-                    .iter()
-                    .map(Self::display_string)
-                    .collect();
+                let parts: Vec<_> = d.borrow().items.iter().map(Self::display_string).collect();
                 format!("deque([{}])", parts.join(", "))
             }
             Self::Heap(h) => {
@@ -392,9 +387,7 @@ impl Value {
                 &a.borrow(),
                 &b.borrow(),
             )))),
-            (Self::Set(_), _) | (_, Self::Set(_)) => {
-                Err(set_operand_type_err("-", self, other))
-            }
+            (Self::Set(_), _) | (_, Self::Set(_)) => Err(set_operand_type_err("-", self, other)),
             _ => Err(RuntimeError::unsupported("unsupported - operation")),
         }
     }
@@ -406,9 +399,7 @@ impl Value {
                 &a.borrow(),
                 &b.borrow(),
             )))),
-            (Self::Set(_), _) | (_, Self::Set(_)) => {
-                Err(set_operand_type_err("&", self, other))
-            }
+            (Self::Set(_), _) | (_, Self::Set(_)) => Err(set_operand_type_err("&", self, other)),
             _ => Err(RuntimeError::unsupported("unsupported & operation")),
         }
     }
@@ -416,13 +407,10 @@ impl Value {
     pub fn bitor(&self, other: &Self) -> Result<Self> {
         match (self, other) {
             (Self::Num(a), Self::Num(b)) => Ok(Self::Num(bitor_num(a, b)?)),
-            (Self::Set(a), Self::Set(b)) => Ok(Self::Set(Shared::new(set_union(
-                &a.borrow(),
-                &b.borrow(),
-            )))),
-            (Self::Set(_), _) | (_, Self::Set(_)) => {
-                Err(set_operand_type_err("|", self, other))
+            (Self::Set(a), Self::Set(b)) => {
+                Ok(Self::Set(Shared::new(set_union(&a.borrow(), &b.borrow()))))
             }
+            (Self::Set(_), _) | (_, Self::Set(_)) => Err(set_operand_type_err("|", self, other)),
             _ => Err(RuntimeError::unsupported("unsupported | operation")),
         }
     }
@@ -434,9 +422,7 @@ impl Value {
                 &a.borrow(),
                 &b.borrow(),
             )))),
-            (Self::Set(_), _) | (_, Self::Set(_)) => {
-                Err(set_operand_type_err("^", self, other))
-            }
+            (Self::Set(_), _) | (_, Self::Set(_)) => Err(set_operand_type_err("^", self, other)),
             _ => Err(RuntimeError::unsupported("unsupported ^ operation")),
         }
     }

@@ -1669,10 +1669,8 @@ impl Vm {
                             return Err(RuntimeError::timeout("timeout"));
                         }
                         self.sync_wait_epoch = epoch;
-                        self.sync_wait_resume = Some(SyncWaitResume::ChannelSendTimeout {
-                            until,
-                            sent: false,
-                        });
+                        self.sync_wait_resume =
+                            Some(SyncWaitResume::ChannelSendTimeout { until, sent: false });
                         self.wait_or_deadlock("channel send blocked")?;
                         if self.block_suspend {
                             return Ok(());
@@ -1693,10 +1691,8 @@ impl Vm {
                 }
                 let epoch = self.mn.state_epoch();
                 self.sync_wait_epoch = epoch;
-                self.sync_wait_resume = Some(SyncWaitResume::ChannelSendTimeout {
-                    until,
-                    sent: true,
-                });
+                self.sync_wait_resume =
+                    Some(SyncWaitResume::ChannelSendTimeout { until, sent: true });
                 self.wait_or_deadlock("channel send blocked")?;
                 if self.block_suspend {
                     return Ok(());
@@ -1892,9 +1888,7 @@ impl Vm {
                 self.cancel_timeout_children(children);
             }
         }
-        if !owner_expired
-            && let Some(task) = self.task_ctx.as_ref().map(|ctx| ctx.task.clone())
-        {
+        if !owner_expired && let Some(task) = self.task_ctx.as_ref().map(|ctx| ctx.task.clone()) {
             // 继承作用域的子任务：到期表现等同于任务被取消（`Cancelled`），
             // 但 `cancel_timeout_children` 会跳过当前任务，这里补上。
             self.cancel_task(&task);
@@ -2902,7 +2896,10 @@ impl Vm {
         let mut resume_relock = false;
         let mut woken = false;
         match &self.sync_wait_resume {
-            Some(SyncWaitResume::Cond { id: rid, until: Some(u) }) if *rid == id => {
+            Some(SyncWaitResume::Cond {
+                id: rid,
+                until: Some(u),
+            }) if *rid == id => {
                 until = *u;
                 resume_wait = true;
             }
@@ -2957,7 +2954,10 @@ impl Vm {
                     break;
                 }
                 self.sync_wait_epoch = epoch;
-                self.sync_wait_resume = Some(SyncWaitResume::Cond { id, until: Some(until) });
+                self.sync_wait_resume = Some(SyncWaitResume::Cond {
+                    id,
+                    until: Some(until),
+                });
                 match self.wait_or_deadlock("Cond.wait blocked") {
                     Ok(()) => {
                         if self.block_suspend {

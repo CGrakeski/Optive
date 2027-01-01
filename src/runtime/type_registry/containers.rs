@@ -115,7 +115,11 @@ fn deque_push_front(inner: &mut crate::value::DequeInner, value: Value) {
 }
 
 /// `deque(...)` / `deque.(xs)` 构造。
-pub(super) fn construct_deque_value(vm: &mut Vm, args: Vec<Value>, kwargs: DictMap) -> Result<Value> {
+pub(super) fn construct_deque_value(
+    vm: &mut Vm,
+    args: Vec<Value>,
+    kwargs: DictMap,
+) -> Result<Value> {
     let mut kwargs = kwargs;
     if args.len() > 2 {
         return Err(arg_count_err(
@@ -183,7 +187,11 @@ fn validate_key(value: &Value) -> Result<Option<Value>> {
 }
 
 /// `heap(...)` 构造：默认最小堆，可带 `key` / `reverse`。
-pub(super) fn construct_heap_value(vm: &mut Vm, args: Vec<Value>, kwargs: DictMap) -> Result<Value> {
+pub(super) fn construct_heap_value(
+    vm: &mut Vm,
+    args: Vec<Value>,
+    kwargs: DictMap,
+) -> Result<Value> {
     let mut kwargs = kwargs;
     if args.len() > 3 {
         return Err(arg_count_err(
@@ -324,10 +332,7 @@ fn heapify(entries: &mut [HeapEntry], reverse: bool) {
 // deque 方法表
 // ---------------------------------------------------------------------------
 
-pub fn get_deque_method(
-    deque: &Shared<crate::value::DequeInner>,
-    field: &str,
-) -> Result<Value> {
+pub fn get_deque_method(deque: &Shared<crate::value::DequeInner>, field: &str) -> Result<Value> {
     match field {
         "maxlen" => match deque.borrow().maxlen {
             Some(n) => Ok(Value::Num(Num::Small(n as i64))),
@@ -420,7 +425,10 @@ pub fn get_deque_method(
             let d = deque.clone();
             Ok(Value::builtin(field, move |_vm, args| {
                 if args.len() != 2 {
-                    return Err(arg_count_err("insert", "requires 2 arguments (index, value)"));
+                    return Err(arg_count_err(
+                        "insert",
+                        "requires 2 arguments (index, value)",
+                    ));
                 }
                 let i = value_to_isize(&args[0], "insert index")?;
                 let mut inner = d.borrow_mut();
@@ -428,9 +436,7 @@ pub fn get_deque_method(
                 if let Some(max) = inner.maxlen
                     && len >= max
                 {
-                    return Err(RuntimeError::index_err(
-                        "deque already at its maximum size",
-                    ));
+                    return Err(RuntimeError::index_err("deque already at its maximum size"));
                 }
                 let idx = if i < 0 {
                     (len as isize + i).max(0) as usize
@@ -454,9 +460,7 @@ pub fn get_deque_method(
                     }
                 }
                 let Some(idx) = found else {
-                    return Err(RuntimeError::value_err(
-                        "deque.remove(x): x not in deque",
-                    ));
+                    return Err(RuntimeError::value_err("deque.remove(x): x not in deque"));
                 };
                 d.borrow_mut().items.remove(idx);
                 Ok(Value::None)

@@ -179,8 +179,12 @@ fn zip_list(_vm: &mut Vm, args: &[Value]) -> Result<Value> {
         let entry = archive
             .by_index(index)
             .map_err(|e| RuntimeError::value_err(format!("invalid zip entry: {e}")))?;
-        safe_path(entry.name())?;
-        out.push(Value::Text(entry.name().to_string()));
+        let name = entry
+            .name()
+            .map_err(|e| RuntimeError::value_err(format!("invalid zip entry name: {e}")))?
+            .into_owned();
+        safe_path(&name)?;
+        out.push(Value::Text(name));
     }
     Ok(Value::List(Shared::new(out)))
 }

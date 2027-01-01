@@ -354,9 +354,7 @@ fn convert_to_list(vm: &mut Vm, arg: &Value) -> Result<Value> {
                 .collect();
             Ok(Value::List(Shared::new(items)))
         }
-        Value::Deque(d) => Ok(Value::List(Shared::new(
-            super::containers::deque_to_vec(d),
-        ))),
+        Value::Deque(d) => Ok(Value::List(Shared::new(super::containers::deque_to_vec(d)))),
         Value::Heap(h) => Ok(Value::List(Shared::new(h.borrow().sorted_values()))),
         other => Err(type_convert_error(names::LIST, other)),
     }
@@ -416,9 +414,7 @@ fn convert_to_tuple(vm: &mut Vm, arg: &Value) -> Result<Value> {
             }
             Ok(Value::Tuple(out.into()))
         }
-        Value::Deque(_) | Value::Heap(_) => {
-            Ok(Value::Tuple(iterable_items(vm, arg)?.into()))
-        }
+        Value::Deque(_) | Value::Heap(_) => Ok(Value::Tuple(iterable_items(vm, arg)?.into())),
         other => Err(type_convert_error(names::TUPLE, other)),
     }
 }

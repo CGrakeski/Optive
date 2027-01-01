@@ -111,9 +111,7 @@ fn close_stream_iterator(it: &Shared<IteratorState>, vm: &mut crate::vm::Vm) {
             IteratorKind::Accumulate { source, .. } | IteratorKind::Pairwise { source, .. } => {
                 nested.push(source.clone());
             }
-            IteratorKind::ZipLongest {
-                children, done, ..
-            } => {
+            IteratorKind::ZipLongest { children, done, .. } => {
                 for d in done.iter_mut() {
                     *d = true;
                 }
@@ -416,7 +414,9 @@ pub fn get_sync_method(s: &Shared<SyncInner>, field: &str) -> Result<Value> {
                 ));
             }
             let Value::MutexGuard(guard) = &args[0] else {
-                return Err(RuntimeError::type_err("Cond.wait_timeout expects a MutexGuard"));
+                return Err(RuntimeError::type_err(
+                    "Cond.wait_timeout expects a MutexGuard",
+                ));
             };
             vm.cond_wait_timeout(&s, guard, &args[1])
         }),

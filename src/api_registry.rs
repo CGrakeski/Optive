@@ -619,7 +619,11 @@ pub const STD_SIGS: &[(&str, &str, &str)] = &[
         "accumulate",
         "std.iter.accumulate(iterable, callable?, initial?) -> Iterator",
     ),
-    ("iter", "pairwise", "std.iter.pairwise(iterable) -> Iterator"),
+    (
+        "iter",
+        "pairwise",
+        "std.iter.pairwise(iterable) -> Iterator",
+    ),
     (
         "iter",
         "zip_longest",

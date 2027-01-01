@@ -1,4 +1,4 @@
-use std.test.{ assert_eq }
+import std.test.{ assert_eq }
 
 import "../src/main.tive" as app
 

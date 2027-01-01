@@ -34,6 +34,14 @@ fn tmp(name: &str) -> PathBuf {
     p
 }
 
+fn tls_test_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    rustls::crypto::CryptoProvider::get_default()
+        .expect("rustls provider installed")
+        .clone()
+}
+
 #[test]
 fn sqlite_create_insert_query() {
     let p = tmp("sqlite.db");
@@ -370,12 +378,13 @@ std.text.from_bytes(b)
         }
         thread::sleep(Duration::from_millis(10));
     };
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(certified.cert.der().clone())
         .expect("add test ca");
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(tls_test_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
@@ -435,12 +444,13 @@ std.http.serve_tls("127.0.0.1", {port}, on_req, "{cert_s}", "{key_s}")
             *err_w.lock().unwrap() = Some(e.to_string());
         }
     });
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(certified.cert.der().clone())
         .expect("add test ca");
-    let cfg = rustls::ClientConfig::builder()
+    let cfg = rustls::ClientConfig::builder_with_provider(tls_test_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
     let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();

@@ -127,6 +127,7 @@ fn main() {
     // reqwest 使用 rustls-no-provider，gix 的 blocking-http-transport-reqwest
     // 会自行创建 Client；必须在任何网络请求（如 `index sync` 克隆）之前
     // 全局安装 CryptoProvider，否则 reqwest 内部运行时会 panic。
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let raw_args: Vec<String> = env::args().collect();
     match std::env::current_exe()

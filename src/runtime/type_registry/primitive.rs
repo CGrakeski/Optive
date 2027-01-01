@@ -658,9 +658,7 @@ pub fn get_set_method(set: &Shared<crate::value::SetMap>, field: &str) -> Result
             let s = set.clone();
             Ok(Value::builtin(field, move |vm, args| {
                 if args.is_empty() {
-                    return Err(RuntimeError::type_err(
-                        "union requires at least 1 argument",
-                    ));
+                    return Err(RuntimeError::type_err("union requires at least 1 argument"));
                 }
                 let mut out = s.borrow().clone();
                 for arg in args {

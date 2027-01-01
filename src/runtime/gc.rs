@@ -1152,9 +1152,7 @@ fn mark_iterator_children(state: &IteratorState, worklist: &mut Vec<Value>) {
                 worklist.push(v.clone());
             }
         }
-        IteratorKind::ZipLongest {
-            children, fill, ..
-        } => {
+        IteratorKind::ZipLongest { children, fill, .. } => {
             for c in children {
                 worklist.push(Value::Iterator(c.clone()));
             }

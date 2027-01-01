@@ -490,7 +490,10 @@ wg.wait()
 fn assert_bool_workers(workers: usize, source: &str) {
     match run_workers(workers, source) {
         Value::Bool(true) => {}
-        other => panic!("expected true, got {}; source: {source}", other.display_string()),
+        other => panic!(
+            "expected true, got {}; source: {source}",
+            other.display_string()
+        ),
     }
 }
 

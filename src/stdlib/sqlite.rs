@@ -34,11 +34,11 @@ fn sqlite_open(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     };
     let restricted = vm.caps.fs_restricted();
     let Some(conn) = vm.run_blocking(move || {
-        let conn = Connection::open(&checked)
+        let mut conn = Connection::open(&checked)
             .map_err(|e| RuntimeError::io_err(format!("sqlite.open {}: {e}", checked.display())))?;
         if restricted {
             let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-            install_sandbox_authorizer(&conn);
+            install_sandbox_authorizer(&mut conn);
         }
         Ok(conn)
     })?
@@ -49,8 +49,8 @@ fn sqlite_open(vm: &mut Vm, args: &[Value]) -> Result<Value> {
 }
 
 /// 沙箱里 SQLite 仍可能经 ATTACH / VACUUM INTO / 危险 PRAGMA 自己打开文件。
-fn install_sandbox_authorizer(conn: &Connection) {
-    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+fn install_sandbox_authorizer(conn: &mut Connection) {
+    let _ = conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
         AuthAction::CreateVtable { .. } | AuthAction::DropVtable { .. } => Authorization::Deny,
         AuthAction::Function { function_name } => {
@@ -170,11 +170,8 @@ fn wrap_db(conn: Connection) -> Value {
                             .map_err(failure),
                         "query" => {
                             let mut stmt = db.prepare(&sql).map_err(failure)?;
-                            let names: Vec<String> = stmt
-                                .column_names()
-                                .into_iter()
-                                .map(str::to_string)
-                                .collect();
+                            let names: Vec<String> =
+                                stmt.column_names().map(str::to_string).collect();
                             let mut rows = stmt
                                 .query(params_from_iter(binds.iter()))
                                 .map_err(failure)?;

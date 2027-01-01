@@ -200,9 +200,14 @@ fn response_to_dict(data: ResponseData) -> Value {
     Value::Dict(Shared::new(out))
 }
 
-fn build_client(opts: &Value) -> Result<reqwest::blocking::Client> {
+fn ensure_crypto_provider() {
     // 与 std.net TLS 相同：先装 ring，避免 rustls 0.23 无默认 CryptoProvider。
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+fn build_client(opts: &Value) -> Result<reqwest::blocking::Client> {
+    ensure_crypto_provider();
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(extract_timeout(opts)?.unwrap_or(DEFAULT_HTTP_TIMEOUT));
     if let Some(p) = opt_str(opts, "proxy") {
@@ -234,7 +239,7 @@ fn build_client(opts: &Value) -> Result<reqwest::blocking::Client> {
 }
 
 static DEFAULT_CLIENT: LazyLock<reqwest::blocking::Client> = LazyLock::new(|| {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    ensure_crypto_provider();
     reqwest::blocking::Client::builder()
         .timeout(DEFAULT_HTTP_TIMEOUT)
         .build()

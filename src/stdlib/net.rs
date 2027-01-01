@@ -278,15 +278,20 @@ fn net_ws_accept(vm: &mut Vm, args: &[Value]) -> Result<Value> {
     Ok(wrap_ws(ws))
 }
 
-fn ensure_crypto() {
+fn ensure_crypto() -> Arc<rustls::crypto::CryptoProvider> {
+    // rustls 0.23 只启用了 ring；显式安装，避免依赖库与调用方对默认 provider 的竞态。
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+    rustls::crypto::CryptoProvider::get_default()
+        .expect("rustls ring provider must be installed")
+        .clone()
 }
 
 fn tls_wrap(
     tcp: TcpStream,
     host: &str,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, TcpStream>> {
-    ensure_crypto();
+    let provider = ensure_crypto();
     let mut roots = rustls::RootCertStore::empty();
     let native = rustls_native_certs::load_native_certs();
     for cert in native.certs {
@@ -297,7 +302,9 @@ fn tls_wrap(
             "connect_tls: no native root certificates loaded",
         ));
     }
-    let config = rustls::ClientConfig::builder()
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| io_map("connect_tls", e))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
@@ -308,10 +315,12 @@ fn tls_wrap(
 }
 
 pub(super) fn load_server_config(cert_file: File, key_file: File) -> Result<Arc<ServerConfig>> {
-    ensure_crypto();
+    let provider = ensure_crypto();
     let certs = load_certs(cert_file)?;
     let key = load_key(key_file)?;
-    let config = ServerConfig::builder()
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| io_map("tls config", e))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| io_map("tls cert", e))?;

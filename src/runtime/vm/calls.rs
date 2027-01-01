@@ -1327,7 +1327,9 @@ impl Vm {
             }
             Value::TypeRef(ref type_name) => {
                 let n_args = args.len();
-                if let Some(result) = type_registry::call_primitive_ctor(self, type_name, args, kwargs) {
+                if let Some(result) =
+                    type_registry::call_primitive_ctor(self, type_name, args, kwargs)
+                {
                     return result;
                 }
                 Err(RuntimeError::type_err(format!(
