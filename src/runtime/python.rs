@@ -340,13 +340,13 @@ fn prepare_python(base: &Path) -> Result<()> {
             )
         })?;
     #[cfg(unix)]
-    let loaded: libloading::Library = unsafe {
+    let loaded: std::result::Result<libloading::Library, _> = unsafe {
         libloading::os::unix::Library::open(
             Some(library),
             libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_GLOBAL,
         )
-    }
-    .map(Into::into);
+        .map(Into::into)
+    };
     #[cfg(windows)]
     let loaded: std::result::Result<libloading::Library, _> =
         unsafe { libloading::os::windows::Library::load_with_flags(library, 0x100 | 0x1000) }
