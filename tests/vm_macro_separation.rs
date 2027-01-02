@@ -10,7 +10,7 @@ mod common;
 
 use common::{assert_num, run_err};
 
-/// token 宏（design-token-macros.md）：宏实参是整体 token 串，模板占位符
+/// token 宏：宏实参是整体 token 串，模板占位符
 /// 经 `.bind(...)` 绑定宏体求值的 AST；产物在调用点 eval 执行。
 #[test]
 fn macro_call_uses_parse_time_ast() {

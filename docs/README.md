@@ -22,8 +22,6 @@ Optive 是一门动态、表达式优先的脚本语言，源文件使用 `.tive
 | 选择测试、运行检查 | [测试指南](dev/testing.md) |
 | 提交改动前自查 | [贡献指南](dev/contributing.md) |
 | 查公开内建与标准库签名 | [API 签名表](dev/api-signatures.md) |
-| 了解 token 宏的设计契约 | [Token 宏设计参考](design-token-macros.md) |
-| 参与语言与 CLI 的下一轮设计决策 | [语言与 CLI 设计提案（评审稿）](design/language-cli-proposals.md) |
 
 ## 推荐阅读路径
 

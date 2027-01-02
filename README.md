@@ -139,7 +139,6 @@ python tools/build-python-backend.py --release
 - [文档中心](docs/README.md)：按目标查找全部文档；
 - [用户指南](docs/user/README.md)：[上手教程](docs/user/tutorial.md)、[实战教程系列](docs/user/tutorials/README.md)、[语言速览](docs/user/syntax.md)、[命令行](docs/user/cli.md)、[Python 互操作](docs/user/python.md)、[安全边界](docs/user/security.md)、[宏与高级特性](docs/user/macros.md)；
 - [解释器开发手册](docs/dev/README.md)：[开发者实战教程系列](docs/dev/tutorials/README.md)、[总体架构](docs/dev/architecture.md)、[JIT 编译层](docs/dev/jit.md)、[测试指南](docs/dev/testing.md)、[贡献指南](docs/dev/contributing.md)、[API 签名表](docs/dev/api-signatures.md)；
-- [Token 宏设计参考](docs/design-token-macros.md)；
 - [基准说明](benches/README.md)、[工具说明](tools/README.md)、[Python 包说明](python/README.md)。
 
 本地构建文档站点需要 [mdBook](https://rust-lang.github.io/mdBook/)：

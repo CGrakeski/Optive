@@ -33,8 +33,3 @@
 - [测试指南](dev/testing.md)
 - [贡献指南](dev/contributing.md)
 - [API 签名表](dev/api-signatures.md)
-
-# 设计参考
-
-- [Token 宏设计参考](design-token-macros.md)
-- [语言与 CLI 设计提案（评审稿）](design/language-cli-proposals.md)

@@ -1,4 +1,4 @@
-//! `const macro` 编译期展开（design-token-macros.md §4.4）。
+//! `const macro` 编译期展开。
 //!
 //! 流程：收集文件内的 `const macro` 声明（先声明后使用、后定义覆盖），
 //! 在临时 VM 中把宏体编译为普通函数；按源码顺序遍历 AST，遇到绑定到

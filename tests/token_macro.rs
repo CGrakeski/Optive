@@ -1,4 +1,4 @@
-//! `docs/design-token-macros.md` §10 验收用例，逐条对应。
+//! token 宏验收用例，覆盖语法、作用域、求值与错误处理。
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

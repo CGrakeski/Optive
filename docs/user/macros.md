@@ -152,7 +152,7 @@ var x = -1
 unless{x > 0} { print("x 非正数") }
 ```
 
-完整可运行的演示见 `examples/token-macros.tive`；设计细节、错误码（`E_NOT_A_MACRO`、`E_CONST_MACRO_RUNTIME`、`E_EXPAND_BUDGET` 等）与实现状态见[设计参考](../design-token-macros.md)。
+完整可运行的演示见 `examples/token-macros.tive`；相关错误码包括 `E_NOT_A_MACRO`、`E_CONST_MACRO_RUNTIME`、`E_EXPAND_BUDGET` 等。
 
 ## Pipeline
 
@@ -193,4 +193,4 @@ print(twice[num](5))   // 10
 
 ## 为什么宏使用花括号
 
-花括号让 `swap{a, b}` 这样的宏调用与普通函数调用一眼可分。函数只能接收已经求值的值，宏则能操作调用处的 AST 和绑定；这正是宏存在的理由，而不只是为了缩短函数写法。完整契约见 [Token 宏设计参考](../design-token-macros.md)。
+花括号让 `swap{a, b}` 这样的宏调用与普通函数调用一眼可分。函数只能接收已经求值的值，宏则能操作调用处的 AST 和绑定；这正是宏存在的理由，而不只是为了缩短函数写法。

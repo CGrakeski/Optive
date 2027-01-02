@@ -1,6 +1,6 @@
 # 语言速览
 
-本页是 Optive 0.2.0 的实用入口，不是逐条语法规格。可执行的行为样例位于 `conformance/`、`tests/` 与 `examples/`；宏的完整契约见[宏与高级特性](macros.md)及 [Token 宏设计参考](../design-token-macros.md)。
+本页是 Optive 0.2.0 的实用入口，不是逐条语法规格。可执行的行为样例位于 `conformance/`、`tests/` 与 `examples/`；宏的完整契约见[宏与高级特性](macros.md)。
 
 ## 值与数值
 

@@ -1,4 +1,4 @@
-// token-macros.tive —— token 宏功能演示（docs/design-token-macros.md）
+// token-macros.tive —— token 宏功能演示
 // 运行：Optive token-macros.tive
 // 覆盖：运行期宏 / const macro 编译期展开 / 卫生名 / bind 求值一次 /
 //       原始界定符 #{...}# / eval·eval_token / std.tokens / std.macros
