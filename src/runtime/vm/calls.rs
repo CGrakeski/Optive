@@ -194,6 +194,9 @@ impl Vm {
         }
         self.script_global_names = names;
         self.script_globals = vals;
+        // 名字表来自快照，索引必须同步重建；否则 helper 的 store 查不到槽位，
+        // 既不更新本地槽也不递增 global_write_seq，主线程会继续读到旧值并重复累加。
+        self.rebuild_script_global_index();
         // 发布快照可能早于 helper 上的 StoreGlobal；随后以 SharedMap 覆盖。
         self.overlay_script_globals_from_map();
         self.rebuild_local_fn_hot();

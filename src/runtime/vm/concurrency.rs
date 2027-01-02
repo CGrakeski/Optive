@@ -1040,22 +1040,6 @@ impl Vm {
         } else {
             None
         };
-        if self.mn_parallel {
-            if !self.mn_primary {
-                self.mn.note_helper_run();
-                self.pull_script_globals_if_helper();
-            } else {
-                // 主线程不 pull 快照，但 helper 的 StoreGlobal 只写了 SharedMap / 对方槽。
-                let seq = self.mn.global_write_seq();
-                if seq != self.seen_global_write_seq {
-                    self.seen_global_write_seq = seq;
-                    self.overlay_script_globals_from_map();
-                }
-                if self.local_fn_hot.is_empty() {
-                    self.rebuild_local_fn_hot();
-                }
-            }
-        }
         let key = Self::task_ptr_key(&task);
         // 认领：仅 Pending/Suspended 可进入 Running。重复入队的副本直接跳过。
         let state = {
@@ -1074,6 +1058,24 @@ impl Vm {
                 }
             }
         };
+        // 必须在认领成功后刷新：上一 worker 先写 SharedMap / 递增 global_write_seq，
+        // 再把任务状态改为 Suspended；此前刷新会在状态切换窗口读到旧全局值。
+        if self.mn_parallel {
+            if !self.mn_primary {
+                self.mn.note_helper_run();
+                self.pull_script_globals_if_helper();
+            } else {
+                // 主线程不 pull 快照，但 helper 的 StoreGlobal 只写了 SharedMap / 对方槽。
+                let seq = self.mn.global_write_seq();
+                if seq != self.seen_global_write_seq {
+                    self.seen_global_write_seq = seq;
+                    self.overlay_script_globals_from_map();
+                }
+                if self.local_fn_hot.is_empty() {
+                    self.rebuild_local_fn_hot();
+                }
+            }
+        }
 
         // 认领后若已取消：直接 Failed(Cancelled)，不跑用户代码。
         if task.borrow().should_abort_on_cancel() {

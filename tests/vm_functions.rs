@@ -330,7 +330,7 @@ fn go_do_ticker_increments_with_workers() {
 var progressed = 0
 await (go do {
     var i = 0
-    while (i < 20) {
+    while (i < 200) {
         progressed = progressed + 1
         i = i + 1
         suspend
@@ -341,7 +341,7 @@ await (go do {
         "<test>",
     )
     .expect("run");
-    assert_eq!(v.display_string(), "20");
+    assert_eq!(v.display_string(), "200");
 }
 
 /// 脚本未逃逸槽（`n` 在 await 完成前为空）+ helper 上的 `go` 重帧迁回主线程。
