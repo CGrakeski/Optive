@@ -1379,6 +1379,10 @@ impl Vm {
             return Ok(value);
         };
         loop {
+            // 当前纤程自己的超时作用域到期优先于被等待子任务的 `Cancelled`：
+            // 并行 worker 上子任务可能先一步因同一作用域失败为 `Cancelled`，
+            // 若直接按任务状态重抛，作用域拥有者会看到 `Cancelled` 而非 `TimeoutError`。
+            self.check_timeout()?;
             let epoch = self.mn.state_epoch();
             if task.borrow().should_abort_on_cancel()
                 && !matches!(
