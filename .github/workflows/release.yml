@@ -38,19 +38,19 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact: Optive
-            archive: optive-${{ github.ref_name }}-x86_64-linux.tar.gz
+            archive: optive-${{ github.ref_name }}-x86_64-linux.zip
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact: Optive
-            archive: optive-${{ github.ref_name }}-aarch64-macos.tar.gz
+            archive: optive-${{ github.ref_name }}-aarch64-macos.zip
           - os: macos-15-intel
             target: x86_64-apple-darwin
             artifact: Optive
-            archive: optive-${{ github.ref_name }}-x86_64-macos.tar.gz
+            archive: optive-${{ github.ref_name }}-x86_64-macos.zip
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             artifact: Optive
-            archive: optive-${{ github.ref_name }}-aarch64-linux.tar.gz
+            archive: optive-${{ github.ref_name }}-aarch64-linux.zip
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             artifact: Optive.exe
@@ -88,10 +88,14 @@ jobs:
         run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/abi3
       - name: Package (unix)
         if: runner.os != 'Windows'
+        env:
+          # 避免 macOS 写入 ._ 扩展属性伴随文件。
+          COPYFILE_DISABLE: "1"
         run: |
           set -eux
           cd target/${{ matrix.target }}/release
-          tar czf ../../../${{ matrix.archive }} ${{ matrix.artifact }} python
+          zip -r -X "$GITHUB_WORKSPACE/${{ matrix.archive }}" ${{ matrix.artifact }} python
+          unzip -l "$GITHUB_WORKSPACE/${{ matrix.archive }}"
       - name: Package (windows)
         if: runner.os == 'Windows'
         run: |

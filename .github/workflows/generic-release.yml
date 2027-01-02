@@ -35,12 +35,12 @@ jobs:
             target: x86_64-apple-darwin
             binary: Optive
             python_lib: lib_optive.dylib
-            archive: optive-x86_64-generic-macos.tar.gz
+            archive: optive-x86_64-generic-macos.zip
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             binary: Optive
             python_lib: lib_optive.so
-            archive: optive-x86_64-generic-linux.tar.gz
+            archive: optive-x86_64-generic-linux.zip
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -165,13 +165,14 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         env:
-          # 避免 macOS bsdtar 写入 ._ 扩展属性伴随文件。
+          # 避免 macOS 写入 ._ 扩展属性伴随文件。
           COPYFILE_DISABLE: "1"
         run: |
           set -euo pipefail
           staging="target/${{ matrix.target }}/release/stage"
-          tar -czf "${{ matrix.archive }}" -C "$staging" "${{ matrix.binary }}" python LICENSE README.md
-          tar -tzf "${{ matrix.archive }}"
+          (cd "$staging" && zip -r -X "$GITHUB_WORKSPACE/${{ matrix.archive }}" \
+            "${{ matrix.binary }}" python LICENSE README.md)
+          unzip -l "${{ matrix.archive }}"
 
       - name: Create archive (Windows)
         if: runner.os == 'Windows'
@@ -180,7 +181,9 @@ jobs:
           $ErrorActionPreference = "Stop"
           $staging = "target/${{ matrix.target }}/release/stage"
           Compress-Archive -Path "$staging/*" -DestinationPath "${{ matrix.archive }}" -Force
-          tar -tf "${{ matrix.archive }}"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "${{ matrix.archive }}").Path)
+          try { $zip.Entries | ForEach-Object { $_.FullName } } finally { $zip.Dispose() }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

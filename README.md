@@ -92,7 +92,7 @@ python tools/build-python-backend.py --release
 ./target/release/Optive.exe --python python -c 'print(std.language.Python.from("math").sqrt(81))'
 ```
 
-CI 的 **Generic Platform Release** 工作流为 x86-64 的 Windows、macOS、Linux 生成三份压缩包（`optive-x86_64-generic-windows.zip`、`optive-x86_64-generic-macos.tar.gz`、`optive-x86_64-generic-linux.tar.gz`），包内 `Optive`（或 `Optive.exe`）与 `python/abi3/` 后端处于同一级目录，CLI 可直接自动发现后端。
+CI 的 **Generic Platform Release** 工作流为 x86-64 的 Windows、macOS、Linux 生成三份 `.zip` 压缩包（`optive-x86_64-generic-windows.zip`、`optive-x86_64-generic-macos.zip`、`optive-x86_64-generic-linux.zip`），包内 `Optive`（或 `Optive.exe`）与 `python/abi3/` 后端处于同一级目录，CLI 可直接自动发现后端。
 
 完整配置、宿主示例、对象转换、权限与限制见 [Python 双向互操作](docs/user/python.md)；Python 包构建与最小调用见 [`python/README.md`](python/README.md)；可运行项目见 [`examples/python_sales/README.md`](examples/python_sales/README.md)。
 
