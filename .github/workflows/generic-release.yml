@@ -3,7 +3,7 @@ name: Generic Platform Release
 # 通用桌面平台（Windows / macOS / Linux）的 x86-64 发布包：
 # - 编译 release 版 `Optive` 可执行文件与通用 abi3 Python 后端；
 # - 按分发目录布局打包（`Optive` 与 `python/abi3/` 同级，CLI 可自动发现后端）；
-# - 上传三个平台的压缩包 artifact，可直接下载使用。
+# - 上传三个平台的分发目录 artifact；GitHub 下载时会自动压成 zip，解压即得内容。
 on:
   push:
     tags:
@@ -30,17 +30,17 @@ jobs:
             target: x86_64-pc-windows-msvc
             binary: Optive.exe
             python_lib: _optive.dll
-            archive: optive-x86_64-generic-windows.zip
+            artifact: optive-x86_64-generic-windows
           - os: macos-15-intel
             target: x86_64-apple-darwin
             binary: Optive
             python_lib: lib_optive.dylib
-            archive: optive-x86_64-generic-macos.zip
+            artifact: optive-x86_64-generic-macos
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             binary: Optive
             python_lib: lib_optive.so
-            archive: optive-x86_64-generic-linux.zip
+            artifact: optive-x86_64-generic-linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -161,34 +161,10 @@ jobs:
           python $smokePy
           if ($LASTEXITCODE -ne 0) { throw "Python host smoke failed" }
 
-      - name: Create archive (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        env:
-          # 避免 macOS 写入 ._ 扩展属性伴随文件。
-          COPYFILE_DISABLE: "1"
-        run: |
-          set -euo pipefail
-          staging="target/${{ matrix.target }}/release/stage"
-          (cd "$staging" && zip -r -X "$GITHUB_WORKSPACE/${{ matrix.archive }}" \
-            "${{ matrix.binary }}" python LICENSE README.md)
-          unzip -l "${{ matrix.archive }}"
-
-      - name: Create archive (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $staging = "target/${{ matrix.target }}/release/stage"
-          Compress-Archive -Path "$staging/*" -DestinationPath "${{ matrix.archive }}" -Force
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path "${{ matrix.archive }}").Path)
-          try { $zip.Entries | ForEach-Object { $_.FullName } } finally { $zip.Dispose() }
-
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/stage/*
           if-no-files-found: error
           retention-days: 30

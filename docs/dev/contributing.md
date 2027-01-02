@@ -30,7 +30,7 @@ mdbook build docs
 | `native-python-cost.yml` | 关闭 Python 与默认配置的原生性能配对回归检查 |
 | `docs.yml` | `docs/book.toml` 存在时构建 mdBook，并在 `main` 推送或手动触发时发布 GitHub Pages |
 | `release.yml` | `v*` 标签或手动触发：构建 Linux x86_64/aarch64、macOS x86_64/arm64、Windows x86_64 的 release 二进制；互操作与原生性能检查作为发布门槛；tag 运行时发布 GitHub Release（含校验和与构建来源证明），手动触发仅上传 artifact |
-| `generic-release.yml` | `v*` 标签或手动触发：构建 Windows/macOS/Linux x86_64 的 `Optive` 与通用 abi3 Python 后端，按 `Optive` + `python/abi3/` 布局打包并上传 `optive-x86_64-generic-{windows,macos,linux}.zip` artifact |
+| `generic-release.yml` | `v*` 标签或手动触发：构建 Windows/macOS/Linux x86_64 的 `Optive` 与通用 abi3 Python 后端，按 `Optive` + `python/abi3/` 布局上传目录 artifact `optive-x86_64-generic-{windows,macos,linux}`（GitHub 下载时自动补 `.zip`） |
 
 ## 代码约定
 

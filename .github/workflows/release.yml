@@ -37,24 +37,24 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact: Optive
-            archive: optive-${{ github.ref_name }}-x86_64-linux.zip
+            binary: Optive
+            artifact: optive-${{ github.ref_name }}-x86_64-linux
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: Optive
-            archive: optive-${{ github.ref_name }}-aarch64-macos.zip
+            binary: Optive
+            artifact: optive-${{ github.ref_name }}-aarch64-macos
           - os: macos-15-intel
             target: x86_64-apple-darwin
-            artifact: Optive
-            archive: optive-${{ github.ref_name }}-x86_64-macos.zip
+            binary: Optive
+            artifact: optive-${{ github.ref_name }}-x86_64-macos
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            artifact: Optive
-            archive: optive-${{ github.ref_name }}-aarch64-linux.zip
+            binary: Optive
+            artifact: optive-${{ github.ref_name }}-aarch64-linux
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact: Optive.exe
-            archive: optive-${{ github.ref_name }}-x86_64-windows.zip
+            binary: Optive.exe
+            artifact: optive-${{ github.ref_name }}-x86_64-windows
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -86,25 +86,14 @@ jobs:
           python-version: "3.12"
       - name: Build universal abi3 Python backend
         run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/abi3
-      - name: Package (unix)
-        if: runner.os != 'Windows'
-        env:
-          # 避免 macOS 写入 ._ 扩展属性伴随文件。
-          COPYFILE_DISABLE: "1"
-        run: |
-          set -eux
-          cd target/${{ matrix.target }}/release
-          zip -r -X "$GITHUB_WORKSPACE/${{ matrix.archive }}" ${{ matrix.artifact }} python
-          unzip -l "$GITHUB_WORKSPACE/${{ matrix.archive }}"
-      - name: Package (windows)
-        if: runner.os == 'Windows'
-        run: |
-          Compress-Archive -Path target/${{ matrix.target }}/release/${{ matrix.artifact }},target/${{ matrix.target }}/release/python -DestinationPath ${{ matrix.archive }}
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.archive }}
-          path: ${{ matrix.archive }}
+          name: ${{ matrix.artifact }}
+          path: |
+            target/${{ matrix.target }}/release/${{ matrix.binary }}
+            target/${{ matrix.target }}/release/python
+          if-no-files-found: error
           retention-days: 30
 
   publish:
@@ -120,12 +109,18 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          merge-multiple: true
-      - name: Generate SHA256 checksums
+          pattern: optive-*
+      - name: Package release archives
         run: |
           set -eux
           cd dist
-          sha256sum optive-* > SHA256SUMS
+          for dir in optive-*/; do
+            name="${dir%/}"
+            if [ -f "$name/Optive" ]; then chmod +x "$name/Optive"; fi
+            (cd "$name" && zip -r -X "../$name.zip" .)
+          done
+          rm -rf optive-*/
+          sha256sum optive-*.zip > SHA256SUMS
       - name: Attest build provenance
         uses: actions/attest@v4
         with:
@@ -135,7 +130,7 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           files: |
-            dist/optive-*
+            dist/optive-*.zip
             dist/SHA256SUMS
           generate_release_notes: true
           draft: false
