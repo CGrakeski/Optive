@@ -5,7 +5,7 @@ Optive 可以在两个方向上与 CPython 协作：
 1. **Optive 调 Python**：用 `std.language.Python.from(...)` 加载真实 CPython 模块，把 Optive 函数作为回调传给 Python，或用 `functools.reduce` 反过来调用 Optive；
 2. **Python 调 Optive**：在 Python 里 `import optive`，用 `optive.Engine` 加载 `.tive` 模块、求值源码、调用导出函数并传递对象代理。
 
-两条路都依赖一个**独立构建的本地 Python 后端**；它使用 abi3 通用 ABI，一份动态库支持 CPython 3.12–3.15。`task build` / `task publish` 会自动构建并打包到 `python/abi3/`；单独的可执行文件开箱调用会明确报错（如 `Python backend is not installed`）。本章先构建与验证它，再分别走通两个方向，最后说明权限限制与排错。
+两条路都依赖一个**独立构建的本地 Python 后端**；它使用 abi3 通用 ABI，一份动态库支持 CPython 3.12–3.15。`task build` 会把后端构建到 `target/release/python/abi3/`，`task publish` 随发布目录把它放到 `python/abi3/`；单独的可执行文件开箱调用会明确报错（如 `Python backend is not installed`）。本章先构建与验证它，再分别走通两个方向，最后说明权限限制与排错。
 
 ## 本章目标
 
@@ -54,7 +54,7 @@ python tools/build-python-backend.py --release
 target/<profile>/python/abi3/<后端库文件>
 ```
 
-Windows 上库文件名是 `_optive.dll`；Linux 是 `lib_optive.so`，macOS 是 `lib_optive.dylib`。release CLI 对应 `target/release/python/abi3/`。脚本最后会打印实际复制的目标路径。`task build` 会同时构建 release CLI 与这个后端，`task publish` 还会把它复制到 `dist/python/abi3/`。
+Windows 上库文件名是 `_optive.dll`；Linux 是 `lib_optive.so`，macOS 是 `lib_optive.dylib`。release CLI 对应 `target/release/python/abi3/`。脚本最后会打印实际复制的目标路径；可用 `--output DIR` 指定其他输出目录。`task build` 会同时构建 release CLI 与这个后端，`task publish` 还会把它复制到 `dist/python/abi3/`。
 
 验证两个宿主、真实 Python 库与权限拒绝路径：
 
@@ -319,12 +319,12 @@ Python 互操作属于**原生代码边界**。在 Optive 宿主里，`Python.fr
 | --- | --- | --- |
 | `Python backend is not installed` | 没构建后端，或后端不在查找路径 | 运行 `task build` 或 `python tools/build-python-backend.py --release`（debug CLI 不加 `--release`），或设置 `OPTIVE_PYTHON_BACKEND` 指向库文件 |
 | `Python backend requires CPython 3.12 or newer (up to 3.15), but the selected interpreter is 3.x` | 解释器不在支持范围内 | 改用 CPython 3.12–3.15；检查 `--python`/`OPTIVE_PYTHON` 是否选错解释器 |
-| `Python backend does not match this Optive build; rebuild it` | 后端 ABI 与 CLI 构建不匹配（例如混用 debug/release 或旧构建） | 用当前 CLI 的 profile 重建后端 |
+| `Python backend does not match this Optive build; rebuild it` | 后端 ABI 与 CLI 构建不匹配（例如混用 debug/release 或后端来自其他构建） | 用当前 CLI 的 profile 重新构建后端 |
 | `selected Python has no shared libpython` | 解释器不是带共享库的常规 CPython（或使用了不合适的发行版/虚拟环境） | 改用官方安装包或带共享库的常规 CPython 3.12–3.15 虚拟环境 |
 | `Python requires unrestricted native-code capabilities` | 当前能力集受限（沙箱、禁网等） | 去掉 `--sandbox`、`--no-network` 等限制；不要在不可信代码上开放 |
 | `Python import: native FFI disabled ...` | 使用了 `--no-ffi` 或沙箱禁用了 FFI | 去掉 `--no-ffi`；仅当代码可信时再考虑放宽 |
 | `ModuleNotFoundError: ...` / `AttributeError: ...`（来自 `Python.from`） | 模块/符号不存在，或自定义模块目录不在 `[python].paths` | 检查模块名、`paths` 与 Python 环境；在 Python 宿主里异常会保留原类型 |
-| wheel 安装或导入失败 | wheel 与当前系统或架构不匹配，或使用了旧版按次版本构建的 wheel | 从当前源码重新 `maturin build` 并安装；确认 `pip` 指向目标 Python |
+| wheel 安装或导入失败 | wheel 与当前系统或架构不匹配，或不是由当前源码构建的 abi3 wheel | 从当前源码重新 `maturin build` 并安装；确认 `pip` 指向目标 Python |
 | `ReferenceError`（调用已关闭引擎的代理） | 超出 `with optive.Engine()` 生命周期后继续使用导出对象 | 把代理的使用放进 `with` 块内，或不要提前 `close()` |
 | `optive.OptiveError`（Python 调用 Optive 时） | Optive 代码抛出了异常 | 读取 `error.optive_value.message` 与 `error.optive_traceback`；在 Optive 侧修复或捕获 |
 | 构建脚本报 `use CPython 3.12 through 3.15` / `use a regular, GIL-enabled CPython build` | 解释器版本不在范围，或为自由线程/debug 构建 | 换用受支持的常规 CPython |

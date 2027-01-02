@@ -4,7 +4,7 @@
 | --- | --- | --- |
 | [`zh-CN/`](zh-CN/) | `zh-CN` | 简体中文文案：当前全部 `Diag` 键 + 异常 gloss + REPL/诊断布局 |
 
-`Custom.toml` 的 `format_version = 1`，消息键与 `src/custom/keys.rs` 对应；未键化的运行时英文原文仍走 Legacy，不会出现在消息表中。
+`Custom.toml` 的 `format_version = 1`，消息键与 `src/custom/keys.rs` 对应；未键化的运行时英文原文由 Legacy 路径处理，不会出现在消息表中。
 
 安装试用：把对应目录的 `Custom.toml` 复制到 `$OPTIVE_HOME/custom/<id>/Custom.toml`，再运行：
 

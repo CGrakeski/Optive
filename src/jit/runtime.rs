@@ -1,4 +1,4 @@
-//! JIT 运行时 helper 与宿主桥接的 C ABI 边界（M2）。
+//! JIT 运行时 helper 与宿主桥接的 C ABI 边界。
 //!
 //! helper 在 JIT 代码里以普通 native call 调用，语义是「能以内联值表示就返回
 //! 结果，否则返回 [`JIT_BAIL`] 触发回退解释器」：错误、异常、挂起、精确数值

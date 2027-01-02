@@ -31,9 +31,9 @@
 - `examples/standalone_hello/`：构建单文件可执行程序；
 - `examples/python_sales/`：Optive 与 Python 双向调用及基准脚本。
 
-## 版本与兼容性
+## 版本与内部格式
 
-当前版本为 `0.2.0`。1.x 之前允许破坏性修改；字节码、缓存、Bundle 和 embedding API 的内部格式版本固定为 `1`，旧产物需要时直接清理并重新生成。发布版本由 `Cargo.toml` 独立管理。
+当前版本为 `0.2.0`。字节码、缓存、Bundle 和 embedding API 的内部格式版本固定为 `1`；缓存或构建产物异常时直接清理并重新生成。发布版本由 `Cargo.toml` 独立管理。
 
 ## 遇到问题时
 

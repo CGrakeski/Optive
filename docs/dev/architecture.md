@@ -1,6 +1,6 @@
 # 总体架构
 
-Optive 是单仓库 Rust 工程（**Rust 2024 edition**）：根包 `optive` 提供解释器库与 CLI，`crates/python-abi` 定义宿主/后端共享的稳定 ABI，`crates/python` 实现 CPython 扩展后端。Python 互操作通过动态加载独立后端完成，主解释器不链接 `libpython`。
+Optive 是单仓库 Rust 工程（**Rust 2024 edition**，Rust 1.95+）：根包 `optive` 提供解释器库与 CLI，`crates/python-abi` 定义宿主/后端共享的稳定 ABI，`crates/python` 实现 CPython 扩展后端。Python 互操作通过动态加载独立后端完成，主解释器不链接 `libpython`。
 
 ## 目录与模块职责
 
@@ -10,7 +10,7 @@ Optive 是单仓库 Rust 工程（**Rust 2024 edition**）：根包 `optive` 提
 | `src/semantic/` | 名称解析、静态检查与诊断元数据；`mod.rs` 保留公共分析与 `variant/immutable/control_flow/unused/unreachable/extra/type_names` 等领域检查模块 |
 | `src/compiler/` | 字节码生成与指令定义；`codegen.rs` 保留 `Generator` 与编译入口，`codegen/{statements,expressions,functions,match_patterns,concurrency}.rs` 分领域生成；常量求值/导入/宏展开；自由变量、栈效应、单态化、协议、热代码识别；字节码缓存 `.tivc`、模块接口 `.tivi`、Bundle `.tivb` 与独立可执行封装 |
 | `src/runtime/` | 虚拟机与运行时：`vm.rs` 保留核心状态/构造/装载/GC，`vm/{jit,hot,execute,calls,iter,concurrency,debug,support,validate}.rs` 按执行职责拆分；`value.rs` 保留 `Value`/`Num` 与对象定义，`value/{num,objects,ops,iter,hash}.rs` 分领域实现；`type_registry.rs` 与 `runtime_ast.rs` 也各有 `forms/primitive/coercion/magic` 与 `convert/eval/compose/ops` 子模块；另有 GC、调度器、模块加载、能力控制、异常/traceback、FFI、Python、覆盖率、指标与调试辅助 |
-| `src/stdlib/` | `mod.rs` 只做模块声明、共享 helper 与 `build_std_module()` 装配；具体原语分在 `path/fs/async_rt/typing/decos/functional/regex/hash/exceptions/csv/xml/debug/tokens_ast.rs` 等文件，内嵌 `.tive` 模块源码保留在此目录 |
+| `src/stdlib/` | `mod.rs` 只做模块声明、共享 helper 与 `build_std_module()` 装配；具体原语分在 `path/fs/io/process/async_rt/typing/decos/functional/regex/hash/exceptions/csv/xml/archive/bin/log/uri/console/debug/tokens_ast.rs` 等文件，内嵌 `.tive` 模块源码保留在此目录 |
 | `src/jit/` | JIT 配置与热点状态机、IR、lowering、Cranelift 后端、运行时入口与值表示 |
 | `src/api_registry.rs` | 公开运行时 API 元数据（内建、`std` 导出、签名、文档、补全片段）；LSP、语义检查与 API 参考生成共用 |
 | `src/lsp/` | 语言服务器：诊断、补全、悬停、定义、引用、重命名、语义高亮与 code action |
@@ -49,7 +49,7 @@ Optive 是单仓库 Rust 工程（**Rust 2024 edition**）：根包 `optive` 提
 
 #### `src/stdlib/`
 
-`mod.rs` 不再承载具体原语实现；`path/fs` 处理路径与文件系统，`async_rt` 处理 async/sync 封装，`typing/decos/functional` 提供类型反射与函数式辅助，`regex/hash/exceptions/csv/xml/debug` 各自独立成模块，`tokens_ast` 只做 token/AST/variant 的装配胶水。
+`mod.rs` 只做模块装配；`path/fs/io` 处理路径、文件系统与阻塞 I/O，`async_rt` 处理 async/sync 封装，`typing/decos/functional` 提供类型反射与函数式辅助，`regex/hash/exceptions/csv/xml/archive/bin/log` 各自独立成模块，`tokens_ast` 只做 token/AST/variant 的装配胶水。
 
 #### 其他拆分模块
 
@@ -91,7 +91,7 @@ Optive 是单仓库 Rust 工程（**Rust 2024 edition**）：根包 `optive` 提
 | `Optive.lock` | `cli/{resolve,lock,git_ops}.rs` | 可复现依赖图与完整性校验 |
 | `Optive.cache` | `cli/cache.rs` | 本机 tip/id 提示缓存，不进入版本库 |
 
-1.x 之前字节码、缓存、Bundle 与 embedding API 的内部版本常量统一为 `1`（`src/versions.rs`）；包版本由 Cargo 元数据独立管理。
+字节码、缓存、Bundle 与 embedding API 的内部版本常量统一为 `1`（`src/versions.rs`）；包版本由 Cargo 元数据独立管理。
 
 ## 二进制清单
 
@@ -109,7 +109,7 @@ Optive 是单仓库 Rust 工程（**Rust 2024 edition**）：根包 `optive` 提
 ## 架构边界与约定
 
 - **API 元数据单一来源**：`api_registry.rs` 是内建与 `std` 签名的唯一来源，由运行时同步测试约束覆盖完整且无幽灵条目；
-- **semver 单一实现**：版本约束只在 `src/semver.rs`，CLI 与库都直接引用 `crate::semver`，不保留兼容壳模块；
+- **semver 单一实现**：版本约束只在 `src/semver.rs`，CLI 与库都直接引用 `crate::semver`；
 - **CLI 与库边界**：`src/lib.rs` 暴露解释器库供 embedding、Python crate 与集成测试使用；`src/cli/` 属于二进制侧，不进入 lib API；
 - **能力标志解析**集中在 `cli/caps.rs`（共享长选项取值、正整数解析与策略根规范化），运行时检查集中在 `runtime/caps.rs`；Windows verbatim 前缀处理集中在 `paths.rs`；
 - **解析路径单一来源**：f-string 插值与 `input_status` 复用真实 `Lexer`；常量折叠与运行时共用 `value.rs` 的数值/比较/包含 helper；模块字符串导入、包入口校验与提交 ID 规范化分别集中在 `compiler/module_resolve.rs`、`cli/manifest.rs` 与 `cli/store.rs`；

@@ -6,7 +6,7 @@
 | --- | --- |
 | [实战教程系列](tutorials/README.md) | 从一段脚本的完整旅程开始，逐步练习扩展内建、调试回归、产物与 JIT |
 | [总体架构](architecture.md) | 目录职责、模块边界、执行流程、产物格式与二进制清单 |
-| [JIT 编译层](jit.md) | T1 baseline 配置、热点升级、回退不变量、脚本 OSR 与诊断变量 |
+| [JIT 编译层](jit.md) | baseline JIT 配置、热点升级、回退不变量、脚本 OSR 与诊断变量 |
 | [测试指南](testing.md) | 测试分层、定向命令、GC/JIT/Python/沙箱/模糊测试检查 |
 | [贡献指南](contributing.md) | 开发流程、代码与文档约定、提交前检查、发布相关说明 |
 | [API 签名表](api-signatures.md) | 由 `api-reference` 二进制生成的公开内建与 `std` 签名表 |

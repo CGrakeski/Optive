@@ -1,6 +1,5 @@
-//! 三态差分 harness（M0）：
-//! 当前阶段 `Baseline` / `Auto` 与 `Off` 都走解释器，因此结果必须逐字一致；
-//! M1 接入 T1 后，同一组断言直接成为 JIT 与解释器的语义差分测试。
+//! 三态差分 harness：
+//! `Baseline` / `Auto` 与 `Off` 的结果、错误与副作用顺序必须逐字一致。
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -12,7 +11,7 @@ use optive::jit::{JitConfig, JitMode, JitStats};
 fn eval_in_mode_with_stats(source: &str, mode: JitMode) -> (Result<String, String>, JitStats) {
     let config = JitConfig {
         mode,
-        tier1_threshold: 8,
+        entry_threshold: 8,
         loop_sample_threshold: 4,
         trace: std::env::var_os("OPTIVE_JIT_TRACE").is_some(),
     };
@@ -151,7 +150,7 @@ fn conformance_fixtures_match_between_off_and_auto() {
     }
 }
 
-/// M1：确认三态差分确实走了 JIT 路径（进入 native 代码、发生回退），
+/// 确认三态差分确实走了 JIT 路径（进入 native 代码、发生回退），
 /// 而不只是两边都留在解释器里碰巧一致。
 #[test]
 fn jit_enters_native_code_and_bails_equivalently() {
@@ -278,10 +277,10 @@ sum_loop(100000) + sum_loop(100000)
     }
 }
 
-/// M2：全局读写 helper、重函数入口、`CallGlobal` 调用点 IC、混合帧回退、
+/// 全局读写 helper、重函数入口、`CallGlobal` 调用点 IC、混合帧回退、
 /// 冷指令（容器/结构体）回退与 `LoopCountdown` 原生循环，三态结果一致。
 #[test]
-fn m2_globals_calls_and_cold_fallback_match_modes() {
+fn globals_calls_and_cold_fallback_match_modes() {
     let programs = [
         // 全局读写在轻量函数 JIT 内走 helper。
         r#"
@@ -422,9 +421,9 @@ t
     );
 }
 
-/// M2：全局函数重绑定后共享纪元推进，已编译调用方的调用点 IC 失效并解析到新目标。
+/// 全局函数重绑定后共享纪元推进，已编译调用方的调用点 IC 失效并解析到新目标。
 #[test]
-fn m2_call_ic_invalidates_on_global_rebind() {
+fn call_ic_invalidates_on_global_rebind() {
     let source = r#"
 func a(x) { x + 1 }
 func b(x) { x + 100 }
@@ -449,9 +448,9 @@ var second = apply(1)
     }
 }
 
-/// M2：M:N worker 共享 JIT 纪元与已编译函数，并行执行结果与单线程解释器一致。
+/// M:N worker 共享 JIT 纪元与已编译函数，并行执行结果与单线程解释器一致。
 #[test]
-fn m2_parallel_workers_match_interpreted_result() {
+fn parallel_workers_match_interpreted_result() {
     let source = r#"
 func sq(x) { return x * x + 1 }
 func heavy(x) {
@@ -508,12 +507,12 @@ total
     let run = |mode: JitMode| -> (Result<String, String>, JitStats, usize) {
         let config = JitConfig {
             mode,
-            tier1_threshold: 8,
+            entry_threshold: 8,
             loop_sample_threshold: 4,
             trace: false,
         };
         let mut vm = optive::vm::Vm::with_workers(2).with_jit_config(config);
-        let result = match optive::run_source_in_vm(&mut vm, source, "<m2-parallel>") {
+        let result = match optive::run_source_in_vm(&mut vm, source, "<mn-parallel>") {
             Ok(value) => Ok(value.display_string()),
             Err(error) => Err(error.message().to_string()),
         };
@@ -530,10 +529,10 @@ total
     }
 }
 
-/// M2 修复：解释器经融合热超指令 `H_CALL_SELF_FAST_SUB_IMM` 发起的递归边
+/// 解释器经融合热超指令 `H_CALL_SELF_FAST_SUB_IMM` 发起的递归边
 /// （`fib(n - 1)` 等）在函数编译后必须进入 native，而不是整轮停留在解释器。
 #[test]
-fn m2_fused_self_call_enters_native_on_fresh_vm() {
+fn fused_self_call_enters_native_on_fresh_vm() {
     let source = r#"
 func fib(n) {
     if n < 2 { return n }
@@ -596,10 +595,10 @@ while (j < 10) {
     }
 }
 
-/// M2 修复：`%` / `/` 的内联整数快路径保持 Python 风格余数、精确整除与
+/// `%` / `/` 的内联整数快路径保持 Python 风格余数、精确整除与
 /// 慢路径回退语义（非整商 / 除零 / 非内联输入）三态一致。
 #[test]
-fn m2_inline_mod_and_div_fast_paths_match_modes() {
+fn inline_mod_and_div_fast_paths_match_modes() {
     let inline_ints = r#"
 func mod_pair(a, b) { return a % b }
 func div_pair(a, b) { return a / b }

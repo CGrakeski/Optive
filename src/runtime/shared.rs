@@ -3,7 +3,7 @@
 //! 考量：
 //! - 方法名保留 `borrow` / `borrow_mut`，降低 ~300 处调用点改动；
 //! - 使用 `parking_lot`（无 poison、更快的无竞争路径）；
-//! - 单线程时仍正确，便于阶段 A 先绿测再上调度器。
+//! - 单线程时仍正确，便于先验证单线程行为再接入调度器。
 //! - `SharedMap`：跨 worker 共享的全局绑定表（模块 init 时换新 Arc，避免 clear 误伤）。
 
 use std::sync::{Arc, Weak};

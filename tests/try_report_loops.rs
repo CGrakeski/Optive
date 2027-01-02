@@ -81,7 +81,7 @@ total
 ";
     let mut vm = Vm::with_workers(1).with_jit_config(JitConfig {
         mode: JitMode::Auto,
-        tier1_threshold: 8,
+        entry_threshold: 8,
         loop_sample_threshold: 4,
         trace: false,
     });

@@ -168,11 +168,11 @@ Remove-Item Env:OPTIVE_JIT_TRACE
 
 （`tests/jit_differential.rs` 的 `eval_in_mode_with_stats` 会在 `OPTIVE_JIT_TRACE` 存在时把 `JitConfig.trace` 置为真；对 CLI 也可以先设置同名变量再运行一个包含热点循环的 `.tive` 文件。）
 
-- 模式由 `JitConfig::from_env()`（`src/jit/mod.rs`）读取：`OPTIVE_JIT` 支持 `off`/`0`/`false`/`no`、`baseline`/`on`/`1`/`true`、`auto`/`tiered`；未知值打印告警并回退 `auto`；默认 `auto`；
-- `OPTIVE_JIT_THRESHOLD`（默认 `1024`）是函数入口调用阈值，`OPTIVE_JIT_SAMPLE_THRESHOLD`（默认 `64`）是循环采样阈值；测试里通常通过 `JitConfig { tier1_threshold: 8, loop_sample_threshold: 4, .. }` 与 `Vm::with_jit_config` 加速触发，而不是改进程环境变量；
+- 模式由 `JitConfig::from_env()`（`src/jit/mod.rs`）读取：`OPTIVE_JIT` 支持 `off`/`0`/`false`/`no`、`baseline`/`on`/`1`/`true`、`auto`；未知值打印告警并回退 `auto`；默认 `auto`；
+- `OPTIVE_JIT_THRESHOLD`（默认 `1024`）是函数入口调用阈值，`OPTIVE_JIT_SAMPLE_THRESHOLD`（默认 `64`）是循环采样阈值；测试里通常通过 `JitConfig { entry_threshold: 8, loop_sample_threshold: 4, .. }` 与 `Vm::with_jit_config` 加速触发，而不是改进程环境变量；
 - `OPTIVE_JIT_TRACE` 识别 `1`/`true`/`on`/`yes`，事件包括 `jit_event=compile`、`script_hot`、`script_osr`（`status=compiled`、`skip` 或 `unsupported reason=...`）、`script_enter`、`script_enter_skip`、`unsupported`、`bail`（脚本 OSR 回退为 `name=<script-osr>`）、`deopt`、`grow_frames`；
-- 回退不变量：任何快路径守卫失败都通过 `DeoptPoint` 回到解释器在对应字节码 PC 继续，结果/错误类型/副作用顺序必须与 `OPTIVE_JIT=off` 一致；连续回退达到 `BAIL_DEOPT_STREAK = 8` 后函数转入 `Deoptimized`，不再进入 native（成功原生返回会清零连续计数）；
-- 脚本 OSR：首次 `run()` 中脚本采样变热后，在下一个 `H_GOTO` 回跳点（循环头）直接从当前解释器状态编译并进入 native（`tests/jit_hotness.rs::script_osr_compiles_in_single_run_at_loop_header`），支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环；不进入循环的短脚本不编译，编译后的脚本在后续 `run()` 从入口 `pc=0` 时可复用已编译入口；循环正常结束后的冷指令回退（如 `NewVar`、`CallGlobal`）允许后续新的顶层热循环再次触发 OSR，循环体内回退保持 `attempted` 不反复编译；`load_program` 会使旧 OSR 失效；单线程且无其它就绪任务时，JIT safepoint 不再因 `should_timeslice_preempt` 直接回退；
+- 回退不变量：任何快路径守卫失败都通过 `DeoptPoint` 回到解释器在对应字节码 PC 继续，结果/错误类型/副作用顺序必须与 `OPTIVE_JIT=off` 一致；连续回退达到 `BAIL_DEOPT_STREAK = 8` 后函数转入 `Deoptimized` 并停止进入 native（成功原生返回会清零连续计数）；
+- 脚本 OSR：首次 `run()` 中脚本采样变热后，在下一个 `H_GOTO` 回跳点（循环头）直接从当前解释器状态编译并进入 native（`tests/jit_hotness.rs::script_osr_compiles_in_single_run_at_loop_header`），支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环；不进入循环的短脚本不编译，编译后的脚本在后续 `run()` 从入口 `pc=0` 时可复用已编译入口；循环正常结束后的冷指令回退（如 `NewVar`、`CallGlobal`）允许后续新的顶层热循环再次触发 OSR，循环体内回退保持 `attempted` 不反复编译；`load_program` 会使已有 OSR 产物失效；单线程且无其它就绪任务时，JIT safepoint 不会因 `should_timeslice_preempt` 直接回退；
 - 在 Rust 测试里可直接读 `vm.jit_stats()`（`JitStats`：`calls`、`samples`、`promotions`、`compiled`、`enters`、`bails`、`deopts`、`top_bail_pc`、`top_bail_count` 等）、`vm.jit_bail_hotspots()` 与 `vm.jit_top_bail()`；`FunctionObject.jit` 暴露 `state()`、`calls()`、`bails()`、`last_bail_pc()` 等。参考 `tests/jit_hotness.rs`。
 
 #### GC
@@ -341,7 +341,7 @@ while (i < 40) {
 t
 ```
 
-`tests/jit_hotness.rs::consecutive_bails_deoptimize_native_entry` 用 `JitConfig { tier1_threshold: 8, loop_sample_threshold: 4, .. }` 让它快速变热，并断言：
+`tests/jit_hotness.rs::consecutive_bails_deoptimize_native_entry` 用 `JitConfig { entry_threshold: 8, loop_sample_threshold: 4, .. }` 让它快速变热，并断言：
 
 ```rust
 // 真实断言节选：tests/jit_hotness.rs

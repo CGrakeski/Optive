@@ -7,7 +7,7 @@ use optive::vm::Vm;
 fn config() -> JitConfig {
     JitConfig {
         mode: JitMode::Auto,
-        tier1_threshold: 8,
+        entry_threshold: 8,
         loop_sample_threshold: 1,
         trace: false,
     }

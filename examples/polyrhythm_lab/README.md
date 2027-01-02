@@ -92,11 +92,11 @@ tests/rhythm_test.tive
 - **位置**：第 `k` 次击打就是 `k / count`。`hit_steps` 把它映射到 `0..steps-1` 的整数步；因为 `count` 整除 `steps`，除法结果是精确整数。
 - **重合**：`shared_hits(a, b)` 对每一对击打做交叉相乘，只有数学上相等的分数才对上。
 - **采样**：`sample = k * rate * cycle_ms / (count * 1000)`，全程保持有理数；落盘前用 `int(...)` 向零截断取整（这里都是非负数，等价于取整一次）。几十万采样之后也不会累积漂移。
-- **WAV 头**：44 字节头用 `std.bin.pack("<4sI4s4sIHHIIHH4sI", ...)` 一次生成，不再手写 `push_u16`/`push_u32` 拆字节。
+- **WAV 头**：44 字节头用 `std.bin.pack("<4sI4s4sIHHIIHH4sI", ...)` 一次生成。
 - **PCM 编码**：16-bit PCM 是**有符号**的，逐样本按补码拆小端字节（`s & 0xFF`、`(s >> 8) & 0xFF`）；8-bit 才需要 `+128` 偏置。逐样本编码而不是每样本调 `pack`，否则 18 万个样本会慢得多。
 - **并发**：每个脉冲的轨道由 `go render_track(...)` 独立渲染，主线程 `await` 后逐样本混音。这是真实的 CPU 并行，不是把任务包装成语法糖。
 - **生成器**：欧几里得模式用 `func` 函数体里的 `yield` 惰性产生每一步（函数体出现 `yield` 即自动成为生成器）。循环处直接 `for (k in range(n))`；只有 `join` 需要具体列表时才 `to_list(euclid_cells(...))`，因为 `join` 不接受迭代器。
-- **字符串**：报表和 `Stopwatch` 的耗时都用 f-string，例如 `f"  {steps} steps/cycle · {cycle_ms} ms · {step_ms:.2f} ms/step"`，不再用 `+` 和 `floatstring`。
+- **字符串**：报表和 `Stopwatch` 的耗时都用 f-string，例如 `f"  {steps} steps/cycle · {cycle_ms} ms · {step_ms:.2f} ms/step"`。
 - **资源清理**：WAV 渲染包在 `with (Stopwatch(...))` 里，`__exit__` 在正常返回或异常时都会打印耗时。
 - **`defer`**：入口注册一次，退出前打印 `done.`；`--json` 模式下跳过，保证输出能被直接解析。
 - **`for ... else`**：`has_inner_coincidence` 用「找到 `break` 就不进 `else`」判断整个周期内有没有内部重合。

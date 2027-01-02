@@ -23,10 +23,10 @@
 | `Optive init` | 在当前空目录初始化，以目录名作为包名 |
 | `Optive fmt [path] [--check] [-o\|--out]` | 格式化单个文件或整个项目；`-o` 输出到 stdout |
 | `Optive check [path] [options]` | 项目静态分析（不启动完整执行） |
-| `Optive test [path] [options]` | 运行项目测试；支持 `--cover`、`--filter P`、`--jobs N`（或 `--jobs=N`）、`--junit F`、`--lcov F`、`--cobertura F`、`--cover-min N` |
+| `Optive test [path] [options] [-- args...]` | 运行项目测试；支持 `--cover`、`--filter P`、`--jobs N`（或 `--jobs=N`）、`--junit F`、`--lcov F`、`--cobertura F`、`--cover-min N`；`--` 之后的参数传给测试 |
 | `Optive build [path] [options]` | 构建项目，详见下文 |
 | `Optive debug [file\|path]` | 调试脚本或项目入口 |
-| `Optive publish <version>` | 给 HEAD 打 `vX.Y.Z` 标签，可选推送 |
+| `Optive publish <version>` | 给 HEAD 打 annotated `vX.Y.Z` 标签，可选推送并登记到本地索引 |
 
 `Optive build` 的常用选项：
 
@@ -87,9 +87,10 @@
 | `Optive lsp` | 语言服务器（stdio JSON-RPC）：诊断、补全、悬停、定义、引用、重命名、语义高亮、code action |
 | `Optive dap` | 调试适配器（stdio DAP）：断点、单步、变量、纤程等 |
 | `Optive custom ...` | 管理定制包（界面文案、异常 gloss、帮助文本等） |
+| `Optive env` | 打印实际生效的 `OPTIVE_HOME`、缓存、索引与工具链环境路径 |
 | `--python PATH` / `OPTIVE_PYTHON` | 为 Python 互操作选择 CPython 解释器 |
 
-Python 互操作还需要单独构建的 `optive-python` 后端；它使用 abi3 通用 ABI，一份后端支持 CPython 3.12–3.15。`task build` / `task publish` 会自动构建并放入 `python/abi3/`；单独的可执行文件首次调用会报 `Python backend is not installed`。构建方式、`OPTIVE_PYTHON_BACKEND` 与排错见[Python 双向互操作](python.md)。
+Python 互操作还需要单独构建的 `optive-python` 后端；它使用 abi3 通用 ABI，一份后端支持 CPython 3.12–3.15。`task build` 会把它构建到 `target/release/python/abi3/`，`task publish` 随发布目录放到 `python/abi3/`；单独的可执行文件首次调用会报 `Python backend is not installed`。构建方式、`OPTIVE_PYTHON_BACKEND` 与排错见[Python 双向互操作](python.md)。
 
 使用 `OPTIVE_CUSTOM=a,b` 可覆盖激活的定制包链。定制包格式见 `examples/custom/zh-CN/Custom.toml`。
 
@@ -117,12 +118,14 @@ Python 互操作还需要单独构建的 `optive-python` 后端；它使用 abi3
 | `OPTIVE_HOME` | 全局 pack、索引与 REPL 历史根目录 |
 | `OPTIVE_HISTORY` | 覆盖 REPL 历史文件路径 |
 | `OPTIVE_CUSTOM` | 覆盖激活的定制包链 |
-| `OPTIVE_WORKERS` | M:N 调度器 worker 数 |
+| `OPTIVE_WORKERS` | M:N 调度器 worker 数（默认 1；`0` 表示 CPU 数） |
 | `OPTIVE_JIT` | `off` / `baseline` / `auto`（默认 `auto`） |
-| `OPTIVE_JIT_THRESHOLD` / `OPTIVE_JIT_SAMPLE_THRESHOLD` | T1 入口调用阈值 / 循环采样阈值 |
+| `OPTIVE_JIT_THRESHOLD` / `OPTIVE_JIT_SAMPLE_THRESHOLD` | JIT 入口调用阈值 / 循环采样阈值 |
 | `OPTIVE_JIT_TRACE` | 输出 JIT 编译、脚本 OSR 与回退事件到 stderr |
 | `OPTIVE_METRICS` | 指标开关约定；当前 CLI 不自动挂载，需嵌入/测试调用 `metrics::attach` 后生效 |
 | `OPTIVE_GC_MODE` | `concurrent`（默认，M:1/小堆自适应回退 STW）或 `stw`（强制完整 STW） |
+| `OPTIVE_GC_THRESHOLD` | 自动 GC 跟踪对象阈值（默认 `8192`） |
 | `OPTIVE_PYTHON` / `OPTIVE_PYTHON_BACKEND` | 选择 CPython 与 Python 后端的显式路径 |
+| `OPTIVE_REPL_HIGHLIGHT` | 设为 `0` 等关闭值可停用 REPL 语法高亮 |
 
 JIT 细节见[JIT 编译层](../dev/jit.md)；测试相关变量见[测试指南](../dev/testing.md)。

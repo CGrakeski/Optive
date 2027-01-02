@@ -6,7 +6,7 @@ use optive::vm::Vm;
 fn config(mode: JitMode) -> JitConfig {
     JitConfig {
         mode,
-        tier1_threshold: 8,
+        entry_threshold: 8,
         loop_sample_threshold: 4,
         trace: false,
     }
@@ -64,7 +64,7 @@ fn off_mode_counts_and_promotes_nothing() {
 fn loop_sampling_promotes_without_many_calls() {
     let config = JitConfig {
         mode: JitMode::Auto,
-        tier1_threshold: u32::MAX,
+        entry_threshold: u32::MAX,
         loop_sample_threshold: 3,
         trace: false,
     };
@@ -92,7 +92,7 @@ spin(5000) + spin(5000)
     assert!(stats.promotions >= 1, "{stats:?}");
     assert!(spin.jit.calls() >= 1);
     assert!(spin.jit.samples() >= 3);
-    // M1 支持循环 lowering：采样编译后再次调用应进入 T1 native 代码。
+    // 循环 lowering：采样编译后再次调用应进入 native 代码。
     assert_eq!(spin.jit.state(), JitFunctionState::Compiled);
     assert!(stats.compiled >= 1, "{stats:?}");
     assert!(stats.enters >= 1, "{stats:?}");

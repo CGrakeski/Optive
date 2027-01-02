@@ -727,7 +727,7 @@ pub struct Vm {
     pub(crate) host_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub metrics: Option<Shared<crate::metrics::Metrics>>,
     pub(crate) metrics_active: bool,
-    /// JIT 配置、热点状态与统计（M0：只计数；不改变解释执行）。
+    /// JIT 配置、热点状态与统计。
     jit: crate::jit::JitVmState,
 }
 
@@ -2113,7 +2113,7 @@ mod python_layout_guards {
         assert_eq!(std::mem::align_of::<Value>(), 8);
         assert_eq!(std::mem::size_of::<StackVal>(), 16);
         assert_eq!(std::mem::align_of::<StackVal>(), 8);
-        // 608 → 616：新增 `jit: Arc<JitFunction>` 热点状态（M0）。
+        // 608 → 616：新增 `jit: Arc<JitFunction>` 热点状态。
         assert_eq!(std::mem::size_of::<FunctionObject>(), 616);
         assert_eq!(std::mem::align_of::<FunctionObject>(), 8);
         assert_eq!(std::mem::size_of::<RuntimeError>(), 40);
@@ -2124,16 +2124,16 @@ mod python_layout_guards {
         // 编译期宏运行期调用诊断，E_CONST_MACRO_RUNTIME），有意为之。
         // 2392 → 2592：新增 JIT 运行期状态（`JitVmState`：配置、统计与
         // 回退缓冲 `JitScratch` 的 5 个 `Vec`），有意为之。
-        // 2592 → 2752：M2 新增调用目标表、调用点 IC 缓冲与每帧模块环境（3 个容器
+        // 2592 → 2752：新增调用目标表、调用点 IC 缓冲与每帧模块环境（3 个容器
         // 字段 + `JitScratch` 新增的帧函数/入口类型缓冲与跨度字段），有意为之。
-        // 2752 → 2840：P0/P1 新增 JIT 统计计数、LoadGlobal IC 缓冲与 scratch 帧容量，
+        // 2752 → 2840：新增 JIT 统计计数、LoadGlobal IC 缓冲与 scratch 帧容量，
         // 有意为之。
         // 2840 → 2848：顶层脚本 OSR 的脚本函数与尝试标记，有意为之。
         // 2848 → 3128：JIT 常驻上下文 `JitCtx` / 调用目标缓存 / 回退热点统计
         // （`script_jit_hot`、`ctx`、`ctx_ready`、`last_target`、`bail_hotspots`
         // 与 top-bail 字段、`deopts` 计数），有意为之。
         // 3128 → 3176：`with_timeout` 作用域栈 `main_timeouts` 与热循环超时标记
-        // `pending_timeout`（R05 方案 A），有意为之。
+        // `pending_timeout`，有意为之。
         // 3176 → 3192：函数内循环 OSR 的 `func_osr_pending` 与 scratch 保留槽表，有意为之。
         // 3208 → 3192：删除 `main_delivered_timeouts`（超时投递改为作用域归属，不再按
         // 纤程记录已投递超时），有意为之。

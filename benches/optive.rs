@@ -362,7 +362,7 @@ fn bench_function_call(c: &mut Criterion) {
     });
 }
 
-/// P0 护栏：首次编译 + 运行（默认 JIT 阈值下最容易暴露编译延迟）。
+/// 护栏：首次编译 + 运行（默认 JIT 阈值下最容易暴露编译延迟）。
 fn bench_cold_start(c: &mut Criterion) {
     c.bench_function("cold_start(compile+run,fib(30))", |b| {
         b.iter(|| {
@@ -373,7 +373,7 @@ fn bench_cold_start(c: &mut Criterion) {
     });
 }
 
-/// P0 护栏：浅函数调用循环（T1 入口开销最容易抵消收益的场景）。
+/// 护栏：浅函数调用循环（JIT 入口开销最容易抵消收益的场景）。
 fn bench_shallow_call(c: &mut Criterion) {
     c.bench_function("shallow_call_loop(50_000)", |b| {
         b.iter(|| {
@@ -384,7 +384,7 @@ fn bench_shallow_call(c: &mut Criterion) {
     });
 }
 
-/// P0 护栏：顶层脚本循环（M5 OSR 之前的基线，当前仍在解释器执行）。
+/// 顶层脚本循环护栏（覆盖脚本 OSR 路径）。
 fn bench_top_level_loop(c: &mut Criterion) {
     c.bench_function("top_level_loop(1_000_000)", |b| {
         b.iter(|| {

@@ -39,7 +39,7 @@ $wheel = (Get-ChildItem target/wheels/optive-*.whl | Select-Object -First 1).Ful
 python -m pip install --force-reinstall $wheel
 ```
 
-Linux / macOS 可用 `python -m pip install --force-reinstall target/wheels/optive-*.whl`。wheel 必须匹配 Python 次版本、系统与架构。若要从 Optive 入口启动，还需用同一解释器构建后端：
+Linux / macOS 可用 `python -m pip install --force-reinstall target/wheels/optive-*.whl`。wheel 使用 abi3 通用 ABI，支持 CPython 3.12–3.15；操作系统与 CPU 架构仍需匹配。从 Python 侧启动只需要 wheel；若要从 Optive 入口启动，还需用同一解释器构建后端：
 
 ```powershell
 python tools/build-python-backend.py

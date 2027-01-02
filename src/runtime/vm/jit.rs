@@ -3,7 +3,7 @@
 use super::*;
 
 impl Vm {
-    /// 当前 `Vm` 的 JIT 统计快照（M0：计数与资格判定）。
+    /// 当前 `Vm` 的 JIT 统计快照（计数与资格判定）。
     #[must_use]
     pub fn jit_stats(&self) -> crate::jit::JitStats {
         self.jit.stats()
@@ -42,8 +42,8 @@ impl Vm {
     /// 默认配置下按函数体大小调低热点阈值：小函数更快编译，大函数保留 1024。
     /// 显式配置的阈值（`OPTIVE_JIT_THRESHOLD` / 测试）始终优先。
     pub(super) fn jit_threshold_for(&self, func: &crate::opcode::FunctionObject) -> u32 {
-        let configured = self.jit.config.tier1_threshold;
-        if configured != crate::jit::TIER1_DEFAULT_THRESHOLD {
+        let configured = self.jit.config.entry_threshold;
+        if configured != crate::jit::DEFAULT_ENTRY_THRESHOLD {
             return configured;
         }
         let len = func.body.len().max(1);

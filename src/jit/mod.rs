@@ -1,4 +1,4 @@
-//! Optive JIT：配置、热点状态机与 T1 baseline 编译入口（M1）。
+//! Optive JIT：配置、热点状态机与 baseline 编译入口。
 //!
 //! - `OPTIVE_JIT` 模式与阈值配置（`off` / `baseline` / `auto`，默认 `auto`）；
 //! - 轻量热点计数：函数入口调用计数 + 预算耗尽的循环采样（每函数原子计数，关闭时零开销）；
@@ -29,8 +29,8 @@ pub(crate) struct JitCallTargetEntry {
     pub(crate) target: Box<JitCallTarget>,
 }
 
-/// `auto` 模式下函数入口触发 T1 编译的默认调用次数。
-pub const TIER1_DEFAULT_THRESHOLD: u32 = 1024;
+/// `auto` 模式下函数入口触发 JIT 编译的默认调用次数。
+pub const DEFAULT_ENTRY_THRESHOLD: u32 = 1024;
 /// 预算采样（默认每 8192 条指令一次）累计达到该次数时认为函数存在热循环。
 pub const LOOP_SAMPLE_DEFAULT_THRESHOLD: u32 = 64;
 /// 连续回退达到该次数后停用该函数的 native 入口（退化为解释执行），
@@ -44,9 +44,9 @@ pub const JIT_INITIAL_FRAME_CAPACITY: usize = 64;
 pub enum JitMode {
     /// 完全关闭，不计热点、不编译。
     Off,
-    /// 只跑 T1 baseline（入口达到阈值或循环采样达到阈值即升级）。
+    /// 只启用 baseline JIT（入口达到阈值或循环采样达到阈值即升级）。
     Baseline,
-    /// 分层：T1 之后可按反馈升级 T2（M1 阶段与 `Baseline` 行为一致）。
+    /// 自动模式：达到阈值后启用 baseline JIT（与 `Baseline` 相同）。
     Auto,
 }
 
@@ -57,7 +57,7 @@ impl JitMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" | "0" | "false" | "no" => Some(Self::Off),
             "baseline" | "on" | "1" | "true" => Some(Self::Baseline),
-            "auto" | "tiered" => Some(Self::Auto),
+            "auto" => Some(Self::Auto),
             _ => None,
         }
     }
@@ -81,7 +81,8 @@ impl JitMode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JitConfig {
     pub mode: JitMode,
-    pub tier1_threshold: u32,
+    /// 函数入口触发 JIT 编译的调用次数阈值。
+    pub entry_threshold: u32,
     pub loop_sample_threshold: u32,
     /// 打印热点升级与资格判定结果到 stderr（排查用）。
     pub trace: bool,
@@ -93,7 +94,7 @@ impl JitConfig {
     pub const fn default_without_env() -> Self {
         Self {
             mode: JitMode::Auto,
-            tier1_threshold: TIER1_DEFAULT_THRESHOLD,
+            entry_threshold: DEFAULT_ENTRY_THRESHOLD,
             loop_sample_threshold: LOOP_SAMPLE_DEFAULT_THRESHOLD,
             trace: false,
         }
@@ -104,7 +105,7 @@ impl JitConfig {
     pub const fn off() -> Self {
         Self {
             mode: JitMode::Off,
-            tier1_threshold: TIER1_DEFAULT_THRESHOLD,
+            entry_threshold: DEFAULT_ENTRY_THRESHOLD,
             loop_sample_threshold: LOOP_SAMPLE_DEFAULT_THRESHOLD,
             trace: false,
         }
@@ -126,7 +127,7 @@ impl JitConfig {
             }
         }
         if let Some(value) = env_u32("OPTIVE_JIT_THRESHOLD") {
-            config.tier1_threshold = value.max(1);
+            config.entry_threshold = value.max(1);
         }
         if let Some(value) = env_u32("OPTIVE_JIT_SAMPLE_THRESHOLD") {
             config.loop_sample_threshold = value.max(1);

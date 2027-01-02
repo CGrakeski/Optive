@@ -1,0 +1,191 @@
+name: Generic Platform Release
+
+# 通用桌面平台（Windows / macOS / Linux）的 x86-64 发布包：
+# - 编译 release 版 `Optive` 可执行文件与通用 abi3 Python 后端；
+# - 按分发目录布局打包（`Optive` 与 `python/abi3/` 同级，CLI 可自动发现后端）；
+# - 上传三个平台的压缩包 artifact，可直接下载使用。
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 产物剥离符号，减小体积。
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+
+concurrency:
+  group: generic-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            binary: Optive.exe
+            python_lib: _optive.dll
+            archive: optive-x86_64-generic-windows.zip
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            binary: Optive
+            python_lib: lib_optive.dylib
+            archive: optive-x86_64-generic-macos.tar.gz
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            binary: Optive
+            python_lib: lib_optive.so
+            archive: optive-x86_64-generic-linux.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/powershell \
+            /usr/share/swift /usr/local/.ghcup /usr/local/share/boost \
+            /usr/share/miniconda /opt/microsoft/msedge 2>/dev/null || true
+          sudo docker system prune -af --volumes >/dev/null 2>&1 || true
+          df -h /
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: generic-release-${{ matrix.target }}
+
+      - name: Verify locked dependency input
+        run: cargo metadata --locked --format-version 1 --no-deps
+
+      - name: Build Optive (release)
+        run: cargo build --locked --release --target ${{ matrix.target }} --bin Optive
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Build universal abi3 Python backend
+        run: python tools/build-python-backend.py --release --output target/${{ matrix.target }}/release/python/abi3
+
+      - name: Stage distribution (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          release="target/${{ matrix.target }}/release"
+          staging="$release/stage"
+          rm -rf "$staging"
+          mkdir -p "$staging/python/abi3"
+          cp "$release/${{ matrix.binary }}" "$staging/"
+          cp "$release/python/abi3/${{ matrix.python_lib }}" "$staging/python/abi3/"
+          cp LICENSE README.md "$staging/"
+          chmod +x "$staging/${{ matrix.binary }}"
+          test -x "$staging/${{ matrix.binary }}"
+          test -f "$staging/python/abi3/${{ matrix.python_lib }}"
+
+      - name: Stage distribution (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $release = "target/${{ matrix.target }}/release"
+          $staging = "$release/stage"
+          if (Test-Path $staging) { Remove-Item -Recurse -Force $staging }
+          New-Item -ItemType Directory -Force -Path "$staging/python/abi3" | Out-Null
+          Copy-Item "$release/${{ matrix.binary }}" $staging
+          Copy-Item "$release/python/abi3/${{ matrix.python_lib }}" "$staging/python/abi3/"
+          Copy-Item LICENSE, README.md $staging
+          if (-not (Test-Path "$staging/${{ matrix.binary }}")) { throw "missing Optive binary" }
+          if (-not (Test-Path "$staging/python/abi3/${{ matrix.python_lib }}")) { throw "missing Python backend" }
+
+      - name: Smoke test staged distribution (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          staging="target/${{ matrix.target }}/release/stage"
+          "$staging/${{ matrix.binary }}" --version
+          # CLI 宿主：不设 OPTIVE_PYTHON_BACKEND，验证可执行文件旁 python/abi3/ 可被自动发现。
+          out=$(cd "$staging" && "./${{ matrix.binary }}" -c 'let m = std.language.Python.from("math")
+          print(m.floor(m.pi))')
+          if [ "$out" != "3" ]; then
+            echo "unexpected Python bridge output: $out" >&2
+            exit 1
+          fi
+          # Python 宿主：验证打包出的同一动态库可被 CPython 加载。
+          OPTIVE_PYTHON_BACKEND="$PWD/$staging/python/abi3/${{ matrix.python_lib }}" PYTHONPATH="$PWD/python" \
+            python -c 'import optive; e = optive.Engine(); assert e.eval("40 + 2") == 42; e.close()'
+
+      - name: Smoke test staged distribution (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $staging = (Resolve-Path "target/${{ matrix.target }}/release/stage").Path
+          $binary = Join-Path $staging "${{ matrix.binary }}"
+          & $binary --version
+          if ($LASTEXITCODE -ne 0) { throw "Optive --version failed" }
+          # CLI 宿主：不设 OPTIVE_PYTHON_BACKEND，验证可执行文件旁 python/abi3/ 可被自动发现。
+          # Windows PowerShell 5.1 向原生程序传参会吞掉双引号，脚本改走临时文件传参。
+          $smokeTive = Join-Path $env:RUNNER_TEMP "generic-release-smoke.tive"
+          $tiveSource = @'
+          let m = std.language.Python.from("math")
+          print(m.floor(m.pi))
+          '@
+          [System.IO.File]::WriteAllText($smokeTive, $tiveSource)
+          $out = (& $binary $smokeTive | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $out -ne "3") { throw "Python bridge smoke failed: '$out'" }
+          # Python 宿主：验证打包出的同一动态库可被 CPython 加载。
+          $smokePy = Join-Path $env:RUNNER_TEMP "generic-release-smoke.py"
+          $pySource = @'
+          import optive
+          engine = optive.Engine()
+          assert engine.eval("40 + 2") == 42
+          engine.close()
+          '@
+          [System.IO.File]::WriteAllText($smokePy, $pySource)
+          $env:OPTIVE_PYTHON_BACKEND = (Resolve-Path (Join-Path $staging "python/abi3/${{ matrix.python_lib }}")).Path
+          $env:PYTHONPATH = (Resolve-Path "python").Path
+          python $smokePy
+          if ($LASTEXITCODE -ne 0) { throw "Python host smoke failed" }
+
+      - name: Create archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          # 避免 macOS bsdtar 写入 ._ 扩展属性伴随文件。
+          COPYFILE_DISABLE: "1"
+        run: |
+          set -euo pipefail
+          staging="target/${{ matrix.target }}/release/stage"
+          tar -czf "${{ matrix.archive }}" -C "$staging" "${{ matrix.binary }}" python LICENSE README.md
+          tar -tzf "${{ matrix.archive }}"
+
+      - name: Create archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $staging = "target/${{ matrix.target }}/release/stage"
+          Compress-Archive -Path "$staging/*" -DestinationPath "${{ matrix.archive }}" -Force
+          tar -tf "${{ matrix.archive }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.archive }}
+          path: ${{ matrix.archive }}
+          if-no-files-found: error
+          retention-days: 30

@@ -102,7 +102,7 @@ pub struct SharedGc {
     pub total_cleared: AtomicUsize,
     /// 并行 marker 线程数（concurrent 模式；含协调线程本地工作）。
     marker_threads: usize,
-    /// JIT 绑定纪元（M2）：全局函数/全局槽绑定或编译状态变化时递增。
+    /// JIT 绑定纪元：全局函数/全局槽绑定或编译状态变化时递增。
     /// 所有共享同一 GC 的 worker 看到同一纪元，用于失效原生调用点 IC。
     jit_epoch: AtomicU64,
     /// JIT 全局访问纪元：任何脚本/模块全局写入都会递增，用于失效 LoadGlobal IC。

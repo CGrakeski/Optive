@@ -7,7 +7,7 @@
 3. 提交前运行下方检查，确认 `git diff` 只包含预期改动；
 4. 一个提交聚焦一个主题；性能优化请附带同一机器的前后测量，不要只给绝对耗时。
 
-当前主分支已包含 T1 baseline JIT，默认 `OPTIVE_JIT=auto`，仓库使用 **Rust 2024 edition**（Rust 1.95+），主包与 `crates/python*` 保持一致。
+执行层包含 baseline JIT，默认 `OPTIVE_JIT=auto`；仓库使用 **Rust 2024 edition**（Rust 1.95+），主包与 `crates/python*` 保持一致。
 
 ## 提交前检查
 
@@ -24,19 +24,20 @@ mdbook build docs
 
 | 工作流 | 触发 / 内容 |
 | --- | --- |
-| `ci.yml` | Linux lint（rustfmt、clippy、API 参考检查）；三平台构建与测试；GC 并发正确性；CLI 自检夹具；release 冒烟；`cargo audit`、SBOM 与许可证检查 |
-| `runtime-hardening.yml` | 不同 feature 组合检查、运行时回归、定时 fuzz 与 ASan 专项 |
+| `ci.yml` | Linux lint（rustfmt、clippy、API 参考检查）；Windows/Linux/macOS 测试与 ignored 冒烟；GC 并发正确性；CLI 自检夹具；release 构建冒烟；`cargo audit`；CycloneDX SBOM 与许可证检查 |
+| `runtime-hardening.yml` | 默认/最小/`mn` feature 组合检查与运行时回归；定时六目标 fuzz 与 ASan 专项 |
 | `python.yml` | Windows/Linux/macOS × CPython 3.12–3.15 的互操作验证与 wheel 构建 |
 | `native-python-cost.yml` | 关闭 Python 与默认配置的原生性能配对回归检查 |
-| `docs.yml` | `docs/book.toml` 存在时构建 mdBook 并发布 GitHub Pages |
-| `release.yml` | `v*` 标签触发三平台 release 构建与发布；互操作与原生性能检查作为门槛 |
+| `docs.yml` | `docs/book.toml` 存在时构建 mdBook，并在 `main` 推送或手动触发时发布 GitHub Pages |
+| `release.yml` | `v*` 标签或手动触发：构建 Linux x86_64/aarch64、macOS x86_64/arm64、Windows x86_64 的 release 二进制；互操作与原生性能检查作为发布门槛；tag 运行时发布 GitHub Release（含校验和与构建来源证明），手动触发仅上传 artifact |
+| `generic-release.yml` | `v*` 标签或手动触发：构建 Windows/macOS/Linux x86_64 的 `Optive` 与通用 abi3 Python 后端，按 `Optive` + `python/abi3/` 布局打包并上传 `optive-x86_64-generic-{windows.zip,macos.tar.gz,linux.tar.gz}` artifact |
 
 ## 代码约定
 
 - **语义优先**：解释器是参考语义；JIT、缓存、特化、内联必须保持结果、错误类型与副作用顺序一致；
 - **单一来源**：
   - 内建与 `std` 签名只在 `src/api_registry.rs` 维护，并运行 `cargo run --bin api-reference` 更新签名表；
-  - 版本约束只在 `src/semver.rs` 实现，不新增 CLI 侧副本或兼容壳；
+  - 版本约束只在 `src/semver.rs` 实现，CLI 与库都直接引用 `crate::semver`；
   - 模块接口、字节码缓存、Bundle 的版本常量集中在 `src/versions.rs`；
 - **显式边界**：`src/lib.rs` 是库 API；`src/cli/` 属于二进制侧。新增二进制必须在 `Cargo.toml` 的 `[[bin]]` 中显式登记（`autobins = false`）；`main.rs` 保持为轻量分发层，执行、包命令、构建参数与共享输出分别放入 `cli/{run_cmd,package_cmd,build_options,status}.rs`；
 - **错误与诊断**：使用 `RuntimeError` / 诊断辅助提供 `file:line:column`、错误码与可操作提示，不吞掉失败或伪造成功状态；
@@ -60,9 +61,9 @@ mdbook build docs
 - 项目级生成物写入 `.gitignore`；仅本机使用、不适合进入团队共享配置的文件放入 `.git/info/exclude`（该文件不被 Git 跟踪）；
 - 不要手改生成的 `.tivc` / `.tivi` / `.tivb` 或 API 签名表；需要时通过工具重新生成。
 
-## 版本与兼容性
+## 版本与内部格式
 
-1.x 之前允许破坏性修改。字节码、缓存、Bundle 与 embedding API 的内部格式版本统一为 `1`；修改格式时同步更新编码器、解码器、校验器、fuzz 种子与相关测试，旧产物按需清理重建。包版本由 `Cargo.toml` 管理，发布标签为 `v*`，发布流程见 `.github/workflows/release.yml`。
+当前版本为 0.2.0。字节码、缓存、Bundle 与 embedding API 的内部格式版本统一为 `1`；修改格式时同步更新编码器、解码器、校验器、fuzz 种子与相关测试，缓存与构建产物需要时直接清理重建。包版本由 `Cargo.toml` 管理，发布标签为 `v*`，发布流程见 `.github/workflows/release.yml` 与 `.github/workflows/generic-release.yml`。
 
 ## 报告问题
 

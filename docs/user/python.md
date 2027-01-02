@@ -1,6 +1,6 @@
 # Python 双向互操作
 
-> **单独的 `Optive` 可执行文件不内嵌 Python 后端。** `optive-python` 是独立的 Rust 动态库，使用 **abi3 通用 ABI**：一份后端即可在 CPython **3.12–3.15** 上加载。`task build` / `task publish` 会自动编译后端并放到 `python/abi3/`；发布目录 `dist` 已包含它。若只拿到单文件可执行文件，首次调用会报 `Python backend is not installed`，可用 `python tools/build-python-backend.py --release` 构建，或用 `OPTIVE_PYTHON_BACKEND` 显式指定库路径。
+> **单独的 `Optive` 可执行文件不内嵌 Python 后端。** `optive-python` 是独立的 Rust 动态库，使用 **abi3 通用 ABI**：一份后端即可在 CPython **3.12–3.15** 上加载。`task build` 会把后端构建到 `target/release/python/abi3/`，`task publish` 随发布目录（`dist`）把它放到 `python/abi3/`；Generic Platform Release 生成的三平台压缩包也把 `Optive` 与 `python/abi3/` 放在同一级目录。若只拿到单文件可执行文件，首次调用会报 `Python backend is not installed`，可用 `python tools/build-python-backend.py --release` 构建，或用 `OPTIVE_PYTHON_BACKEND` 显式指定库路径。
 
 Optive 支持两个方向的调用：
 
@@ -26,7 +26,7 @@ python tools/build-python-backend.py          # debug
 python tools/build-python-backend.py --release
 ```
 
-脚本设置 `PYO3_PYTHON`，构建 `optive-python` 动态库并复制到 `target/<profile>/python/abi3/`。`task build` / `task publish` 会自动完成同样的 release 后端构建。验证脚本会同时检查两个宿主、真实 Python 库与权限拒绝路径：
+脚本设置 `PYO3_PYTHON`，构建 `optive-python` 动态库并复制到 `target/<profile>/python/abi3/`（可用 `--output DIR` 指定其他输出目录）。`task build` 会自动完成同样的 release 后端构建；`task publish` 会把它复制到 `dist/python/abi3/`。验证脚本会同时检查两个宿主、真实 Python 库与权限拒绝路径：
 
 ```powershell
 cargo build --locked --bin Optive
@@ -107,6 +107,6 @@ with optive.Engine() as engine:
 | `Python backend requires CPython 3.12 or newer (up to 3.15), but the selected interpreter is 3.x` | 解释器不在后端支持范围内；改用 CPython 3.12–3.15 |
 | `selected Python has no shared libpython` | 安装带共享库的常规 CPython 发行版，或改用官方安装包/可用的虚拟环境 |
 | `Python requires unrestricted native-code capabilities` | 去掉 `--sandbox`、`--no-ffi` 等限制，或在可信代码中显式允许 |
-| wheel 导入失败 | 确认 wheel 与当前进程的系统、架构匹配；abi3 wheel 支持 CPython 3.12–3.15，旧版按次版本构建的 wheel 需重装匹配版本 |
+| wheel 导入失败 | 确认 wheel 与当前进程的系统、架构匹配，且是用当前源码构建的 abi3 wheel（支持 CPython 3.12–3.15）；必要时从当前源码重新 `maturin build` 并安装 |
 
 更多背景见仓库根目录 README 与 `python/README.md`。

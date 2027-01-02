@@ -71,7 +71,7 @@ entry = "src/main.tive"
 | `[python]` | `executable`、`paths` | Python 互操作的解释器与模块搜索路径，见[第 05 章](05-python-interop.md) |
 | 顶层 | `track_latest` | 是否跟随依赖 tip；可用 `Optive change track_latest=true\|false` 切换 |
 
-关于 `version`：`[package].version` **已废除**——清单里出现这个字段会直接报错 `[package].version is not supported`。`Optive new` 生成的清单没有该字段，版本只由 git tag（如 `v0.1.0`）定义，发布用 `Optive publish <version>` 打 `vX.Y.Z` 标签。仓库里的 `examples/Optive.toml` 是可直接复制的注释模板，同样不包含 `version` 字段。
+关于 `version`：清单不接受 `[package].version` 字段，出现时会直接报错 `[package].version is not supported`。`Optive new` 生成的清单没有该字段，版本只由 git tag（如 `v0.1.0`）定义，发布用 `Optive publish <version>` 打 `vX.Y.Z` 标签。仓库里的 `examples/Optive.toml` 是可直接复制的注释模板，同样不包含 `version` 字段。
 
 ### 第 2 步：依赖、锁文件与缓存
 
@@ -429,7 +429,7 @@ Remove-Item -Force tool_demo/Optive.cache
 Remove-Item -Recurse -Force tool_demo
 ```
 
-注意：`Optive build --clean` 只删除 `.optive/build`，不会删除整个 `.optive/`；需要彻底重置时手动删除 `.optive/` 与 `Optive.cache`。旧缓存或旧产物在版本升级后如有异常，直接清掉重新生成即可（0.x 阶段允许破坏性变化，缓存与 Bundle 内部版本固定为 `1`）。
+注意：`Optive build --clean` 只删除 `.optive/build`，不会删除整个 `.optive/`；需要彻底重置时手动删除 `.optive/` 与 `Optive.cache`。缓存或构建产物出现异常时直接清理并重新生成即可；字节码、缓存、Bundle 与接口的内部版本固定为 `1`。
 
 **退出码约定**：命令成功为 `0`；脚本运行错误或命令失败为 `1`；参数用法错误为 `2`。
 
@@ -482,7 +482,7 @@ Built 2 module(s), reused 0; output <你的绝对路径>/tool_demo/.optive/build
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
 | `Optive init` 报目录非空或已初始化 | `init` 只接受没有 `Optive.toml` 的空目录 | 换空目录，或直接手工创建 `Optive.toml` |
-| `run` 报 `[package].version is not supported` | 清单里写了已废除的 `[package].version` 字段 | 删除 `version` 行；包版本只由 git tag 定义，发布用 `Optive publish <version>` |
+| `run` 报 `[package].version is not supported` | 清单里写了 `[package].version` 字段 | 删除 `version` 行；包版本只由 git tag 定义，发布用 `Optive publish <version>` |
 | `Optive run` 报锁文件与清单不一致 | 改了 `Optive.toml` 的依赖但没有更新锁文件 | 运行 `Optive update`，或 `Optive add/remove` 让工具同步锁文件；`Optive up` 会先更新再运行 |
 | 新依赖没有生效 | `Optive run` 以 `Optive.lock` 为准，不会静默追新 | 更新锁文件后再运行；复现构建时不要跟随 tip |
 | `fmt --check` 失败但没看到原因 | 原因（`would reformat <file>`）在 stderr | 看 stderr，或直接运行 `Optive fmt <path>` 写回 |

@@ -2153,7 +2153,7 @@ impl Vm {
         }
     }
 
-    /// R04：`std.async.gather(tasks)` — 结构化 fail-fast 汇合。
+    /// `std.async.gather(tasks)` — 结构化 fail-fast 汇合。
     ///
     /// 任一任务失败时取消其余未完成任务，等待它们全部收尾后重抛首个错误；
     /// 成功时按输入顺序返回结果列表。取消/错误规则与 `TaskGroup` 对齐，另外
@@ -2241,7 +2241,7 @@ impl Vm {
         Ok(Value::List(Shared::new(out)))
     }
 
-    /// R04：`std.async.join_all(tasks)` — 等待全部任务，按输入顺序返回
+    /// `std.async.join_all(tasks)` — 等待全部任务，按输入顺序返回
     /// `{ ok, value, error }` 结果对象列表（失败不抛出，`error` 为异常值）。
     pub(crate) fn await_tasks_join_all(&mut self, items: &[Value]) -> Result<Value> {
         loop {

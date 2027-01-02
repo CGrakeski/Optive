@@ -5,14 +5,14 @@
 1. 说清 `.tivc`、`.tivi`、`.tivb` 与独立可执行文件分别由谁生成、包含什么、加载时如何校验；
 2. 跟踪 `Optive build` 的完整路径：选项校验、模块图与构建波次、增量缓存命中、staging 目录与最终产物；
 3. 掌握缓存失效与版本常量（`src/versions.rs`）的关系，知道改格式时该同步哪些编码器/解码器/校验器/测试；
-4. 理解 T1 baseline JIT 的热点升级、脚本 OSR、回退与停用不变量，并能用差分测试、基准和 `OPTIVE_JIT_TRACE` 验证改动；
+4. 理解 baseline JIT 的热点升级、脚本 OSR、回退与停用不变量，并能用差分测试、基准和 `OPTIVE_JIT_TRACE` 验证改动；
 5. 知道哪些基准命令可用、如何在同一机器上做解释器/JIT 对照，以及哪些数字不能直接横向比较。
 
 ## 前置知识
 
 - 读过 [01 · 代码地图](01-code-tour.md)（尤其编译到 VM 的部分）和 [03 · 调试与回归](03-debug-and-regression.md)（JIT/GC/环境变量基础）。
 - 了解 SHA-256、JSON 与简单的二进制容器概念；不需要事先了解 Cranelift 细节。
-- 建议先读[JIT 编译层](../jit.md)、[总体架构](../architecture.md)与[贡献指南](../contributing.md)的“版本与兼容性”。
+- 建议先读[JIT 编译层](../jit.md)、[总体架构](../architecture.md)与[贡献指南](../contributing.md)的“版本与内部格式”。
 
 ## 分步操作
 
@@ -83,7 +83,7 @@ pub struct ModuleInterface {
 - `build_one`（`src/cli/build_cmd.rs`）计算 `build_digest = SHA-256(bytecode_cache_version() \0 INTERFACE_FORMAT \0 package_id \0 module \0 source_digest \0 依赖接口摘要...)`。缓存命中条件：上一轮 `.tivi` 能解码、`build_digest`/`package_id`/`module` 都匹配，并且若本次要写字节码则上一轮 `.tivc` 存在；命中后直接复用上一轮字节码字节与接口；
 - 输出文件名用 `object_id = SHA-256(package_id \0 module)` 的十六进制，写入 `.optive/build/interfaces/<object_id>.tivi` 与 `.optive/build/modules/<object_id>.tivc`；`--explain` 打印 `BUILD package:module` 或 `HIT  package:module`。
 
-这意味着：源码变化、依赖接口变化、`bytecode_cache_version()` 或 `INTERFACE_FORMAT` 变化都会使 `build_digest` 变化，从而触发重建；而旧缓存文件本身如果无法解码，也会按未命中处理。
+这意味着：源码变化、依赖接口变化、`bytecode_cache_version()` 或 `INTERFACE_FORMAT` 变化都会使 `build_digest` 变化，从而触发重建；无法解码的缓存文件也按未命中处理。
 
 ### 第 4 步：`.tivb` —— Bundle 容器与运行路径
 
@@ -204,21 +204,21 @@ Optive build --all-modules --jobs 4
 | `EMBED_API_VERSION` | `1` | embedding facade 标识 |
 | `bytecode_cache_version()` | `"lang=0.2;bc=1;compiler=1"` | 运行期 `.tivc` key 与构建 `build_digest` 的输入 |
 
-`versions.rs` 的模块注释与[贡献指南](../contributing.md)明确约定：1.x 之前内部格式和 API 编号**统一固定为 1**，破坏性修改不递增编号，旧缓存和构建产物在需要时直接重新生成；但修改格式时**必须同步更新编码器、解码器、校验器、fuzz 种子与相关测试**。`tests/semantic_differential.rs::internal_format_identifiers_remain_one` 把五个格式常量锁为 `1`；`src/versions.rs` 内的单元测试 `cache_identity_includes_semantic_revision` 锁住 `bytecode_cache_version()` 必须包含 `compiler=...` 段。
+`versions.rs` 的模块注释与[贡献指南](../contributing.md)明确约定：内部格式和 API 编号**统一固定为 1**，缓存和构建产物出现异常时直接清理重建；但修改格式时**必须同步更新编码器、解码器、校验器、fuzz 种子与相关测试**。`tests/semantic_differential.rs::internal_format_identifiers_remain_one` 把五个格式常量锁为 `1`；`src/versions.rs` 内的单元测试 `cache_identity_includes_semantic_revision` 锁住 `bytecode_cache_version()` 必须包含 `compiler=...` 段。
 
 缓存失效来源（任一变化都会导致重建）：
 
 - 源码内容变化 → `source_digest` 与运行期 key 的 `source` 变化；
 - 依赖接口变化 → `build_digest` 中依赖接口摘要变化；
 - `bytecode_cache_version()` 或 `INTERFACE_FORMAT` 变化 → `build_digest` 变化；运行期 key 的 `version` 变化；
-- 旧缓存解码失败（损坏、截断、旧行列映射长度不匹配、尾随字节等）→ 运行期 `load` 返回 `None`、构建期 `cached_interface` 为 `None`，按未命中处理；
+- 缓存解码失败（损坏、截断、行列映射长度不匹配、尾随字节等）→ 运行期 `load` 返回 `None`、构建期 `cached_interface` 为 `None`，按未命中处理；
 - 包版本约束：`versions::satisfies_requires_optive` 只接受精确版本或 `>=` 约束（`Optive.toml` 的 `requires_optive`），其它形式返回错误；包自身版本由 `Cargo.toml` 管理，`Optive publish <version>` 打 `vX.Y.Z` 标签（见 `tests/tag_only_version.rs`）。
 
 修改格式时的检查顺序：更新 `src/versions.rs` 相关常量（若确需）→ 更新编码器/解码器/校验器与 `tests/artifact_validation.rs` 中的种子/边界 → 更新 `src/bin/fuzz-corpus.rs`（若种子格式变化）→ 运行 `cargo test --locked --test artifact_validation --test semantic_differential --test fuzz_frontend` 与完整的 `cargo test --locked --all-features`。`src/bin/fuzz-corpus.rs` 生成的合法 `.tivc`/`.tivi`/`.tivb` 种子是 fuzz 的起点；`tests/artifact_validation.rs` 对三种格式做确定性截断与逐字节变异，要求解码器不 panic 且拒绝非法输入（包括篡改后重新计算 `TIVB` 校验和的容器内部字段）。
 
 ### 第 8 步：JIT —— 热点、OSR、回退不变量
 
-JIT 是可选加速层，解释器是参考语义。当前主分支默认 `OPTIVE_JIT=auto`；`Auto` 在 M1 阶段与 `Baseline` 行为一致（都启用 T1），不要把它理解成已有完整 T2。
+JIT 是可选加速层，解释器是参考语义。默认 `OPTIVE_JIT=auto`；`auto` 与 `baseline` 都启用 baseline JIT（共用编译、回退与停用逻辑）；`off` 完全关闭 JIT。
 
 **配置与文件地图**（`src/jit/`）：
 
@@ -234,13 +234,13 @@ JIT 是可选加速层，解释器是参考语义。当前主分支默认 `OPTIV
 **状态机与关键常量**（`src/jit/mod.rs`）：
 
 ```text
-Cold ──(入口调用数 ≥ tier1_threshold，或循环采样数 ≥ loop_sample_threshold)──▶ Hot
+Cold ──(入口调用数 ≥ entry_threshold，或循环采样数 ≥ loop_sample_threshold)──▶ Hot
 Hot ──(compile_function 成功)──▶ Compiled
-Hot ──(lower/compile 不支持)──▶ Unsupported（不再重复判定，留解释器）
-Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（不再进入 native；保留已编译元数据供回退物化）
+Hot ──(lower/compile 不支持)──▶ Unsupported（不重复判定，留解释器）
+Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（停止进入 native；保留已编译元数据供回退物化）
 ```
 
-- `TIER1_DEFAULT_THRESHOLD = 1024`、`LOOP_SAMPLE_DEFAULT_THRESHOLD = 64`、`BAIL_DEOPT_STREAK = 8`、`JIT_INITIAL_FRAME_CAPACITY = 64`；
+- `DEFAULT_ENTRY_THRESHOLD = 1024`、`LOOP_SAMPLE_DEFAULT_THRESHOLD = 64`、`BAIL_DEOPT_STREAK = 8`、`JIT_INITIAL_FRAME_CAPACITY = 64`；
 - 成功原生返回会清零连续回退计数；连续回退触发 `Deoptimized` 时推进共享 JIT 纪元，使调用点 IC 失效；
 - `JitFunctionState` 的 `state()`、`calls()`、`samples()`、`bails()`、`last_bail_pc()`、`enterable()`、`compiled()`、`entry_compiled()` 可供测试断言；
 - `JitConfig::from_env` 读取 `OPTIVE_JIT`、`OPTIVE_JIT_THRESHOLD`、`OPTIVE_JIT_SAMPLE_THRESHOLD`、`OPTIVE_JIT_TRACE`；`JitConfig::default_without_env()` 默认 `Auto` 且不读环境；`JitConfig::off()` 关闭。
@@ -252,13 +252,13 @@ Compiled ──(连续回退达到 BAIL_DEOPT_STREAK=8)──▶ Deoptimized（�
 - `is_natively_lowered` 覆盖常量、栈操作、返回、标签/跳转/`LoopCountdown`、`LoadFast`/`StoreFast`/若干融合快路径、算术/位/比较/逻辑运算、`CallSelf`、`CallGlobal`、`LoadGlobal`/`StoreGlobal`；其它可达指令（容器/结构体、部分调用形状等）在出现位置生成冷回退点（`Terminator::Bailout`），由解释器继续；
 - lowering 先做 CFG 可达性与栈深分析（汇合点栈深必须一致），循环头插入 `Safepoint`；所有守卫/helper/自调用失败都有对应字节码 PC 的 `DeoptPoint { pc, stack }`，回退时影子帧槽位与操作数栈快照即完整状态；
 - `JitIr` 的约定：vreg 只持有内联 `u64` 值（整数/布尔/none），JIT 帧内没有堆引用，因此 GC 不扫描 JIT 帧；跨块值通过溢出槽传递。
-- **直接 `range` 循环（代码生成）**：`for (x in range(...))` 在顶层或函数中，当 callee 可识别为 `std.math.range(...)`（或通过 `import std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不再创建迭代器；三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错），其他 `for` 仍走通用迭代器协议。
+- **直接 `range` 循环（代码生成）**：`for (x in range(...))` 在顶层或函数中，当 callee 可识别为 `std.math.range(...)`（或通过 `import std.math.{ range }` 导入且未被遮蔽的 `range`）时，编译为使用隐藏整数计数器的直接循环，不创建迭代器；三参数形式仅优化非零整数字面量步长（步长为 0 仍走通用路径以保留 `range` 的报错），其他 `for` 仍走通用迭代器协议。
 
-**脚本 OSR**：顶层简单脚本在循环采样变热后，不再等待下一次 `run()`；在下一个 `H_GOTO` 回跳点（循环头），`try_script_osr_at_loop_header()` 以当前循环头 PC 和操作数栈深调用 `maybe_compile_script_at(entry_pc, entry_depth)`，把脚本字节码复制为入口在循环头的 `<script-osr>` 函数并编译，随后 `try_jit_script_call_at()` 直接从当前解释器状态进入 native。支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环；首次 `run()` 内即可完成编译和进入（`compiled >= 1`、`enters >= 1`）。不进入循环的单次短脚本不会触发 OSR 编译；编译后的脚本在后续 `run()` 可复用已编译入口（从入口 `pc=0` 时）。`load_program` 会使旧 OSR 产物失效（`script_jit = None` 等）。
+**脚本 OSR**：顶层简单脚本在循环采样变热后，在下一个 `H_GOTO` 回跳点（循环头），`try_script_osr_at_loop_header()` 以当前循环头 PC 和操作数栈深调用 `maybe_compile_script_at(entry_pc, entry_depth)`，把脚本字节码复制为入口在循环头的 `<script-osr>` 函数并编译，随后 `try_jit_script_call_at()` 直接从当前解释器状态进入 native。支持普通 `while`、`loop(n)`（入口栈深 1）与直接 `range` 循环；首次 `run()` 内即可完成编译和进入（`compiled >= 1`、`enters >= 1`）。不进入循环的单次短脚本不会触发 OSR 编译；编译后的脚本在后续 `run()` 可复用已编译入口（从入口 `pc=0` 时）。`load_program` 会使已有 OSR 产物失效（`script_jit = None` 等）。
 
-**OSR 回退与复用**：native 在循环正常结束后的冷指令（如 `NewVar`、`CallGlobal`）回退时，`script_jit`、`script_jit_attempted`、`script_jit_hot` 被重置，后续新的顶层热循环可再次触发 OSR；若回退发生在循环体内部（`pc` 未越过回边），则保持 `attempted`，避免同一循环反复编译/回退。单线程且无其它就绪任务时，JIT safepoint 不再因 `should_timeslice_preempt` 直接回退，修正了串行 native 循环立即 bail 的问题。
+**OSR 回退与复用**：native 在循环正常结束后的冷指令（如 `NewVar`、`CallGlobal`）回退时，`script_jit`、`script_jit_attempted`、`script_jit_hot` 被重置，后续新的顶层热循环可再次触发 OSR；若回退发生在循环体内部（`pc` 未越过回边），则保持 `attempted`，避免同一循环反复编译/回退。单线程且无其它就绪任务时，JIT safepoint 不会因 `should_timeslice_preempt` 直接回退。
 
-**进入与回退**：`call_value_ex` 对 `Value::Function` 在非调试、无关键字参数时先尝试 `try_jit_heavy_call`；轻量调用点也会优先进入已编译函数。`Compiled` 状态才 `enterable()`；`Deoptimized` 保留 `compiled` 元数据供回退物化但不再接受新调用。覆盖率激活（`coverage::attach`）时测试 `coverage_active_disables_native_entry` 要求 `stats.enters == 0`，即调试/覆盖率路径不进入 native。
+**进入与回退**：`call_value_ex` 对 `Value::Function` 在非调试、无关键字参数时先尝试 `try_jit_heavy_call`；轻量调用点也会优先进入已编译函数。`Compiled` 状态才 `enterable()`；`Deoptimized` 保留 `compiled` 元数据供回退物化，但不会接受新调用。覆盖率激活（`coverage::attach`）时测试 `coverage_active_disables_native_entry` 要求 `stats.enters == 0`，即调试/覆盖率路径不进入 native。
 
 **诊断与测试**：
 
@@ -279,7 +279,7 @@ Remove-Item Env:OPTIVE_JIT_TRACE
 
 脚本 OSR 相关事件包括 `jit_event=script_hot`、`jit_event=script_osr status=compiled`（或 `skip`/`unsupported reason=...`）、`jit_event=script_enter ...`，以及回退时的 `jit_event=bail name=<script-osr> ...`。
 
-`tests/jit_differential.rs` 在 `JitConfig { tier1_threshold: 8, loop_sample_threshold: 4, .. }` 下比较 `Off`、`Baseline`、`Auto` 的结果与错误：覆盖数值/循环/调用、精确大整数与有理数、异常/try、字符串/容器/闭包/生成器、结构体/方法、`conformance/*.tive`、溢出守卫回退、自递归帧链回退、控制流合并、安全点回退、全局读写 helper、`CallGlobal` IC、全局重绑定失效、M:N 并行 worker 结果、LoadGlobal IC 命中/失效、内联取模/除法快路径、一元与位运算边界等。修改 lowering/codegen 后至少跑它和 `jit_hotness`，并保持 `OPTIVE_JIT=off` 为稳定回退。
+`tests/jit_differential.rs` 在 `JitConfig { entry_threshold: 8, loop_sample_threshold: 4, .. }` 下比较 `Off`、`Baseline`、`Auto` 的结果与错误：覆盖数值/循环/调用、精确大整数与有理数、异常/try、字符串/容器/闭包/生成器、结构体/方法、`conformance/*.tive`、溢出守卫回退、自递归帧链回退、控制流合并、安全点回退、全局读写 helper、`CallGlobal` IC、全局重绑定失效、M:N 并行 worker 结果、LoadGlobal IC 命中/失效、内联取模/除法快路径、一元与位运算边界等。修改 lowering/codegen 后至少跑它和 `jit_hotness`，并保持 `OPTIVE_JIT=off` 为稳定回退。
 
 ### 第 9 步：基准与差分测试的方法
 
@@ -305,7 +305,7 @@ cargo bench --bench optive -- primes_to_100001
 注意：
 
 - 不同机器的绝对耗时不可横向比较；性能结论应来自同一机器的前后配对数据与中位数，并注明 JIT 模式、worker 数、构建 profile 与提交版本；
-- `benches/README.md` 记录的历史数字是特定机器的点估计；其中并行扩展受物理核数、每次迭代新建线程池的启动税影响，8 worker 可能慢于 4 worker；`parallel_primes_to_10001` 只测启动税，不适合谈加速比；
+- `benches/README.md` 记录的参考数字是特定机器的点估计；其中并行扩展受物理核数、每次迭代新建线程池的启动税影响，8 worker 可能慢于 4 worker；`parallel_primes_to_10001` 只测启动税，不适合谈加速比；
 - 差分测试优先于性能数字：先保证 `Off`/`Baseline`/`Auto` 在正常路径、错误路径、回退路径上结果一致，再谈加速。
 
 ## 如何验证
@@ -353,9 +353,9 @@ cargo run --locked --bin Optive -- build examples/standalone_hello --exe --clean
 - **在 `--exe` 里忘记 runner 语义**：不带 `--target` 时 runner 是当前 `Optive` 可执行文件；`--target` 会调用 `cargo build --release --bin Optive --target ...`，需要目标工具链与 `OPTIVE_RUNNER_MANIFEST_DIR`（或仓库 manifest 目录）可用；`--output` 只复制最终独立可执行产物。
 - **以为单独 `--exe` 会保留 `app.tivb`**：`--exe` 只额外产出独立可执行文件，不保留 Bundle；需要两者时显式传 `--bundle --exe`。
 - **把 JIT 日志格式当 API**：`OPTIVE_JIT_TRACE` 输出仅供诊断；测试应断言 `JitStats`、`JitFunctionState` 与差分结果。
-- **只跑 `Auto` 不看 `Off`**：JIT 改动必须与解释器结果、错误类型和副作用顺序一致；默认对照是 `OPTIVE_JIT=off`，不是只和旧版本对比。
+- **只跑 `Auto` 不看 `Off`**：JIT 改动必须与解释器结果、错误类型和副作用顺序一致；默认对照是 `OPTIVE_JIT=off`。
 - **以为 OSR 只在第二次 `run()` 才发生，或以为单次短脚本也会编译**：首次 `run()` 中脚本采样变热后会在循环头按需编译一次并进入 native（见 `script_osr_compiles_in_single_run_at_loop_header`）；不进入循环的短脚本不会编译 OSR；编译后的脚本在后续 `run()` 从入口 `pc=0` 时可复用已编译入口。
-- **用不同机器的基准数字证明优化**：同一机器、同一 profile、明确 JIT/worker 配置、多次测量取中位数，并报告相对变化；不要把 `benches/README.md` 的历史绝对耗时当成本机基线。
+- **用不同机器的基准数字证明优化**：同一机器、同一 profile、明确 JIT/worker 配置、多次测量取中位数，并报告相对变化；不要把 `benches/README.md` 的参考绝对耗时当成本机基线。
 
 ## 练习
 
@@ -363,7 +363,7 @@ cargo run --locked --bin Optive -- build examples/standalone_hello --exe --clean
 2. 修改一个临时项目中的模块源码后连续运行 `Optive build --explain` 两次：第一次应看到 `BUILD`，第二次应看到 `HIT`；再改动它的依赖模块接口，观察依赖方的 `build_digest` 是否变化。
 3. 阅读 `tests/artifact_validation.rs` 的 `artifact_decoders_survive_deterministic_truncation_and_mutation`，解释为什么测试在翻转 `TIVB` 字节后还要重新计算末尾 SHA-256。
 4. 运行 `tests/jit_hotness.rs::consecutive_bails_deoptimize_native_entry` 与 `tests/jit_differential.rs::jit_enters_native_code_and_bails_equivalently`，说明 `enters == bails == 8` 与 `deopts == 1` 分别对应状态机的哪一步；为什么成功返回会清零连续回退计数。
-5. 在同一台机器上分别以 `OPTIVE_JIT=off` 与默认模式运行 `cargo bench --bench optive -- fib`，记录中位数与 `OPTIVE_WORKERS`/profile；说明为什么不能把结果与 `benches/README.md` 里的历史数字直接比较。
+5. 在同一台机器上分别以 `OPTIVE_JIT=off` 与默认模式运行 `cargo bench --bench optive -- fib`，记录中位数与 `OPTIVE_WORKERS`/profile；说明为什么不能把结果与 `benches/README.md` 里的参考数字直接比较。
 6. 如果给 `CompiledProgram` 增加一个字段，列出需要同步检查的编码/解码/校验/测试位置（至少包括 `bc_cache` 的 `encode`/`decode`、`validate_program`、`fuzz-corpus`、`artifact_validation`、`semantic_differential`）。
 
 ## 延伸阅读
@@ -371,7 +371,7 @@ cargo run --locked --bin Optive -- build examples/standalone_hello --exe --clean
 - [总体架构](../architecture.md)：产物表、二进制清单与模块职责。
 - [JIT 编译层](../jit.md)：状态机、回退不变量、脚本 OSR 与设计约束。
 - [测试指南](../testing.md)：GC/JIT/Python/沙箱/fuzz 专项与失败排查顺序。
-- [贡献指南](../contributing.md)：版本与兼容性、单一来源、提交前检查。
-- [基准说明](../../../benches/README.md)：Criterion 核、历史测量与对照方式。
+- [贡献指南](../contributing.md)：版本与内部格式、单一来源、提交前检查。
+- [基准说明](../../../benches/README.md)：Criterion 核、参考测量与对照方式。
 - [独立可执行示例](../../../examples/standalone_hello/README.md)：`build --exe` 的真实项目用法。
 - [01 · 代码地图](01-code-tour.md)、[02 · 扩展标准库与全局内建](02-extend-stdlib-and-builtins.md)、[03 · 调试与回归](03-debug-and-regression.md)：前置链路、API 元数据与故障收敛方法。

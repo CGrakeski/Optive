@@ -11,19 +11,19 @@ Tracked kernels: `fib(30)` / `fib(35)`, empty loop, arithmetic loop, function-ca
 parse-only, compile+run simple, nested loop (vm-only), sequential primes,
 token macros, channel ping-pong, parallel primes.
 
-原 `tests/benchmarks.rs` 的测试基准已全部并入 Criterion，不再保留独立的 ignored 基准测试目标。重复项（`fib(30)` 的 `run_source` 变体由 `fib(35)` 覆盖，`empty_loop` / `arith_loop` 已存在）不重复建项：
+Criterion 采用单一基准入口，重复项（`fib(30)` 的 `run_source` 变体由 `fib(35)` 覆盖，`empty_loop` / `arith_loop` 已有对应项）不重复建项：
 
 - `fib(30)_vm_only/reused_vm`：编译并加载一次，每次迭代 `reset_execution()`，测复用 VM 的稳态递归。
 - `parse(1+2*3)_x1000`：纯解析（每次迭代 1000 次）。
 - `compile+run(simple)`：极小脚本的 compile + load + run。
-- `nested_loop(100x100x100)_vm_only`：原 1000³ 单次基准在 Criterion 下缩为 100³，避免单样本耗时过长。
+- `nested_loop(100x100x100)_vm_only`：100³ 规模，避免单样本耗时过长。
 - `primes_seq(2..50001)`：`fresh_vm` / `reused_vm`，扫描全部整数 2..50001。
 - `token_macros` 组：`macro_call(1000 calls)`、`const_macro compile (15 expansions)`、`quote+bind (3 expansions)`。
 
 - `function_call_loop(50_000)`：`id(n+1)` 浅调用。
-- `channel_ping_20000`：`workers=1` / `workers=4`，容量 1 的 Channel 乒乓（调度税，不是算术）。乒乓是单临界路径延迟基准，M:N 下已通过「同步挂起表 + 通知者本地认领宽限期」消除跨线程空转与任务在多 helper 间随机迁移；当前 release 参考值 `workers=1` ≈ 67 ms、`workers=4` ≈ 74 ms（约 1.1×，不再是 1.5×）。
+- `channel_ping_20000`：`workers=1` / `workers=4`，容量 1 的 Channel 乒乓（调度税，不是算术）。乒乓是单临界路径延迟基准，M:N 通过「同步挂起表 + 通知者本地认领宽限期」避免跨线程空转与任务在多 helper 间随机迁移；release 参考值 `workers=1` ≈ 67 ms、`workers=4` ≈ 74 ms（约 1.1×）。
 - `parallel_primes_to_10001`：小核，固定 8 个 `go` 切块，每次迭代新建 VM。测启动税，**不要**用来谈加速比。
-- `parallel_primes_to_50001`：与文档第 2.1–2.3 节同核（`[2, 50001]`、固定 8 个 `go`，OS worker = 1/2/4/8）。每次迭代新建 VM / 线程池，测启动税；8 worker 可以慢于 4。
+- `parallel_primes_to_50001`：与 `primes_to_100001` 同核（`[2, 50001]`、固定 8 个 `go`，OS worker = 1/2/4/8）。每次迭代新建 VM / 线程池，测启动税；8 worker 可以慢于 4。
 - `primes_to_100001`：公平加速比。
   - `sequential`：无 `go`，只扫奇数（2 单独计入），`workers=1`
   - `par/2` `par/4` `par/8`：`go` 个数 = OS worker，奇数轮转 `n = 3+2*id; n += 2N`
@@ -31,9 +31,9 @@ token macros, channel ping-pong, parallel primes.
   - 采样前编译并建 VM；每次迭代 `reset_script_bindings` + `run`
   - 加速比 = \(T_{\text{sequential}} / T_{\text{par/N}}\)。`N` 不要超过物理核。
 
-M:N 与这组核相关的运行时：独占 CPU `go` 不再每 8192 tick 切纤程；新任务进全局 injector；helper 在任务开始时拷贝脚本全局槽并本地化函数热码，避免热路径抢 `SharedMap` / 跨核 `Arc`；STW 只在预算耗尽时 poll，热回跳不再每条读 `stw_requested`。
+M:N 与这组核相关的运行时：独占 CPU 的 `go` 不在每 8192 tick 切纤程；新任务进全局 injector；helper 在任务开始时拷贝脚本全局槽并本地化函数热码，避免热路径抢 `SharedMap` / 跨核 `Arc`；STW 只在预算耗尽时 poll，热回跳不逐条读取 `stw_requested`。
 
-本机全量 `cargo bench --bench optive`（JIT 引入前的解释器基线；2026-08-26 稍后，release，i7-11700K 8 物理核；Criterion 点估计）：
+本机全量 `cargo bench --bench optive`（`OPTIVE_JIT=off`，release，i7-11700K 8 物理核；Criterion 点估计）：
 
 公平核 `primes_to_100001`（复用 VM）：
 
@@ -57,7 +57,7 @@ Python 对照：`tools/python-language-compare.py`（`timeit`，同一奇数轮�
 
 `tests/bench_regression.rs` runs small kernels under a generous wall-clock ceiling so CI catches catastrophic slowdowns, not micro-jitter.
 
-当前主分支默认 `OPTIVE_JIT=auto`，上述 Criterion 基准默认在 JIT 下运行：热函数达到阈值后进入 T1 native；顶层简单脚本在循环采样变热后，于下一次 `run()` 入口通过脚本 OSR 进入 native。做解释器/JIT 对照时显式关闭或固定模式：
+默认 `OPTIVE_JIT=auto`，上述 Criterion 基准默认在 JIT 下运行：热函数达到阈值后进入 native；顶层简单脚本在循环采样变热后，在循环头（`H_GOTO` 回跳点）于首次 `run()` 内通过脚本 OSR 进入 native。做解释器/JIT 对照时显式关闭或固定模式：
 
 ```bash
 OPTIVE_JIT=off cargo bench --bench optive -- <filter>

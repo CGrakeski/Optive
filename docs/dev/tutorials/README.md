@@ -53,7 +53,7 @@ cargo run --locked --bin api-reference -- --check
 
 - [开发手册概览](../README.md)：目录职责、执行流程、产物与二进制清单。
 - [总体架构](../architecture.md)：模块边界与扩展点。
-- [JIT 编译层](../jit.md)：T1 baseline、热点升级、回退不变量与脚本 OSR。
+- [JIT 编译层](../jit.md)：baseline JIT、热点升级、回退不变量与脚本 OSR。
 - [测试指南](../testing.md)：定向测试、专项检查与失败排查顺序。
 - [贡献指南](../contributing.md)：提交前检查、代码/文档约定与仓库卫生。
 - [API 签名表](../api-signatures.md)：公开内建与 `std` 签名的生成结果。

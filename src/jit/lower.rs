@@ -1,7 +1,7 @@
-//! 字节码 → Optive IR 的 lowering（M2）。
+//! 字节码 → Optive IR 的 lowering。
 //!
-//! M1 在 M0 直线代码基础上支持结构化控制流（`Label` / `Goto` / `GotoIf` /
-//! `GotoIfNot`）与原生自递归 `CallSelf`：
+//! 支持结构化控制流（`Label` / `Goto` / `GotoIf` / `GotoIfNot`）与原生自递归
+//! `CallSelf`：
 //!
 //! - 先按 `Instruction::stack_effect` 做 CFG 可达性与栈深分析（汇合点深度必须
 //!   一致），记录每个基本块的入口深度与最大栈深；
@@ -101,7 +101,7 @@ pub(crate) fn opcode_name(ins: &Instruction) -> String {
         .to_string()
 }
 
-/// 检查函数是否可以 lowering 为 M1 JIT IR。
+/// 检查函数是否可以 lowering 为 JIT IR。
 pub fn check_eligibility(func: &FunctionObject) -> Result<(), Unsupported> {
     check_eligibility_at(func, func.entry_pc, 0)
 }

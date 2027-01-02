@@ -1,4 +1,4 @@
-//! Cranelift T1 baseline JIT 后端（M2）：把 [`JitIr`] 编译为 native 函数。
+//! Cranelift baseline JIT 后端：把 [`JitIr`] 编译为 native 函数。
 //!
 //! 调用约定：`extern "C" fn(ctx: *mut JitCtx, depth_kind: u64, args...) -> u64`，
 //! 返回值为结果 `JitVal`，回退解释器时返回 [`JIT_BAIL`]。`depth_kind` 高 61 位为
@@ -39,7 +39,7 @@ use super::values::{
     JIT_TRUE, JitCtx, JitEntryRaw, MAX_JIT_PARAMS, encode_bool, encode_int,
 };
 
-/// 已编译的 T1 函数及其帧布局元数据（存于 `JitFunction`，全进程共享）。
+/// 已编译的 JIT 函数及其帧布局元数据（存于 `JitFunction`，全进程共享）。
 pub struct CompiledFunction {
     /// 进程内唯一编译 ID（native 帧记录与宿主函数表使用）。
     pub func_id: u64,

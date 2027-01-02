@@ -1,6 +1,6 @@
-//! Optive JIT IR（M1）：虚拟寄存器、基本块、回退点与自调用。
+//! Optive JIT IR：虚拟寄存器、基本块、回退点与自调用。
 //!
-//! 约定（M1）：
+//! 约定：
 //! - 所有 vreg 都持有 [`super::values`] 中的 `JitVal` 原始 `u64`（内联整数 /
 //!   布尔 / none）；JIT 帧内没有堆引用，GC 不需要扫描 JIT 帧；
 //! - `LoadSlot`/`StoreSlot` 直接读写 JIT 影子帧槽位内存：`slot < frame_slots`

@@ -171,25 +171,27 @@ print(6 | 3)                      // 7：`|` 是位或
 
 ## 标准库
 
-标准库模块名可通过 `Optive --help`、LSP 补全或[API 签名表](../dev/api-signatures.md)查阅。常用模块包括：
+标准库模块名与导出可通过 LSP 补全或[API 签名表](../dev/api-signatures.md)查阅（`src/api_registry.rs` 是元数据单一来源）。常用模块包括：
 
 | 领域 | 模块 |
 | --- | --- |
 | 数学、随机、时间 | `std.math`、`std.random`、`std.time` |
-| 文本、格式、正则、编码、JSON | `std.text`、`std.format`、`std.re`、`std.encoding`、`std.json` |
+| 文本、格式、正则、编码、哈希 | `std.text`、`std.format`、`std.re`、`std.encoding`、`std.hash` |
+| 序列化、配置与压缩 | `std.json`、`std.csv`、`std.xml`、`std.toml`、`std.yaml`、`std.archive`、`std.bin` |
 | 集合、迭代器、字典、函数式 | `std.collections`、`std.iter`、`std.dict`、`std.functional` |
-| 文件、路径、操作系统、进程 | `std.fs`、`std.io`、`std.path`、`std.os` |
+| 文件、路径、操作系统、进程 | `std.fs`、`std.io`、`std.path`、`std.package`、`std.os`、`std.process`、`std.cli`、`std.console` |
 | 网络与 HTTP | `std.net`、`std.http` |
 | 数据库 | `std.sqlite` |
 | 并发与异步 | `std.sync`、`std.async` |
-| 测试、调试、断言宏 | `std.test`、`std.debug`、`std.macros` |
+| 测试、调试、断言宏 | `std.test`、`std.debug`、`std.macros`、`std.exceptions` |
 | 外部语言互操作 | `std.language.Python`、`std.language.C` |
-| 元编程 | `std.tokens`、`std.decos`、`std.typing` |
+| 元编程、类型与运算符 | `std.tokens`、`std.ast`、`std.decos`、`std.typing`、`std.variants` |
+| 日志、标识与网络辅助 | `std.log`、`std.uri`、`std.secrets`、`std.uuid` |
 
 ## 速查与常见误区
 
 - 没有 `+=`、`-=` 等复合赋值：写 `count = count + 1`；语句以换行或块分隔，**没有分号**（`;` 会报词法错误）。
-- 迭代器组合子主入口是 `std.iter.*`（如 `std.iter.zip` / `flat_map` / `accumulate` / `pairwise` / `zip_longest`）；`std.functional.zip` 保留为兼容别名，新代码请用 `std.iter.zip`。`deque` / `heap` / 集合代数 / `T.(x)` 转换速查见[容器类型对照表](containers.md)，并发与超时写法见[并发模式与超时选型](concurrency-patterns.md)。
+- 迭代器组合子主入口是 `std.iter.*`（如 `std.iter.zip` / `flat_map` / `accumulate` / `pairwise` / `zip_longest`）；`std.functional.zip` 与 `std.iter.zip` 是同一实现的两个导出。`deque` / `heap` / 集合代数 / `T.(x)` 转换速查见[容器类型对照表](containers.md)，并发与超时写法见[并发模式与超时选型](concurrency-patterns.md)。
 - `^` 是整数的按位异或，不是乘方；乘方用 `**`（`2 ** 10` 为 `1024`）。`//` 与 `/* ... */` 是注释，不是整除。
 - `len(x)` 与 `std.text.trim` 等 `std.text.*` 是函数；列表常用方法 `.append()` / `.extend()` / `.pop()`，字典常用 `.get()` / `.set()` / `.keys()` / `.values()` / `.items()` / `.remove()` / `.discard()` / `.update()` / `.copy()`，集合常用 `.add()` / `.remove()` / `.discard()` / `.union()` / `.intersection()` / `.difference()` / `.symmetric_difference()`。
 - `std.os.args()` 的前两项是解释器/可执行文件路径与入口标识（脚本路径、`-c` 的 `<string>` 或 `bundle:<包>:<模块>`），脚本参数从下标 `2` 开始，常用 `let args = std.os.args()[2:]`。
