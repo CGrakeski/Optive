@@ -5,8 +5,8 @@ verifier；execution 只执行由输入生成的纯、有限循环，并设置�
 变异字节码。先从仓库根运行 `cargo run --bin fuzz-corpus` 生成合法格式种子。
 
 ```bash
-cd tools/fuzz
-cargo +nightly fuzz run bytecode -- -max_total_time=600 -timeout=5 -rss_limit_mb=2048
+# 在仓库根目录执行；cargo-fuzz 默认只查找 <workspace>/fuzz，需显式指定 --fuzz-dir
+cargo +nightly fuzz run --fuzz-dir tools/fuzz bytecode -- -max_total_time=600 -timeout=5 -rss_limit_mb=2048
 ```
 
 `runtime-hardening.yml` 定时对六个目标各运行十分钟并保存失败输入；另运行 ASan
@@ -24,9 +24,9 @@ cargo +nightly fuzz run bytecode -- -max_total_time=600 -timeout=5 -rss_limit_mb
 ```bash
 cargo install cargo-fuzz
 rustup toolchain install nightly
-cd tools/fuzz
-cargo +nightly fuzz run lexer
-cargo +nightly fuzz run parser
+# 在仓库根目录执行
+cargo +nightly fuzz run --fuzz-dir tools/fuzz lexer
+cargo +nightly fuzz run --fuzz-dir tools/fuzz parser
 ```
 
 目标读任意字节，转成 lossy UTF-8 后调用 `tokenize` / `parse_program`。发现的崩溃放进 `artifacts/`（已 gitignore）。

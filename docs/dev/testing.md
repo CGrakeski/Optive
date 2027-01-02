@@ -105,9 +105,8 @@ release 配置使用 `python tools/build-python-backend.py --release` 与 `pytho
 cargo test --locked --test fuzz_frontend
 cargo run --locked --bin fuzz-corpus -- target/fuzz-corpus
 
-# 完整 cargo-fuzz（Linux / nightly，可选）
-cd tools/fuzz
-cargo +nightly fuzz run bytecode -- -max_total_time=600 -timeout=5 -rss_limit_mb=2048
+# 完整 cargo-fuzz（Linux / nightly，可选；从仓库根运行）
+cargo +nightly fuzz run --fuzz-dir tools/fuzz bytecode -- -max_total_time=600 -timeout=5 -rss_limit_mb=2048
 ```
 
 默认 workspace 不包含 `tools/fuzz`。`runtime-hardening.yml` 定时运行六个目标和 ASan 生命周期专项。

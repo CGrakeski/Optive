@@ -7,7 +7,7 @@
 3. 提交前运行下方检查，确认 `git diff` 只包含预期改动；
 4. 一个提交聚焦一个主题；性能优化请附带同一机器的前后测量，不要只给绝对耗时。
 
-当前主分支已包含 T1 baseline JIT，默认 `OPTIVE_JIT=auto`；不需要切换到旧的 `feat/jit` 分支开发新功能。仓库使用 **Rust 2024 edition**（Rust 1.85+），主包与 `crates/python*` 保持一致。
+当前主分支已包含 T1 baseline JIT，默认 `OPTIVE_JIT=auto`，仓库使用 **Rust 2024 edition**（Rust 1.95+），主包与 `crates/python*` 保持一致。
 
 ## 提交前检查
 

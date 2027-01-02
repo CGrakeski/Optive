@@ -4,7 +4,7 @@
 
 ## 1. 准备环境
 
-需要支持 2024 edition 的 Rust 稳定工具链（1.85+，`cargo`、`rustc`）与 Git。Windows 上还需要可用的 MSVC 链接器；C FFI 在非 Android 平台使用 `libffi`，由 Cargo 自动构建。
+需要支持 2024 edition 的 Rust 稳定工具链（1.95+，`cargo`、`rustc`）与 Git。Windows 上还需要可用的 MSVC 链接器；C FFI 在非 Android 平台使用 `libffi`，由 Cargo 自动构建。
 
 在仓库根目录构建 release CLI：
 

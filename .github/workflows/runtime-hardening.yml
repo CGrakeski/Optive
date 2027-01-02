@@ -67,8 +67,7 @@ jobs:
       - name: Generate valid artifact seeds
         run: cargo run --locked --bin fuzz-corpus
       - name: Fuzz for ten minutes with hard per-input deadline
-        working-directory: tools/fuzz
-        run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=600 -timeout=5 -rss_limit_mb=2048
+        run: cargo fuzz run --fuzz-dir tools/fuzz ${{ matrix.target }} -- -max_total_time=600 -timeout=5 -rss_limit_mb=2048
       - uses: actions/upload-artifact@v7
         if: always()
         with:

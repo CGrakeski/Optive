@@ -105,9 +105,14 @@ impl Store {
         let home = home::optive_home();
         fs::create_dir_all(home.join("pack"))?;
         let db_path = home.join("index.db");
-        let conn = Connection::open(&db_path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(30))?;
-        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")?;
+        let ctx = |step: &str, err: &dyn std::fmt::Display| {
+            format!("{step} index store at {}: {err}", db_path.display())
+        };
+        let conn = Connection::open(&db_path).map_err(|e| ctx("open", &e))?;
+        conn.busy_timeout(std::time::Duration::from_secs(30))
+            .map_err(|e| ctx("configure", &e))?;
+        conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL;")
+            .map_err(|e| ctx("initialize pragmas on", &e))?;
         conn.execute_batch(
             r"
             CREATE TABLE IF NOT EXISTS packs (
@@ -126,7 +131,8 @@ impl Store {
               PRIMARY KEY (project_key, pack_id)
             );
             ",
-        )?;
+        )
+        .map_err(|e| ctx("create schema in", &e))?;
         // 旧 store 仅是本机缓存，可就地补列；缺失摘要的旧记录不会被信任，会要求重装。
         for sql in [
             "ALTER TABLE packs ADD COLUMN tree_id TEXT",
@@ -138,7 +144,7 @@ impl Store {
                     .to_ascii_lowercase()
                     .contains("duplicate column")
             {
-                return Err(err.into());
+                return Err(ctx("migrate", &err).into());
             }
         }
         Ok(Self { conn, home })

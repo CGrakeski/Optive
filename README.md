@@ -20,7 +20,7 @@ print(await task)      // 36
 
 ## 快速开始
 
-需要 Rust 稳定工具链（2024 edition，Rust 1.85+）与 Git；Windows 还需 MSVC 链接器。从源码构建 release CLI：
+需要 Rust 稳定工具链（2024 edition，Rust 1.95+）与 Git；Windows 还需 MSVC 链接器。从源码构建 release CLI：
 
 ```powershell
 cargo build --locked --release --bin Optive
